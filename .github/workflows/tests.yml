@@ -127,6 +127,8 @@ jobs:
           python -m pytest
           tests/test_ev_signal_sources.py
           tests/test_wettfinder_automation.py
+          tests/test_wettfinder_saved_price_bound.py
+          tests/test_football_quote_pagination.py
           tests/test_wettfinder_next_day.py
           tests/test_wettfinder_next_day_other_sports.py
           tests/test_wettfinder_stage_diagnostics.py

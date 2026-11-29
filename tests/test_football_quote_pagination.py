@@ -61,6 +61,127 @@ def serve(monkeypatch, responses):
     return calls
 
 
+def team_line(team, market_id, line, over, under, **kwargs):
+    result = entry(**kwargs)
+    result["bookmakers"][0]["bets"] = [dict(id=market_id, name=f"Total - {team}", values=[
+        dict(value=f"Over {line}", odd=over), dict(value=f"Under {line}", odd=under),
+    ])]
+    return result
+
+
+@pytest.mark.parametrize("team,market_id", [("Home", 16), ("Away", 17)])
+def test_existing_fixture_pages_collect_team_range_price_evidence_without_new_targets(monkeypatch, team, market_id):
+    side = team.upper()
+    row = {**candidate(f"{side}_RANGE_1_3"), "selection": "1-3 Tore"}
+    first_update = NOW - timedelta(minutes=5)
+    calls = serve(monkeypatch, {
+        1: page(1, 2, team_line(team, market_id, 0.5, "1.12", "7.00", updated=first_update)),
+        2: page(2, 2, team_line(team, market_id, 3.5, "3.40", "1.30", updated=first_update)),
+    })
+    bounds, diagnostics = {}, {}
+
+    quotes, errors = mc.fetch_football_consensus("offline", [row], now=NOW, diagnostics=diagnostics,
+                                                range_price_bounds=bounds)
+
+    assert calls == [{"fixture": 42}, {"fixture": 42, "page": 2}]
+    assert quotes == {} and errors == []
+    assert set(diagnostics) == {row["candidate_id"]}
+    assert bounds == {(42, START, row["market_key"]): {
+        "market_key": row["market_key"], "probability": pytest.approx(.628322),
+        "basis": "line_difference", "sources": [f"{side}_OVER_0_5", f"{side}_OVER_3_5"],
+        "observed_at": first_update.isoformat(),
+    }}
+
+
+@pytest.mark.parametrize("defect", ["missing_half", "suspended", "wrong_id", "opposite_team", "foreign_fixture",
+                                    "different_kickoff", "slight_kickoff", "future", "stale", "inverted", "partial",
+                                    "different_book", "different_observation", "future_within_tolerance",
+                                    "name_only", "contradictory_duplicate"])
+def test_untrustworthy_native_team_lines_do_not_strengthen_the_floor(monkeypatch, defect):
+    row = {**candidate("HOME_RANGE_1_3"), "selection": "1-3 Tore"}
+    lower = team_line("Home", 16, 0.5, "1.12", "7.00")
+    upper = team_line("Home", 16, 3.5, "3.40", "1.30")
+    bet = upper["bookmakers"][0]["bets"][0]
+    if defect == "missing_half":
+        bet["values"].pop()
+    elif defect == "suspended":
+        bet["values"][1]["suspended"] = True
+    elif defect == "wrong_id":
+        bet["id"] = 17
+    elif defect == "opposite_team":
+        bet.update(id=17, name="Total - Away")
+    elif defect == "foreign_fixture":
+        upper["fixture"]["id"] = 43
+    elif defect == "different_kickoff":
+        upper["fixture"]["date"] = "2030-01-01T18:00:00+00:00"
+    elif defect == "slight_kickoff":
+        upper["fixture"]["date"] = "2030-01-01T16:01:00+00:00"
+    elif defect in {"future", "stale"}:
+        upper["update"] = (NOW + (timedelta(minutes=2) if defect == "future" else timedelta(hours=-25))).isoformat()
+    elif defect == "inverted":
+        bet["values"][0]["odd"], bet["values"][1]["odd"] = "1.01", "30.00"
+    elif defect == "different_book":
+        upper["bookmakers"][0]["id"] = 2
+    elif defect == "different_observation":
+        upper["update"] = (NOW - timedelta(minutes=1)).isoformat()
+    elif defect == "future_within_tolerance":
+        lower["update"] = upper["update"] = (NOW + timedelta(seconds=30)).isoformat()
+    elif defect == "name_only":
+        lower["bookmakers"][0].pop("id")
+        upper["bookmakers"][0].pop("id")
+    duplicate = ([team_line("Home", 16, 3.5, "3.60", "1.18")]
+                 if defect == "contradictory_duplicate" else [])
+    calls = serve(monkeypatch, {
+        1: page(1, 2, lower, *([upper] if defect == "partial" else [])),
+        2: requests.Timeout() if defect == "partial" else page(2, 2, upper, *duplicate),
+    })
+    bounds = {}
+
+    quotes, errors = mc.fetch_football_consensus("offline", [row], now=NOW, range_price_bounds=bounds)
+
+    assert not quotes and not bounds and len(calls) == 2
+    assert bool(errors) is (defect == "partial")
+
+
+def test_team_range_uses_median_of_paired_differences_not_difference_of_line_medians(monkeypatch):
+    from statistics import median
+
+    from betting_math import no_vig_market
+
+    prices = [(("1.60", "2.40"), ("4.10", "1.20")),
+              (("1.24", "4.70"), ("1.95", "1.95")),
+              (("1.05", "14.00"), ("9.00", "1.08"))]
+    entries = [team_line("Home", 16, line, *odds, book=book)
+               for book, lines in enumerate(prices, start=1) for line, odds in zip((0.5, 3.5), lines)]
+    serve(monkeypatch, {1: page(1, 1, *entries)})
+    row = {**candidate("HOME_RANGE_1_3"), "selection": "1-3 Tore"}
+    bounds = {}
+
+    quotes, errors = mc.fetch_football_consensus("offline", [row], now=NOW, range_price_bounds=bounds)
+
+    probabilities = [tuple(no_vig_market(odds, "power").no_vig_probabilities[0] for odds in lines)
+                     for lines in prices]
+    expected = median(low - high for low, high in probabilities)
+    assert not quotes and not errors
+    assert bounds[(42, START, row["market_key"])]["probability"] == pytest.approx(expected, abs=1e-6)
+    assert abs(expected - (median(low for low, _ in probabilities) - median(high for _, high in probabilities))) > .1
+
+
+@pytest.mark.parametrize("seconds,accepted", [(59, True), (61, False)])
+def test_team_range_does_not_rebase_the_original_receipt_clock_across_pages(monkeypatch, seconds, accepted):
+    receipt_clocks(monkeypatch, NOW, NOW, NOW + timedelta(seconds=seconds))
+    serve(monkeypatch, {1: page(1, 2, team_line("Home", 16, 0.5, "1.12", "7.00")),
+                        2: page(2, 2, team_line("Home", 16, 3.5, "3.40", "1.30"))})
+    row = {**candidate("HOME_RANGE_1_3"), "selection": "1-3 Tore"}
+    bounds = {}
+
+    quotes, errors = mc.fetch_football_consensus("offline", [row], range_price_bounds=bounds)
+
+    assert not quotes and not errors and bool(bounds) is accepted
+    if accepted:
+        assert bounds[(42, START, row["market_key"])]["observed_at"] == NOW.isoformat()
+
+
 def test_second_page_range_is_an_exact_native_offer_in_the_shared_market_pool(monkeypatch):
     ranged, btts = candidate(), candidate("BTTS_YES")
     calls = serve(monkeypatch, {1: page(1, 2, entry(market="btts")),

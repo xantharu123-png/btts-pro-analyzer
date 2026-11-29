@@ -94,8 +94,11 @@ from market_consensus import (
     fetch_football_consensus,
     fetch_tennis_h2h_consensus,
     floor_only_pricing,
+    floor_price_status,
+    football_team_range_price_key,
     merge_tennis_price_observations,
     quote_matches_candidate,
+    valid_football_team_range_price_bound,
     wettfinder_consensus,
     wettfinder_reference_price_status,
 )
@@ -2996,6 +2999,7 @@ def _apply_reference_quotes(
     now: datetime,
     previous_rows: Iterable[dict[str, Any]] = (),
     price_evaluated_at: Optional[datetime] = None,
+    range_price_bounds: Optional[Mapping[tuple[int, str, str], dict]] = None,
 ) -> tuple[dict[str, int], list[dict[str, Any]]]:
     """Attach only freshly fetched exact prices without altering forecasts."""
     execution_fields = (
@@ -3009,6 +3013,13 @@ def _apply_reference_quotes(
     def clear_execution(target: dict[str, Any]) -> None:
         for field in execution_fields:
             target.pop(field, None)
+
+    def direct_status(quote, row):
+        if floor_only_pricing() and range_price_bounds is not None and football_team_range_price_key(row):
+            # Only age/median of an actual bound quote can decide stage 1.
+            # The previous/fresh range bound is considered once, below.
+            return floor_price_status(quote, now=now)
+        return wettfinder_reference_price_status(quote, row.get("minimum_odds"), candidate=row, now=now)
 
     def persist_execution(
         target: dict[str, Any],
@@ -3083,12 +3094,7 @@ def _apply_reference_quotes(
                     model_row["quote_provider_event_id"] = (
                         quote.provider_event_id
                     )
-            status = wettfinder_reference_price_status(
-                quote,
-                row.get("minimum_odds"),
-                candidate=row,
-                now=now,
-            )
+            status = direct_status(quote, row)
             status_code = status.code
             if status_code == "PLAYABLE":
                 persist_execution(row, quote, status)
@@ -3122,16 +3128,17 @@ def _apply_reference_quotes(
             continue
         if price_evaluated_at is not None:
             target["reference_price_evaluated_at"] = _utc(price_evaluated_at).isoformat()
-        status = wettfinder_reference_price_status(quote, target.get("minimum_odds"), candidate=target, now=now)
+        status = direct_status(quote, target)
         target["reference_price_status"] = status.code
         if status.code == "PLAYABLE":
             persist_execution(target, quote, status)
             playable.append(target)
-    _attach_floor_price_bounds(model_rows, now=now)
+    _attach_floor_price_bounds(model_rows, now=now, range_price_bounds=range_price_bounds)
     return status_counts, playable
 
 
-def _attach_floor_price_bounds(rows: Iterable[dict[str, Any]], *, now: datetime) -> None:
+def _attach_floor_price_bounds(rows: Iterable[dict[str, Any]], *, now: datetime,
+                               range_price_bounds: Optional[Mapping[tuple[int, str, str], dict]] = None) -> None:
     """Stage 2 of the floor price check (owner 25.10.2026).
 
     A football goal range without a direct quote gets a bound derived from the
@@ -3153,11 +3160,15 @@ def _attach_floor_price_bounds(rows: Iterable[dict[str, Any]], *, now: datetime)
     for row in rows:
         if row.get("source") != "football_challenge" or row.get("reference_price_status") in {"PLAYABLE", "BELOW_FLOOR"}:
             continue
-        bound = derive_range_price_bound(row, siblings.get(row.get("fixture_id"), {}), now=now)
+        identity = football_team_range_price_key(row) if range_price_bounds is not None else None
+        bound = (valid_football_team_range_price_bound(range_price_bounds.get(identity), row, now=now)
+                 if identity is not None else None)
         if bound is None:
-            continue
-        row["reference_price_bound"] = bound
-        if row.get("reference_quote") is not None and row.get("reference_price_status") == "UNPRICED":
+            bound = derive_range_price_bound(row, siblings.get(row.get("fixture_id"), {}), now=now)
+        if bound is not None:
+            row["reference_price_bound"] = bound
+        if (bound is not None or identity is not None) and row.get("reference_quote") is not None and (
+                row.get("reference_price_status") == "UNPRICED"):
             quote = MarketConsensus.from_dict(row["reference_quote"])
             row["reference_price_status"] = wettfinder_reference_price_status(
                 quote, row.get("minimum_odds"), candidate=row, now=now).code
@@ -3194,7 +3205,8 @@ def _floor_playable_rows(model_rows: Iterable[dict[str, Any]], *, now: Optional[
     ]
 
 
-def _revalidate_publication_price_overlays(document: dict[str, Any], *, now: datetime) -> None:
+def _revalidate_publication_price_overlays(document: dict[str, Any], *, now: datetime,
+                                           range_price_bounds: Optional[Mapping[tuple[int, str, str], dict]] = None) -> None:
     """Recheck cached observations after slow research, without another request.
 
     Only the real evaluation clock advances. Price receipt clocks, model
@@ -3208,7 +3220,8 @@ def _revalidate_publication_price_overlays(document: dict[str, Any], *, now: dat
             str(row.get("candidate_id") or ""): MarketConsensus.from_dict(row["reference_quote"])
             for row in prices
         }
-        _apply_reference_quotes(group, prices, quotes, now=now, price_evaluated_at=now)
+        _apply_reference_quotes(group, prices, quotes, now=now, price_evaluated_at=now,
+                                range_price_bounds=range_price_bounds if source == "football_challenge" else None)
 
     by_key = {row["key"]: row for row in model_rows}
     for field in ("candidates", "challenge_release_candidates"):
@@ -4607,6 +4620,7 @@ def run_wettfinder(
     # Never enable network access implicitly for isolated replays/tests.
     observe_production_prices = production_state and football_quote_loader is None
     football_quote_diagnostics = {}
+    football_range_price_bounds = {} if observe_production_prices and floor_only_pricing() else None
     if observe_production_prices:
         price_config = config or load_app_config()
         if price_config.api_football_key:
@@ -4614,6 +4628,8 @@ def run_wettfinder(
                 price_config.api_football_key, rows,
                 now=current if fixed_now else None, timeout=10,
                 diagnostics=football_quote_diagnostics,
+                **({"range_price_bounds": football_range_price_bounds}
+                   if football_range_price_bounds is not None else {}),
             )
     football_price_rows = select_price_check_candidates(
         (
@@ -4654,6 +4670,7 @@ def run_wettfinder(
             reference_quotes,
             now=current,
             previous_rows=previous.get("model_candidates") or (),
+            range_price_bounds=football_range_price_bounds,
         )
     )
     _persist_quote_diagnostics(football_model_rows, football_price_rows, football_quote_diagnostics,
@@ -5186,10 +5203,12 @@ def run_wettfinder(
                 now=current, target_date=target)
             document['model_candidates'] = build_model_selection_ledger((), merged, now=current, target_date=target)
             if not fixed_now:
-                _revalidate_publication_price_overlays(document, now=current)
+                _revalidate_publication_price_overlays(document, now=current,
+                                                       range_price_bounds=football_range_price_bounds)
             document['sources'].update(team_sport_source_coverage(bridge_run, team_rows, now=current, target_date=target))
             from team_sport_prices import refresh_team_sport_prices, snapshot_price_rows
-            team_price_rows = snapshot_price_rows(bridge_run.snapshots)
+            team_price_rows = [row for row in document['model_candidates'] if row.get('source') == 'team_sport_research']
+            team_price_rows.extend(snapshot_price_rows(bridge_run.snapshots))
             team_price_key = (config or load_app_config()).api_football_key if production_state else None
             team_price_provider_status = ('not_requested_for_isolated_run' if not production_state
                                          else 'configured' if team_price_key else 'missing_api_key')
@@ -5448,6 +5467,7 @@ def run_wettfinder(
         next_day_quotes,
         now=current,
         previous_rows=previous.get("model_candidates") or (),
+        range_price_bounds=football_range_price_bounds,
         # Fetched after the publication clock: the reader evaluates the floor at
         # this stamp instead of ``generated_at`` (as for a scheduled price refresh).
         price_evaluated_at=None if fixed_now else current,
@@ -5824,6 +5844,7 @@ def _refresh_price_document(document, *, quote_sport, config, now, quote_loader=
             selected = limited
     quotes, errors = {}, []
     diagnostics = {}
+    football_range_price_bounds = {} if quote_sport == 'football' and floor_only_pricing() else None
     tennis_price_observations = []
     provider_status = 'configured'
     request_due = bool(selected) or (quote_sport == 'football' and not scheduled)
@@ -5850,6 +5871,8 @@ def _refresh_price_document(document, *, quote_sport, config, now, quote_loader=
                 quotes, errors = fetch_football_consensus(
                     cfg.api_football_key or '', selected,
                     now=current if now is not None else None, timeout=10, diagnostics=diagnostics,
+                    **({'range_price_bounds': football_range_price_bounds}
+                       if football_range_price_bounds is not None else {}),
                     **({'deadline': monotonic()+240} if scheduled else {}))
             except Exception as exc:
                 if not scheduled:
@@ -5870,8 +5893,22 @@ def _refresh_price_document(document, *, quote_sport, config, now, quote_loader=
     quotes = _bind_received_quotes(quotes, selected_by_id, diagnostics)
     attempted = [row for row in selected
                  if diagnostics.get(row.get('candidate_id'), {}).get('reason_code') != 'DEFERRED']
+    if scheduled and football_range_price_bounds is not None:
+        # The scheduled job changes price fields only. Carry forward the
+        # unchanged, published identity if this fixture was not selected at
+        # all; even a possibly partial attempt must use fresh proof or fall back.
+        selected_fixtures = {row.get('fixture_id') for row in selected}
+        current_identities = {row.get('key'): football_team_range_price_key(row) for row in rows}
+        for row in previous:
+            identity = football_team_range_price_key(row)
+            if (identity is None or row.get('status') != 'MODEL_SELECTION'
+                    or identity[0] in selected_fixtures or identity != current_identities.get(row.get('key'))):
+                continue
+            bound = valid_football_team_range_price_bound(row.get('reference_price_bound'), row, now=current)
+            if bound is not None:
+                football_range_price_bounds.setdefault(identity, bound)
     counts, _ = _apply_reference_quotes(all_rows, attempted, quotes, now=current, previous_rows=previous,
-                                      price_evaluated_at=current)
+                                      price_evaluated_at=current, range_price_bounds=football_range_price_bounds)
     _persist_quote_diagnostics(all_rows, selected, diagnostics, now=current, errors=errors)
     # Existing releases carry execution proof for their previous quote. Do not
     # manufacture a release during this display-only operation.

@@ -97,6 +97,7 @@ from wettfinder_surface import (
     build_handball_wettfinder_card,
     build_wettfinder_card,
     compose_wettfinder_catalog,
+    meets_min_probability,
     ordered_wettfinder_games, page_event_lead_keys, WETTFINDER_GAMES_PER_PAGE, WETTFINDER_MIN_CHANCE_DEFAULT,
     render_compact_row_html,
     render_top_card_html,
@@ -4975,14 +4976,20 @@ def _render_automated_daily_selection() -> None:
                                    key='wettfinder_market_view') == 'Bester je Wettart'
             market_family = None
             if market_view:
-                st.caption('Je Spiel die höchste Modellchance pro Wettart.')
                 saved_family = st.session_state.get('_wettfinder_market_family_saved')
                 market_family = st.selectbox('Wettart', WETTFINDER_MARKET_FAMILIES,
                                              index=(WETTFINDER_MARKET_FAMILIES.index(saved_family)
                                                     if saved_family in WETTFINDER_MARKET_FAMILIES else 0),
                                              key='wettfinder_market_family')
                 st.session_state['_wettfinder_market_family_saved'] = market_family
+                if market_family in ('Alle Wettarten', 'Torbereiche') and not handball_view:
+                    st.caption('Torbereiche: je Spiel nach Team und Breite getrennt verglichen.')
             min_chance = _wettfinder_min_chance_control(market_view=market_view, handball=handball_view)
+            if sport_filter == 'Alle' and not market_view:
+                hidden_handball = sum(not meets_min_probability(card, min_chance / 100) for card in handball)
+                if hidden_handball:
+                    label = 'Auswahl' if hidden_handball == 1 else 'Auswahlen'
+                    st.caption(f'Handball: {hidden_handball} {label} unter {min_chance} %. Im Sportfilter „Handball“ ansehen.')
             sort_mode = display_order_control(st, key='wettfinder_automatic_order')
             # The viewer's minimum chance only narrows the view; the record keeps
             # the unfiltered catalog so evaluations do not depend on a slider.

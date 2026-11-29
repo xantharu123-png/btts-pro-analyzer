@@ -782,10 +782,10 @@ def _unpriced_floor_status(
         derived_odds = 1.0 / (bound["probability"] * (1.0 + FLOOR_DERIVED_MARGIN))
         if derived_odds + 1e-9 < MINIMUM_RECOMMENDED_DECIMAL_ODDS:
             return ReferencePriceStatus(
-                "BELOW_FLOOR", "Keine direkte Marktquote; aus den Torlinien abgeleiteter Preis liegt unter 1,20; kein Tipp",
+                "BELOW_FLOOR", "Keine direkte Marktquote; mit den vorhandenen Torlinien ist 1,20 nicht belegbar; kein Tipp",
                 None, market_probability=bound["probability"], market_basis=FLOOR_BASIS_DERIVED)
         return ReferencePriceStatus(
-            "UNPRICED", "Keine direkte Marktquote; die Torlinien belegen einen Preis ab 1,20",
+            "UNPRICED", "Keine direkte Marktquote; die Torlinien stützen die Preisuntergrenze von 1,20",
             None, market_probability=bound["probability"], market_basis=FLOOR_BASIS_DERIVED)
     probability = _fractional_probability(
         model_probability if model_probability is not None else _candidate_value(candidate, "probability"))
@@ -2811,6 +2811,184 @@ def _football_odds_entry_has_shape(entry: object) -> bool:
     return True
 
 
+_NATIVE_TEAM_TOTAL_IDS = {"total - home": 16, "total - away": 17}
+
+
+def football_team_range_price_key(candidate: object) -> Optional[tuple[int, str, str]]:
+    """Identity for a quote-only full-time 1–3 team-goal observation."""
+    key = str(_candidate_value(candidate, "market_key") or "").strip().upper()
+    if key not in {"HOME_RANGE_1_3", "AWAY_RANGE_1_3"}:
+        return None
+    fixture_id = _candidate_value(candidate, "fixture_id")
+    start = _candidate_start(candidate)
+    if (type(fixture_id) is not int or fixture_id <= 0 or start is None
+            or _candidate_value(candidate, "source") != "football_challenge"
+            or not _football_candidate_selection_matches(candidate, key)):
+        return None
+    return fixture_id, start.isoformat(), key
+
+
+def valid_football_team_range_price_bound(value: object, candidate: object, *, now: datetime) -> Optional[dict]:
+    identity = football_team_range_price_key(candidate)
+    if identity is None:
+        return None
+    _, start, key = identity
+    side = key.split("_")[0]
+    bound = valid_price_bound(value, key)
+    if (bound is None or bound["basis"] != "line_difference"
+            or bound["sources"] != [f"{side}_OVER_0_5", f"{side}_OVER_3_5"]):
+        return None
+    observed, kickoff, current = _parse_utc(bound["observed_at"]), _parse_utc(start), _as_utc(now)
+    if not (current < kickoff and observed < kickoff
+            and timedelta(0) <= current - observed <= FLOOR_PRICE_MAX_AGE):
+        return None
+    return bound
+
+
+def _paired_team_range_price_bound(lower, upper, *, market_key, kickoff, fetched_at):
+    """Compare paired no-vig probabilities, never unrelated bookmaker medians."""
+    from statistics import median
+
+    from betting_math import no_vig_market
+
+    def markets(quote):
+        result = {}
+        for part in quote.native_market_partitions:
+            bookmaker = part["bookmaker_id"]
+            observed, received = _parse_utc(part["observed_at"]), _parse_utc(part["fetched_at"])
+            if (not isinstance(bookmaker, str) or not re.fullmatch(r"api-football:[1-9]\d*", bookmaker)
+                    or observed is None or received is None
+                    or not observed <= received <= fetched_at or not received < kickoff
+                    or fetched_at - observed > FLOOR_PRICE_MAX_AGE):
+                continue
+            odds = {row["selection"]: row["odds"] for row in part["outcomes"]}
+            if set(odds) != {"OVER", "UNDER"}:
+                continue
+            try:
+                probability = no_vig_market((odds["OVER"], odds["UNDER"]), "power").no_vig_probabilities[0]
+            except BettingMathError:
+                continue
+            result[(bookmaker, observed)] = received, probability
+        return result
+
+    low, high = markets(lower), markets(upper)
+    pairs = []
+    for identity in sorted(low.keys() & high.keys()):
+        low_receipt, at_least_one = low[identity]
+        high_receipt, at_least_four = high[identity]
+        # Both sides of each line share a native receipt; two different pages
+        # may be joined only for an identical provider update within one minute.
+        if abs(low_receipt - high_receipt) > timedelta(minutes=1):
+            continue
+        if not 0 < at_least_four < at_least_one < 1:
+            return None
+        pairs.append((at_least_one - at_least_four, identity[1]))
+    if not pairs:
+        return None
+    return {"market_key": market_key, "probability": round(median(p for p, _ in pairs), 6),
+            "basis": "line_difference", "sources": [lower.market_key, upper.market_key],
+            "observed_at": min(observed for _, observed in pairs).isoformat()}
+
+
+def _team_range_price_bounds(entries, receipts, candidates, *, fetched_at):
+    """Read two complete native lines from the pages already received for this fixture."""
+    targets = {identity: candidate for candidate in candidates
+               if (identity := football_team_range_price_key(candidate)) is not None}
+    if not targets:
+        return {}
+    selections = {"over 0.5", "under 0.5", "over 3.5", "under 3.5"}
+    observations, disputed = {}, set()
+
+    def available(value):
+        if not isinstance(value, Mapping):
+            return False
+        return (("suspended" not in value or value["suspended"] is False)
+                and ("active" not in value or value["active"] is True))
+
+    def team_bets(book, fixture_id, observed):
+        for bet in book.get("bets") or ():
+            if (not isinstance(bet, Mapping) or type(bet.get("id")) is not int
+                    or _NATIVE_TEAM_TOTAL_IDS.get(_normalize(bet.get("name"))) != bet["id"]
+                    or not isinstance(bet.get("values"), list)):
+                continue
+            identity = fixture_id, observed, book["id"], bet["id"]
+            if not available(book) or not available(bet):
+                disputed.add(identity)
+                continue
+            values = []
+            for value in bet["values"]:
+                selection = _normalize(value.get("value")) if isinstance(value, Mapping) else ""
+                if selection not in selections:
+                    continue
+                try:
+                    odds = validate_decimal_odds(value.get("odd"))
+                except BettingMathError:
+                    disputed.add(identity)
+                    continue
+                if not available(value) or observations.setdefault((*identity, selection), odds) != odds:
+                    disputed.add(identity)
+                values.append(value)
+            yield {**bet, "values": values}
+
+    payload, kickoffs = [], {}
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        fixture = entry.get("fixture")
+        fixture_id = fixture.get("id") if isinstance(fixture, Mapping) else None
+        if type(fixture_id) is int:
+            kickoffs.setdefault(fixture_id, set()).add(_provider_fixture_start(fixture))
+        observed = _parse_utc(entry.get("update"))
+        bookmakers = entry.get("bookmakers")
+        books = [{**book, "bets": list(team_bets(book, fixture_id, observed))} for book in bookmakers
+                 if isinstance(book, Mapping) and type(book.get("id")) is int and book["id"] > 0
+                 and isinstance(book.get("bets"), list)] if isinstance(bookmakers, list) else []
+        # Keep every entry's fixture header, including conflicting kickoff
+        # evidence on pages that contained no relevant market.
+        payload.append({**entry, "bookmakers": books})
+    if len(payload) != len(receipts):
+        return {}
+    # The general adapter's per-outcome deduplication must not combine two
+    # contradictory full quotes into a synthetic Over/Under market here.
+    if disputed:
+        for entry in payload:
+            fixture = entry.get("fixture")
+            fixture_id = fixture.get("id") if isinstance(fixture, Mapping) else None
+            for book in entry["bookmakers"]:
+                scope = fixture_id, _parse_utc(entry.get("update")), book["id"]
+                book["bets"] = [bet for bet in book["bets"] if (*scope, bet["id"]) not in disputed]
+
+    line_rows = {}
+    for identity in targets:
+        fixture_id, start, key = identity
+        if kickoffs.get(fixture_id) != {_parse_utc(start)}:
+            continue
+        side = key.split("_")[0]
+        line_rows[identity] = [
+            {"fixture_id": fixture_id, "scheduled_start": start, "source": "football_challenge",
+             "candidate_id": f"range-price-only:{fixture_id}:{start}:{side}:{line}",
+             "market_key": f"{side}_OVER_{line}_5", "selection": f"Over {line}.5"}
+            for line in (0, 3)
+        ]
+    if not line_rows:
+        return {}
+    quotes = parse_fixture_consensus({"response": payload},
+        (line for lines in line_rows.values() for line in lines), fetched_at=fetched_at,
+        retain_observations=True, entry_received_at=receipts)
+    result = {}
+    for identity, lines in line_rows.items():
+        lower, upper = (quotes.get(line["candidate_id"]) for line in lines)
+        if not quote_matches_candidate(lower, lines[0]) or not quote_matches_candidate(upper, lines[1]):
+            continue
+        bound = _paired_team_range_price_bound(lower, upper, market_key=identity[2],
+                                               kickoff=_parse_utc(identity[1]), fetched_at=fetched_at)
+        candidate = targets[identity]
+        bound = valid_football_team_range_price_bound(bound, candidate, now=fetched_at)
+        if bound is not None:
+            result[identity] = bound
+    return result
+
+
 def fetch_football_consensus(
     api_key: str,
     candidates: Iterable[object],
@@ -2819,12 +2997,14 @@ def fetch_football_consensus(
     now: Optional[datetime] = None,
     diagnostics: Optional[MutableMapping[str, dict[str, Any]]] = None,
     deadline: Optional[float] = None,
+    range_price_bounds: Optional[MutableMapping[tuple[int, str, str], dict]] = None,
 ) -> tuple[dict[str, MarketConsensus], list[str]]:
     """Fetch and merge bounded native pages before calculating exact prices.
 
     A deadline defers only requests not yet started; the existing per-request
     timeout still bounds any in-flight call. Entirely deferred fixtures have no receipt clock.
     Partial pages can prove received offers, never an absent market/selection.
+    Optional team-range bounds are separate price evidence from complete pages only.
     """
     current = _as_utc(now or datetime.now(timezone.utc))
     candidate_list = list(candidates)
@@ -2953,6 +3133,9 @@ def fetch_football_consensus(
             if fetched_at is not None else {}
         )
         quotes.update(fixture_quotes)
+        if range_price_bounds is not None and fetched_at is not None and failure is None:
+            range_price_bounds.update(_team_range_price_bounds(
+                entries, entry_receipts, fixture_candidates, fetched_at=fetched_at))
         if failure is not None:
             deferred = failure == "DEADLINE"
             if not deferred:
