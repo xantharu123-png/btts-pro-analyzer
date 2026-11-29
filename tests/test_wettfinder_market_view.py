@@ -78,6 +78,25 @@ def test_ties_are_stable_and_rank_is_not_the_tiebreaker():
         assert projected.additional == (earlier,)
 
 
+@pytest.mark.price_policy('floor')
+def test_goal_range_view_compares_equal_width_for_the_same_side_not_easier_supersets():
+    home_1_3 = _football(1, 'HOME_RANGE_1_3', .64)
+    home_2_4 = _football(1, 'HOME_RANGE_2_4', .60)
+    home_1_4 = _football(1, 'HOME_RANGE_1_4', .79)
+    away_1_3 = _football(1, 'AWAY_RANGE_1_3', .61)
+    match_1_3 = _football(1, 'TOTAL_RANGE_1_3', .63)
+    catalog = surface.compose_wettfinder_catalog([home_1_3, home_2_4, home_1_4, away_1_3, match_1_3])
+    before = catalog.featured + catalog.additional
+
+    ranges = surface.best_wettfinder_by_market(catalog, family='Torbereiche')
+
+    assert {card.market_key for card in ranges.additional} == {
+        'HOME_RANGE_1_3', 'HOME_RANGE_1_4', 'AWAY_RANGE_1_3', 'TOTAL_RANGE_1_3',
+    }
+    assert catalog.featured + catalog.additional == before
+    assert catalog.event_leads == ranges.event_leads == (home_1_4,)
+
+
 def test_family_projection_does_not_reintroduce_a_price_exclusion_or_an_opposite_direction():
     home = _football(1, 'RESULT_HOME', .90, price=1.12)
     away = _football(1, 'RESULT_AWAY', .10)

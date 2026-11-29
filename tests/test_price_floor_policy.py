@@ -626,6 +626,8 @@ def test_goal_range_without_quote_is_judged_by_the_team_lines():
     assert bound["basis"] == "upper_bound" and bound["sources"] == ["AWAY_OVER_0_5"] and bound["probability"] > 0.85
     status = mc.wettfinder_reference_price_status(None, None, candidate={**hammarby, "reference_price_bound": bound}, now=now)
     assert status.code == "BELOW_FLOOR" and status.market_basis == mc.FLOOR_BASIS_DERIVED  # 60 % alone would pass
+    # An upper bound on probability cannot prove the actual range price is below the floor.
+    assert "nicht belegbar" in status.label and "liegt unter" not in status.label
     # "away 2-4 goals" from the 1.5 under line (team lines end at 2.5, so a team range is always
     # an upper bound): a range priced above 1.20 passes although the model sees 80 %.
     under = _line_row(8, "AWAY_UNDER_1_5", over=(2.40, 2.45, 2.50, 2.42), under=(1.55, 1.52, 1.50, 1.56))

@@ -83,6 +83,15 @@ def test_mixed_default_respects_70_percent_without_archiving_or_bookmarking_hand
     assert page.rails == [((player.key,), (player.key,))]
 
 
+def test_mixed_overview_points_to_handball_only_when_its_cards_are_below_the_slider(monkeypatch):
+    hidden = _render(monkeypatch, [_selection(), _selection('DK:42:2030:99', probability=.46)])
+    assert ('caption', 'Handball: 2 Auswahlen unter 70 %. Im Sportfilter „Handball“ ansehen.') in hidden.ui.messages
+    open_filter = _render(monkeypatch, [_selection()], filters={'wettfinder_min_chance': 0})
+    assert not any('Im Sportfilter' in message for _, message in open_filter.ui.messages)
+    empty = _render(monkeypatch, [])
+    assert not any('Im Sportfilter' in message for _, message in empty.ui.messages)
+
+
 def test_market_view_keeps_1x2_in_results_and_sorts_namespaced_games_by_kickoff(monkeypatch):
     page = _render(monkeypatch, [_selection(),
                                _selection('ES:58:2030:101', home='Barcelona', league='Liga ASOBAL',

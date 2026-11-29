@@ -782,10 +782,10 @@ def _unpriced_floor_status(
         derived_odds = 1.0 / (bound["probability"] * (1.0 + FLOOR_DERIVED_MARGIN))
         if derived_odds + 1e-9 < MINIMUM_RECOMMENDED_DECIMAL_ODDS:
             return ReferencePriceStatus(
-                "BELOW_FLOOR", "Keine direkte Marktquote; aus den Torlinien abgeleiteter Preis liegt unter 1,20; kein Tipp",
+                "BELOW_FLOOR", "Keine direkte Marktquote; mit den vorhandenen Torlinien ist 1,20 nicht belegbar; kein Tipp",
                 None, market_probability=bound["probability"], market_basis=FLOOR_BASIS_DERIVED)
         return ReferencePriceStatus(
-            "UNPRICED", "Keine direkte Marktquote; die Torlinien belegen einen Preis ab 1,20",
+            "UNPRICED", "Keine direkte Marktquote; die Torlinien stützen die Preisuntergrenze von 1,20",
             None, market_probability=bound["probability"], market_basis=FLOOR_BASIS_DERIVED)
     probability = _fractional_probability(
         model_probability if model_probability is not None else _candidate_value(candidate, "probability"))

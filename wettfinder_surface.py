@@ -776,7 +776,7 @@ def best_wettfinder_by_market(
     family: str = _ALL_WETTFINDER_FAMILIES,
     min_probability: float = 0.0,
 ) -> WettfinderCatalog:
-    """Keep the strongest offered card per family and event in its original revision.
+    """Keep the strongest offered card per comparable group and event in its original revision.
 
     Apply this only to the already coherent, price-approved catalog. No new
     direction, revision, highlight or published tip is selected by this view.
@@ -788,7 +788,7 @@ def best_wettfinder_by_market(
         raise ValueError("min_probability must be a fraction between 0 and 1")
 
     cards = catalog.featured + catalog.additional
-    candidates: dict[str, list[WettfinderCard]] = {}
+    candidates: dict[tuple, list[WettfinderCard]] = {}
     for card in cards:
         value = card.model_probability
         if (card.quote_floor_excluded or isinstance(value, bool) or not isinstance(value, (int, float))
@@ -796,7 +796,14 @@ def best_wettfinder_by_market(
             continue
         card_family = _wettfinder_market_family(card)
         if family == _ALL_WETTFINDER_FAMILIES or card_family == family:
-            candidates.setdefault(card_family, []).append(card)
+            comparison_group = (card_family,)
+            if card_family == "Torbereiche":
+                spec = MARKET_BY_KEY[str(card.market_key).strip().upper()]
+                # For one side, a superset wins the probability comparison by
+                # construction. Compare three-count bands with three-count
+                # bands; don't make either team compete with all match goals.
+                comparison_group += (spec.kind, spec.side, spec.high - spec.low + 1)
+            candidates.setdefault(comparison_group, []).append(card)
 
     selected_ids = {
         id(card)
