@@ -279,6 +279,69 @@ def test_cli_all_refresh_never_dispatches_models(monkeypatch, capsys):
     assert calls == [{"state_path": "fixture.json", "quote_sport": "all"}]
 
 
+@pytest.mark.parametrize('scenario', ['completed', 'provider_failure', 'disabled', 'alternate', 'single', 'injected',
+                                      'deadline'])
+def test_handball_retry_is_isolated_after_the_durable_canonical_quotes_write(tmp_path, monkeypatch, scenario):
+    from contextlib import contextmanager
+
+    row, _ = _football()
+    path, original = _state(tmp_path, [row])
+    monkeypatch.setattr(automation, 'STATE_PATH', tmp_path/'real.json' if scenario == 'alternate' else path)
+    monkeypatch.setenv('BETBOY_HANDBALL_PILOT', '0' if scenario == 'disabled' else '1')
+    monkeypatch.setattr(automation, '_require_price_worker_idle', lambda: None)
+    monkeypatch.setattr('forecast_evidence.record_current_closing_quotes', lambda *a, **kw: {})
+    monkeypatch.setattr(automation, '_record_visible_default_leads', lambda *a, **kw: {})
+    monkeypatch.setattr(automation, '_quotes_run_settlement', lambda *a, **kw: {'status': 'completed'})
+    monkeypatch.setattr(automation, 'run_wettfinder', lambda **kw: pytest.fail('unexpected model scan'))
+
+    events = []
+    @contextmanager
+    def lock(target):
+        assert target == path
+        events.append('lock')
+        yield
+        events.append('release')
+
+    def core(document, **kwargs):
+        document['price_only_test_receipt'] = 'written'
+        return {'errors': 0, 'operational_errors': 0}
+
+    def handball():
+        assert events == ['lock', 'release']
+        saved = json.loads(path.read_text(encoding='utf-8'))
+        assert saved['price_only_test_receipt'] == 'written'
+        assert saved['generated_at'] == original['generated_at']
+        assert saved['model_candidates'] == original['model_candidates']
+        events.append('handball')
+        if scenario == 'provider_failure':
+            raise OSError('private upstream response')
+        return {'status': 'completed', 'quotes': 1}
+
+    monkeypatch.setattr(automation, '_quote_publication_lock', lock)
+    monkeypatch.setattr(automation, '_refresh_scheduled_prices', core)
+    monkeypatch.setattr(automation, '_refresh_price_document', core)
+    monkeypatch.setattr('handball_pilot.scheduled_handball_price_refresh', handball, raising=False)
+    if scenario == 'deadline':
+        times = iter((0, 646))
+        monkeypatch.setattr(automation, 'monotonic', lambda: next(times))
+    kwargs = {'now': NOW} if scenario == 'injected' else {}
+    result = automation.refresh_prices_only(state_path=path,
+        quote_sport='football' if scenario == 'single' else 'all', **kwargs)
+
+    assert result['operational_errors'] == result['errors'] == 0
+    if scenario in {'completed', 'provider_failure'}:
+        assert events == ['lock', 'release', 'handball']
+        assert result['handball_prices'] == ({'status': 'completed', 'quotes': 1} if scenario == 'completed'
+                                             else {'status': 'unavailable', 'error_type': 'OSError'})
+        assert 'private upstream response' not in str(result)
+    else:
+        assert events == ['lock', 'release']
+        if scenario == 'deadline':
+            assert result['handball_prices'] == {'status': 'skipped_service_deadline'}
+        else:
+            assert 'handball_prices' not in result
+
+
 def test_scheduled_uses_stored_riskobet_football_market_without_changing_immutable_run(tmp_path, monkeypatch):
     from riskobet_domain import FactorEvidence, RiskRunSnapshot, RunStatus, stable_event_key
     from test_riskobet_ui import _bundle

@@ -6141,6 +6141,7 @@ def _record_visible_default_leads(path, *, now=None):
 def refresh_prices_only(*, state_path=STATE_PATH, config=None, now=None, quote_loader=None,
                         quote_sport="football", evidence_db_path=None, evidence_settlement_runner=None):
     """Refresh bounded prices without models, under the daily publication lock."""
+    started = monotonic()
     if quote_sport not in {'football', 'tennis', 'all'}:
         raise ValueError('unsupported quote sport')
     path = Path(state_path)
@@ -6178,7 +6179,20 @@ def refresh_prices_only(*, state_path=STATE_PATH, config=None, now=None, quote_l
                 now=now, runner=evidence_settlement_runner, production=canonical)
             if summary['evidence_settlement']['status'] == 'failed':
                 summary['operational_errors'] = int(summary.get('operational_errors', summary.get('errors', 0))) + 1
-        return summary
+    # Handball has its own publication lock. Only the real all-sport schedule
+    # may retry its saved games, after the core publication is already durable.
+    if (canonical and quote_sport == 'all' and os.getenv('BETBOY_HANDBALL_PILOT') == '1'
+            and all(value is None for value in (config, now, quote_loader, evidence_db_path, evidence_settlement_runner))):
+        if monotonic() - started > 10 * 60 + 45:  # 12-minute quote unit; bounded worker takes up to 55s.
+            summary['handball_prices'] = {'status': 'skipped_service_deadline'}
+        else:
+            try:
+                from handball_pilot import scheduled_handball_price_refresh
+
+                summary['handball_prices'] = scheduled_handball_price_refresh()
+            except Exception as exc:
+                summary['handball_prices'] = {'status': 'unavailable', 'error_type': type(exc).__name__}
+    return summary
 
 
 def _report_disk_headroom() -> bool:

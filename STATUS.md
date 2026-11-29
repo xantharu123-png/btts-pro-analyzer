@@ -6,6 +6,15 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 29.11.2026
 
+[Handball-Quoten-Nachlauf](docs/audits/2026-11-29-handball-quoten-nachlauf.md):
+Einzelgründe im Nachtlauf, danach im bestehenden Quotenlauf höchstens zwei
+gezielte Nachprüfungen für gespeicherte Spiele. Modell, 1,20-Grenze und erste
+Preisbelege bleiben unverändert. Die Offline-Studie für Torlinien und Handicaps
+umfasst 97 vergleichbare November-Spiele, aber noch keine belastbaren
+Liga-Intervalle und keine Marktpaare. Diese Märkte bleiben nicht öffentlich.
+
+### Wettfinder-Release vom 29.11.2026
+
 [Torbereich-Vergleich](docs/audits/2026-11-29-torbereiche-vergleich.md):
 „Bester je Wettart“ vergleicht Torbereiche nach Torseite und Breite, nicht
 größere gegen enthaltene kleinere Bereiche. Die 70-%-Übersicht bleibt gleich;

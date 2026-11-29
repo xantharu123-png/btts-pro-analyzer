@@ -9,6 +9,7 @@ import json
 from math import isclose, isfinite
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from zoneinfo import ZoneInfo
@@ -16,7 +17,7 @@ from zoneinfo import ZoneInfo
 from config_loader import load_handball_api_key
 from handball_market_review import review_handball_market
 from handball_pilot_model import predict_1x2
-from handball_publication import build_handball_publication
+from handball_publication import _display_row, _modal_side, _passes_floor, build_handball_publication, handball_1x2_median
 from runtime_paths import PROJECT_ROOT, RUNTIME_STATE_DIR, atomic_write_text, prepare_trusted_runtime_database_path
 from scanners.api_handball import APIHandballClient, HANDBALL_LEAGUES, MAX_PRICE_AGE, HandballSourceError
 
@@ -26,6 +27,16 @@ _MAX_PRICE_CALLS = 4
 _PROVIDER_STOP = {'api_rate_limit', 'api_rate_limit_deferred', 'api_budget_unavailable', 'api_access_denied'}
 _HORIZON = timedelta(hours=36)
 _ODDS_HORIZON = timedelta(days=7)
+_RETRY_HORIZON = timedelta(hours=12)
+_RETRY_INTERVAL = timedelta(hours=2, minutes=45)
+_MAX_RETRY_GAMES = 2  # one exact fixture proof and at most one odds call per game
+_RETRYABLE = frozenset({
+    'provider_omitted_fixture', 'incomplete_1x2', 'price_stale', 'price_identity_mismatch',
+    'price_timestamp_invalid', 'ambiguous_price_rows', 'ambiguous_bookmakers', 'invalid_receipt_clock',
+    'price_predates_revision', 'api_transport_error', 'api_http_error', 'api_invalid_json',
+    'api_rate_limit', 'api_rate_limit_deferred', 'api_budget_unavailable', 'api_incomplete_page',
+    'attempt_incomplete',
+})
 
 
 def _utcnow():
@@ -107,6 +118,19 @@ def _load(path):
                     or len(change['fixture']) != 5):
                 raise ValueError('invalid_handball_revision_schedule')
             _aware_clock(change.get('confirmed_at'))
+    if 'price_checks' in data:
+        checks = data['price_checks']
+        if (not isinstance(checks, dict) or type(checks.get('version')) is not int or checks['version'] != 1
+                or not isinstance(cases := checks.get('cases'), dict) or len(cases) > 512):
+            raise ValueError('invalid_handball_price_checks')
+        for key, case in cases.items():
+            if (not re.fullmatch(r'[1-9][0-9]{0,18}', key) or key not in data['forecasts']
+                    or not isinstance(case, dict) or case.keys() != {'reason', 'checked_at'}
+                    or not isinstance(case['reason'], str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', case['reason'])):
+                raise ValueError('invalid_handball_price_case')
+            if not (_aware_clock(data['forecasts'][key]['decided_at']) <= _aware_clock(case['checked_at'])
+                    < _aware_clock(data['forecasts'][key]['fixture'][4])):
+                raise ValueError('invalid_handball_price_case_clock')
     return data
 
 
@@ -139,6 +163,8 @@ def _report(data):
         'modelled': len(forecasts), 'priced': sum(bool(row.get('odds')) for row in forecasts),
         'superseded': sum(map(len, data.get('fixture_revisions', {}).get('history', {}).values())),
         'settled': sum('result' in row for row in forecasts),
+        **({'price_cases': {key: case['reason'] for key, case in data['price_checks']['cases'].items()}}
+           if 'price_checks' in data else {}),
         **review_handball_market(forecasts),
     }
 
@@ -154,13 +180,15 @@ def _collect_league_prices(client, league, season, *, games, forecasts, pending,
     eligible = {game.game_id: game for game in games
                 if game.status == 'NS' and requested < game.starts_at <= requested + _ODDS_HORIZON}
     if not eligible:
-        return {}, {}, requested
+        return {}, {}, {}, requested
 
     run['price_checks'] = 1
     try:
-        offers = client.league_prices(league, season, now=requested)
+        fetch = getattr(client, 'league_prices_with_diagnostics', None)
+        offers, reasons = (fetch(league, season, now=requested) if fetch is not None else
+                           (client.league_prices(league, season, now=requested), {}))
     except HandballSourceError as exc:
-        return {exc.code: 1}, {}, requested
+        return {exc.code: 1}, {}, dict.fromkeys(eligible, exc.code), requested
     fetched = clock()
     matched = {game_id: offer for game_id, offer in offers.items()
                if game_id in eligible and requested <= fetched < eligible[game_id].starts_at
@@ -172,6 +200,13 @@ def _collect_league_prices(client, league, season, *, games, forecasts, pending,
             before_revision.add(game_id)
     for game_id in before_revision:
         matched.pop(game_id)
+        reasons[game_id] = 'price_predates_revision'
+    for game_id, offer in offers.items():
+        if game_id in eligible and game_id not in matched and game_id not in reasons:
+            reasons[game_id] = ('invalid_receipt_clock' if fetched < requested else
+                                'outside_prematch_window' if fetched >= eligible[game_id].starts_at else
+                                'price_timestamp_invalid' if offer.updated_at > fetched else
+                                'price_stale' if offer.updated_at <= fetched - MAX_PRICE_AGE else 'incomplete_1x2')
     run['quote_fixtures'] = len(matched)
     for game, row in pending:
         offer = matched.get(game.game_id)
@@ -185,13 +220,24 @@ def _collect_league_prices(client, league, season, *, games, forecasts, pending,
                        if run['unpriced_pending'] else {})
         if before_revision:
             diagnostics['price_predates_revision'] = len(before_revision)
-        return diagnostics, matched, fetched
+        return diagnostics, matched, reasons, fetched
     if before_revision:
-        return {'price_predates_revision': len(before_revision)}, {}, fetched
+        return {'price_predates_revision': len(before_revision)}, {}, reasons, fetched
     if fetched < requested or any(game_id in eligible and fetched >= eligible[game_id].starts_at
                                     for game_id in offers):
-        return {'outside_prematch_window': 1}, {}, fetched
-    return {'no_complete_1x2': 1}, {}, fetched
+        return {'outside_prematch_window': 1}, {}, reasons, max(fetched, requested)
+    return {'no_complete_1x2': 1}, {}, reasons, fetched
+
+
+def _price_reason(key, forecasts, markets, publication, reasons):
+    if key in publication['rows']:
+        return 'matched'
+    if (market := markets.get(int(key))) is None:
+        return reasons.get(int(key), 'provider_omitted_fixture')
+    if (side := _modal_side(forecasts[key]['p'])) is None:
+        return 'model_tie'
+    median = handball_1x2_median(market, side)
+    return 'incomplete_1x2' if median is None else 'below_floor' if not _passes_floor(median) else 'not_publishable'
 
 
 def run_pilot(client, *, path=None, clock=_utcnow, league=None, started=None):
@@ -211,6 +257,7 @@ def run_pilot(client, *, path=None, clock=_utcnow, league=None, started=None):
     data['run'] = run
     if league is not None:
         data['publication'] = {'league_code': league.code, 'rows': {}}
+        data['price_checks'] = {'version': 1, 'cases': {}}
     # A failed or interrupted run also spends part of the request budget.
     _write(path, data)
     try:
@@ -281,12 +328,19 @@ def run_pilot(client, *, path=None, clock=_utcnow, league=None, started=None):
     _write(path, data)
 
     if league is not None:
-        diagnostics, matches, fetched = _collect_league_prices(
+        diagnostics, matches, reasons, fetched = _collect_league_prices(
             client, league, season, games=games, forecasts=forecasts, pending=pending, run=run, clock=clock,
         )
         data['publication'] = build_handball_publication(
             league, games=upcoming, forecasts=forecasts, markets=matches, observed_at=fetched,
         )
+        cases = data['price_checks']['cases']
+        for game in upcoming:
+            key = str(game.game_id)
+            if (key in forecasts and forecasts[key]['fixture'] == _identity(game)
+                    and _aware_clock(forecasts[key]['decided_at']) <= fetched < game.starts_at):
+                cases[key] = {'checked_at': fetched.isoformat(), 'reason':
+                              _price_reason(key, forecasts, matches, data['publication'], reasons)}
         run.update(status=('partial_prices' if diagnostics else 'completed') if games else 'empty_schedule',
                    diagnostics=diagnostics)
         _write(path, data)
@@ -365,6 +419,130 @@ def run_europe(client, *, directory=None, clock=_utcnow, started=None):
     return read_europe_report(directory=directory, now=started)
 
 
+def refresh_europe_prices(client, *, directory=None, clock=_utcnow):
+    """Retry only already-modelled missing prices near kickoff, never a full scan."""
+    started = clock()
+    season = _season(started)
+    summary = {'status': 'completed', 'attempted': 0, 'published': 0, 'deferred': 0, 'cases': []}
+    due = []
+    for league in HANDBALL_LEAGUES:
+        path = _path(started, league.code, directory)
+        try:
+            data = _load(path)
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            summary['cases'].append({'league': league.code, 'reason': 'local_state_invalid'})
+            continue
+        publication = data.get('publication', {})
+        if not isinstance(publication, dict):
+            summary['cases'].append({'league': league.code, 'reason': 'local_state_invalid'})
+            continue
+        league_id = publication.get('league_id')
+        if (data['version'] != 3 or publication.get('league_code') != league.code or type(league_id) is not int
+                or not 0 < league_id < 2**63 or not isinstance(publication.get('rows'), dict)):
+            continue
+        for key, case in data.get('price_checks', {}).get('cases', {}).items():
+            checked_at = _aware_clock(case['checked_at'])
+            row = data['forecasts'][key]
+            fixture = row['fixture']
+            start = _aware_clock(fixture[4])
+            if (fixture[:2] != [league_id, season] or 'result' in row
+                    or not started < start <= started + _RETRY_HORIZON
+                    or start - _aware_clock(row['decided_at']) > _HORIZON
+                    or not _RETRY_INTERVAL <= started - checked_at <= _HORIZON):
+                continue
+            reason = case['reason']
+            if reason == 'matched':
+                previous = publication['rows'].get(key)
+                if _display_row(league, league_id, season, int(key), row, previous, started) is not None:
+                    continue
+            elif reason not in _RETRYABLE:
+                continue
+            due.append((checked_at, start, league.code, int(key), league, path, data))
+    # Games starting before the next regular pass get priority; otherwise rotate
+    # by the last real check so one persistently missing market cannot starve others.
+    due.sort(key=lambda item: (item[1] > started + timedelta(hours=3), *item[:4]))
+    for _, start, _, game_id, league, path, data in due[:_MAX_RETRY_GAMES]:
+        attempt = clock()
+        if not started <= attempt < start:
+            continue
+        key = str(game_id)
+        row = data['forecasts'][key]
+        cases = data['price_checks']['cases']
+        previous_case = cases[key]
+        league_id, _, home, away, _ = row['fixture']
+        stored_path = prepare_trusted_runtime_database_path(path)
+        cases[key] = {'reason': 'attempt_incomplete', 'checked_at': attempt.isoformat()}
+        _write(stored_path, data)
+        summary['attempted'] += 1
+        confirmed = False
+        try:
+            game, reason = client.confirm_price_game(league, game_id=game_id, league_id=league_id,
+                season=season, home_id=home, away_id=away, starts_at=start, now=attempt)
+            confirmed = True
+            request = clock()
+            if game is not None and (game.game_id != game_id or _identity(game) != row['fixture'] or game.status != 'NS'):
+                game, reason = None, 'fixture_identity_mismatch'
+            if game is not None and attempt <= request < start:
+                market, reason = client.price_with_diagnostic(game, now=request)
+                received = clock()
+                if market is not None:
+                    revision = row.get('revision_confirmed_at')
+                    if not request <= received < start:
+                        market, reason = None, 'outside_prematch_window'
+                    elif not received - MAX_PRICE_AGE < market.updated_at <= received:
+                        market, reason = None, ('price_stale' if market.updated_at <= received - MAX_PRICE_AGE
+                                                else 'price_timestamp_invalid')
+                    elif revision is not None and market.updated_at < _aware_clock(revision):
+                        market, reason = None, 'price_predates_revision'
+                if market is not None:
+                    current = build_handball_publication(league, games=[game], forecasts=data['forecasts'],
+                                                        markets={game_id: market}, observed_at=received)
+                    reason = _price_reason(key, data['forecasts'], {game_id: market}, current, {})
+                    if reason in {'matched', 'below_floor', 'model_tie'} and market.bookmakers and not row.get('odds'):
+                        row.update(odds=market.bookmakers, price_source_at=market.updated_at.isoformat(),
+                                   price_observed_at=received.isoformat())
+                    if reason == 'matched':
+                        data['publication']['rows'][key] = current['rows'][key]
+                        summary['published'] += 1
+            elif game is not None:
+                reason = 'outside_prematch_window'
+        except HandballSourceError as exc:
+            reason = exc.code
+            if reason == 'api_rate_limit_deferred' and not confirmed:
+                # The local minute governor rejected the first request before HTTP.
+                cases[key] = previous_case
+                _write(stored_path, data)
+                summary['attempted'] -= 1
+                summary['cases'].append({'league': league.code, 'game_id': game_id, 'reason': reason})
+                break
+        reason = reason or 'provider_omitted_fixture'
+        cases[key]['reason'] = reason
+        if reason != 'matched':
+            data['publication']['rows'].pop(key, None)
+        _write(stored_path, data)
+        summary['cases'].append({'league': league.code, 'game_id': game_id, 'reason': reason})
+        if reason in _PROVIDER_STOP:
+            break
+    summary['deferred'] = len(due) - summary['attempted']
+    summary['diagnostics'] = dict(Counter(case['reason'] for case in summary['cases'] if case['reason'] != 'matched'))
+    if summary['diagnostics']:
+        summary['status'] = 'partial'
+    return summary
+
+
+def scheduled_handball_price_refresh():
+    if os.getenv('BETBOY_HANDBALL_PILOT') != '1':
+        return {'status': 'disabled'}
+    if not load_handball_api_key():
+        return {'status': 'missing_api_key'}
+    try:
+        worker = subprocess.run([sys.executable, '-m', 'handball_pilot', '--refresh-prices'], cwd=PROJECT_ROOT,
+                                timeout=55, check=True, capture_output=True)
+        return json.loads(worker.stdout)
+    except subprocess.TimeoutExpired:
+        return {'status': 'timed_out'}
+
+
 def scheduled_handball_pilot(*, canonical, forced):
     if not canonical or forced or os.getenv('BETBOY_HANDBALL_PILOT') != '1':
         return None
@@ -378,7 +556,7 @@ def scheduled_handball_pilot(*, canonical, forced):
         return {'status': 'timed_out'}
 
 
-def _scheduled_worker():
+def _scheduled_worker(*, refresh=False):
     if os.getenv('BETBOY_HANDBALL_PILOT') != '1':
         return {'status': 'disabled'}
     key = load_handball_api_key()
@@ -390,10 +568,15 @@ def _scheduled_worker():
     now = _utcnow()
     path = prepare_trusted_runtime_database_path(_path(now))
     with _quote_publication_lock(path):
-        return run_europe(APIHandballClient(key, clock=_utcnow), started=now)
+        client = APIHandballClient(key, clock=_utcnow)
+        return refresh_europe_prices(client) if refresh else run_europe(client, started=now)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--scheduled', action='store_true', help=argparse.SUPPRESS)
-    print(json.dumps(_scheduled_worker() if parser.parse_args().scheduled else read_europe_report(), ensure_ascii=True))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--scheduled', action='store_true', help=argparse.SUPPRESS)
+    mode.add_argument('--refresh-prices', action='store_true', help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    print(json.dumps(_scheduled_worker(refresh=args.refresh_prices) if args.scheduled or args.refresh_prices
+                     else read_europe_report(), ensure_ascii=True))
