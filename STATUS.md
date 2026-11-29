@@ -4,7 +4,18 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 27.11.2026
+## Stand: 29.11.2026
+
+VPS auf `2bb67ff`: die vier Tageskombis vom 29.11. wurden um 03:57 Uhr
+gespeichert und sind seit 14:30 Uhr alle begonnen. Im automatischen
+Wettfinder (rechter Pro-Bereich unter Tennis) bleiben die Originale im
+aufklappbaren Archiv. Branch `codex/kombi-archiv-sichtbar-20261129` nennt
+die vorhandenen Größen bereits in der geschlossenen Überschrift, sobald keine
+Kombi mehr offen ist. Je 111 Kombi- und Anpfifftests unter `gate` und `floor`
+bestanden.
+Kein neuer Schein, kein Extra-Scan, keine Sicherung. Auslieferung separat.
+
+### Voriger Stand: 27.11.2026
 
 [Doppelchance-Audit](docs/audits/2026-11-27-doppelchance-tippentstehung.md):
 Die Wettfinder-Karte nennt Heim/Gast und Remis im Klartext. Den vollständigen

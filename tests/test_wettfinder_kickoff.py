@@ -109,7 +109,7 @@ def test_open_original_combination_supplies_its_own_earliest_deadline(monkeypatc
     with pytest.raises(rerun):
         timers[0][1]()
     app._render_automated_daily_selection()
-    assert ui.expanders == [('Bereits begonnen (1)', False)]
+    assert ui.expanders == [('Bereits begonnen: 3er', False)]
     assert receipts == before
     assert timers[-1][0] == timedelta(hours=15, minutes=59)  # Zurich midnight removes yesterday's original.
 

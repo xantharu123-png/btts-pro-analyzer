@@ -197,6 +197,30 @@ render_daily_accumulators(st, as_of='2030-01-07T13:00:00+00:00')
     assert len(drawer.text) == 3 and len(ui.text) == 7 and slips == originals
 
 
+def test_all_started_day_names_the_existing_slip_sizes_before_opening_the_drawer(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    slips = []
+    for size in (3, 4, 5, 6):
+        slip = dict(example(), arm='daily-picks', size=size, reference_probability=.7 ** size)
+        slip['legs'] = [dict(slip['legs'][0], event_key=f'football:{size * 10 + i}',
+                             starts_at=(NOW + timedelta(hours=i)).isoformat())
+                        for i in range(1, size + 1)]
+        slips.append(slip)
+    monkeypatch.setattr('daily_accumulator_receipts.load_daily_picks', lambda *a, **kw: slips)
+    ui = AppTest.from_string("""
+import streamlit as st
+from daily_accumulator_surface import render_daily_accumulators
+render_daily_accumulators(st, as_of='2030-01-07T13:00:00+00:00')
+""").run()
+
+    assert not ui.exception
+    drawer, = ui.expander
+    assert not drawer.proto.expanded
+    assert all(size in drawer.label for size in ('3er', '4er', '5er', 'Jackpot 6er'))
+    assert len(drawer.text) == 18
+
+
 @pytest.mark.parametrize('probability', [True, float('nan'), 1.2, 0, '0.7'])
 def test_model_estimate_never_substitutes_a_price_or_a_bad_leg(probability):
     slip = dict(example(), arm='daily-picks')

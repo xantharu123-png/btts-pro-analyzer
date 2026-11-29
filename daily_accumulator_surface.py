@@ -139,7 +139,12 @@ def render_daily_accumulators(st, *, as_of=None, directory=None):
         for card in upcoming:
             render_card(card)
         if started:
-            with st.expander(f"Bereits begonnen ({len(started)})", expanded=False):
+            if upcoming:
+                label = f"Bereits begonnen ({len(started)})"
+            else:
+                sizes = ", ".join("Jackpot 6er" if card["size"] == 6 else f"{card['size']}er" for card in started)
+                label = f"Bereits begonnen: {sizes}"
+            with st.expander(label, expanded=False):
                 for card in started:
                     render_card(card)
     if upcoming:
