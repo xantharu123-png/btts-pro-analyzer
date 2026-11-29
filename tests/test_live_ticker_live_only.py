@@ -76,3 +76,44 @@ def test_fresh_receipt_cannot_make_a_contradictory_kickoff_current(minutes_ago):
     _, (best, status) = analyse(fixture)
     assert best is None
     assert status == "Spielzeit und Anpfiff passen nicht zusammen"
+
+
+def test_pressure_preview_builds_one_open_market_from_current_and_prior_native_stats(monkeypatch, tmp_path):
+    import sqlite3
+
+    import requests
+    import live_tip_ledger
+    from live_tip_surface import record_visible_analysis
+    from live_market_comparison import LIVE_PRESSURE_MODEL_VERSION, compare_live_markets
+
+    monkeypatch.setattr(requests.sessions.Session, "request", lambda *a, **k: pytest.fail("unexpected network"))
+    fixture = native()
+    fixture["events"].pop()  # 11 v 11
+    previous = deepcopy(fixture)
+    previous["fixture"]["status"]["elapsed"] = 53
+    for row, xg, count in ((fixture, "1.40", 10), (previous, "0.70", 7)):
+        for team in row["statistics"]:
+            team["statistics"] = [{"type": name, "value": value} for name, value in {
+                "expected_goals": xg, "Total Shots": count, "Shots on Goal": count - 5,
+                "Corner Kicks": count - 6, "Red Cards": 0,
+            }.items()]
+    baseline, separate = app._analyze_ticker_fixture(fixture, object())
+    assert app._assess_live_fixture(fixture, baseline, separate, age=0, freemode=False)[0] is None
+    updated = app._ticker_pressure_analysis(fixture, baseline, (previous,))
+    assert updated["model_version"] == LIVE_PRESSURE_MODEL_VERSION
+    best, status = app._assess_live_fixture(fixture, updated, separate, age=0, freemode=False)
+    assert status == "Live-Tipp" and best[0].forecast_available and not best[0].model_ready
+    assert "Letzte 7 Spielminuten" in best[1]["live_comparison"]["reason"]
+    leader = compare_live_markets(updated)[0]
+    assert (best[1]["live_comparison"]["market"], best[1]["live_comparison"]["side"]) == (leader.market, leader.side)
+    assert app._ticker_pressure_analysis(fixture, baseline, ()) is None
+
+    db = tmp_path / "displayed.db"
+    write_receipt = live_tip_ledger.record_displayed_live_tip
+    monkeypatch.setattr(live_tip_ledger, "record_displayed_live_tip", lambda **kw: write_receipt(**kw, db_path=db))
+    candidate, model_row, red = best
+    record_visible_analysis(candidate, model_row, snapshot_at=datetime.now(timezone.utc), age_seconds=0, red=red)
+    with sqlite3.connect(db) as connection:
+        evidence, = connection.execute("SELECT model_version,policy_version,market,side FROM live_tips").fetchall()
+    assert evidence == (LIVE_PRESSURE_MODEL_VERSION, "first-displayed-live-market-recent-pressure-regulation-v2",
+                        leader.market, leader.side)

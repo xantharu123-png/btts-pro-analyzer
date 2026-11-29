@@ -90,13 +90,15 @@ def record_visible_analysis(candidate, row, *, snapshot_at, age_seconds, red=Fal
     fields = live_snapshot_fields(candidate, row, red=red)
     if fields is None or not row.get("model_version"):
         return
-    from live_market_comparison import LIVE_ONLY_MODEL_VERSION
+    from live_market_comparison import LIVE_ONLY_MODEL_VERSIONS, LIVE_PRESSURE_MODEL_VERSION
     from live_tip_ledger import record_displayed_live_tip
-    if row["model_version"] == LIVE_ONLY_MODEL_VERSION:
+    version = row["model_version"]
+    if isinstance(version, str) and version in LIVE_ONLY_MODEL_VERSIONS:
         if red or "live_comparison" not in row:
             return
-        from live_tip_ledger import LIVE_ONLY_COMPARISON_POLICY_VERSION
-        fields["policy_version"] = LIVE_ONLY_COMPARISON_POLICY_VERSION
+        from live_tip_ledger import LIVE_ONLY_COMPARISON_POLICY_VERSION, LIVE_PRESSURE_COMPARISON_POLICY_VERSION
+        fields["policy_version"] = (LIVE_PRESSURE_COMPARISON_POLICY_VERSION if version == LIVE_PRESSURE_MODEL_VERSION
+                                    else LIVE_ONLY_COMPARISON_POLICY_VERSION)
     elif "live_comparison" in row:
         from live_tip_ledger import COMPARISON_POLICY_VERSION
         fields["policy_version"] = COMPARISON_POLICY_VERSION

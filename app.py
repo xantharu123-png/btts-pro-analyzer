@@ -4,6 +4,7 @@ import importlib
 import hashlib
 from functools import wraps
 import math
+import os
 import sqlite3
 import threading
 from dataclasses import asdict, replace
@@ -3031,6 +3032,18 @@ def _analyze_ticker_fixture(fixture, analyzer):
     return analyze_detail(fixture, live_only=True)
 
 
+def _ticker_pressure_analysis(fixture, ordinary, history):
+    from live_market_comparison import LIVE_ONLY_MODEL_VERSION, LIVE_PRESSURE_MODEL_VERSION
+    from live_recent_pressure import recent_pressure
+
+    if ordinary is None or ordinary.get("model_version") != LIVE_ONLY_MODEL_VERSION:
+        return None
+    window = recent_pressure(fixture, history)
+    if window is None:
+        return None
+    return dict(ordinary, model_version=LIVE_PRESSURE_MODEL_VERSION, recent_pressure=window)
+
+
 def _live_closed_window(fixture):
     """A current scoreboard can establish a closed model window, even without xG."""
     from redcard_events import period_clock, score_pair
@@ -3075,7 +3088,9 @@ def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode):
     """
     from live_football_source import confirmed_live_dismissals
     from live_football_board import live_percent, native_stat_pairs
-    from live_market_comparison import LIVE_ONLY_MODEL_VERSION, MIN_PUBLIC_LIVE_MINUTE, compare_live_markets, display_market
+    from live_market_comparison import (
+        LIVE_ONLY_MODEL_VERSIONS, LIVE_PRESSURE_MODEL_VERSION, MIN_PUBLIC_LIVE_MINUTE, compare_live_markets, display_market,
+    )
     from live_tip_surface import live_snapshot_fields
     from redcard_events import score_pair
     from football_recommendations import LIVE_MAX_AGE_SECONDS
@@ -3105,7 +3120,7 @@ def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode):
         return None, "Live-Stand nicht eindeutig"
     if native["minute"] < MIN_PUBLIC_LIVE_MINUTE:
         return None, "Noch zu früh für einen Live-Tipp"
-    if ordinary["model_version"] == LIVE_ONLY_MODEL_VERSION:
+    if ordinary["model_version"] in LIVE_ONLY_MODEL_VERSIONS:
         kickoff = datetime.fromisoformat(ordinary["scheduled_start"])
         received_at = datetime.now(timezone.utc) - timedelta(seconds=age)
         minutes_since_kickoff = (received_at - kickoff).total_seconds() / 60
@@ -3141,9 +3156,17 @@ def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode):
     shot_note = (f" {on_target[0]}:{on_target[1]} Schüsse aufs Tor."
                  if all(type(value) is int for value in (*on_target, *shots))
                  and all(on <= total for on, total in zip(on_target, shots, strict=True)) else "")
+    window = ordinary.get("recent_pressure") if ordinary["model_version"] == LIVE_PRESSURE_MODEL_VERSION else None
+    pressure_note = ""
+    if window:
+        hxg, axg = window["deltas"]["xg"]
+        hs, aws = window["deltas"]["on_target"]
+        hc, ac = window["deltas"]["corners"]
+        pressure_note = (f" Letzte {window['minutes']} Spielminuten: {num(hxg, 2)}:{num(axg, 2)} xG, "
+                         f"{hs}:{aws} Schüsse aufs Tor, {hc}:{ac} Ecken.")
     reference = ("bei gleich verteilten Torchancen ohne Platzverweis"
-                 if ordinary["model_version"] == LIVE_ONLY_MODEL_VERSION else "ohne Live-Signale")
-    reason = (f"{situation}. Torchancen (xG): {num(basis['home_xg'], 2)} zu {num(basis['away_xg'], 2)}.{shot_note} "
+                 if ordinary["model_version"] in LIVE_ONLY_MODEL_VERSIONS else "ohne Live-Signale")
+    reason = (f"{situation}. Torchancen (xG): {num(basis['home_xg'], 2)} zu {num(basis['away_xg'], 2)}.{shot_note}{pressure_note} "
               f"Bei gleichem Stand und gleicher Restzeit: {live_percent(pick.reference * 100)} {reference}, "
               f"jetzt {live_percent(pick.probability * 100)}.")
     item = dict(ordinary, live_comparison={"market": pick.market, "side": pick.side, "label": pick.label,
@@ -3180,6 +3203,7 @@ def _render_live_football(analyzer, *, viewer_active):
     games = games_in_start_order(view.rows)
     admitted, reasons = {}, {}
     now = datetime.now(timezone.utc)
+    pressure_preview = os.getenv("BETBOY_LIVE_PRESSURE_PREVIEW") == "1"
     for game in games:
         age = fresh_age(game.detailed_at, now)
         try:
@@ -3192,6 +3216,11 @@ def _render_live_football(analyzer, *, viewer_active):
                                              else "Kein aktueller Detailstand")
                 continue
             ordinary, dismissal = _analyze_ticker_fixture(game.fixture, analyzer)
+            if pressure_preview and ordinary is not None:
+                ordinary = _ticker_pressure_analysis(game.fixture, ordinary, view.rows[game.id].get("detail_history", ()))
+                if ordinary is None:
+                    reasons[game.id] = "Noch kein Vergleichsfenster für den Live-Druck"
+                    continue
             best, status = _assess_live_fixture(game.fixture, ordinary, dismissal, age=age, freemode=config.freemode)
         except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError):
             # Malformed data in one game cannot erase the rest of the scoreboard.

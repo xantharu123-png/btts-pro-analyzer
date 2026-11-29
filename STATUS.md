@@ -4,7 +4,20 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 27.11.2026
+## Stand: 29.11.2026
+
+[Live-Druck und Wettfinder-Mix](docs/audits/2026-11-29-live-druck-wettfinder-mix.md):
+VPS `2bb67ff`; bis 18:00 Zürcher Ortszeit 47 archivierte Vormatch-Hauptkarten,
+alle Fußball, davon 43 Tor-Über/Unter. Der erweiterte Katalog enthält andere
+Märkte; Tennis und Basketball lieferten an diesem Tag keine Modellauswahl.
+Branch `codex/live-druck-20261129` ergänzt den getrennt aktivierbaren
+Live-Kandidaten mit 5–10 Minuten nativen Detaildaten, unverändertem
+Abrufrhythmus und unveränderten Veröffentlichungsgrenzen. Bisher keine
+Aktivierung/kein Deploy und kein echter Ergebnisvergleich neuer Live-Fenster.
+Je 419 gezielte Tests unter `gate` und `floor` bestanden.
+Die Kombi-Überschrift `c773365` und der Audit `3dcfa53` bleiben separat gepusht.
+
+### Voriger Stand: 27.11.2026
 
 [Doppelchance-Audit](docs/audits/2026-11-27-doppelchance-tippentstehung.md):
 Die Wettfinder-Karte nennt Heim/Gast und Remis im Klartext. Den vollständigen

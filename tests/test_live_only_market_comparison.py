@@ -43,6 +43,45 @@ def test_live_xg_differential_supports_open_team_markets_not_pure_totals():
     assert comparison.compare_live_markets(with_quote) == picks
 
 
+def _pressure_snapshot(*, xg=(1.4, 1.4), deltas=(.7, .7), shots=(3, 3),
+                       on_target=(1, 1), corners=(1, 1)):
+    snapshot = dict(_snapshot(xg), model_version="live-restspiel-recent-pressure-v2")
+    snapshot["recent_pressure"] = {
+        "minutes": 7, "from_minute": 53, "from_extra": 0, "to_minute": 60, "to_extra": 0,
+        "deltas": {"xg": deltas, "shots": shots, "on_target": on_target, "corners": corners},
+    }
+    return snapshot
+
+
+def test_recent_bilateral_pressure_can_rank_an_open_total_at_equal_team_strength():
+    picks = comparison.compare_live_markets(_pressure_snapshot())
+    assert picks
+    market = next(pick for pick in picks if pick.market == "next_goal")
+    # Full-game tempo expects 1.4 rest goals combined. Recent .7 xG per side
+    # over seven minutes is counted once more on top of the 90-minute blend.
+    assert market.reference == pytest.approx(1 - math.exp(-1.4))
+    assert market.probability == pytest.approx(1 - math.exp(-2 * 30 * (1.4 + .7 + .7) / 97))
+    assert market.has_clear_lift
+
+
+def test_recent_shots_and_corners_corroborate_xg_but_do_not_create_goals_by_themselves():
+    assert comparison.compare_live_markets(_pressure_snapshot(shots=(0, 0), on_target=(0, 0))) is None
+    assert comparison.compare_live_markets(_pressure_snapshot(shots=(1, 1), on_target=(0, 0), corners=(1, 1)))
+    assert comparison.compare_live_markets(_pressure_snapshot(shots=(1, 1), on_target=(0, 0), corners=(0, 0))) is None
+    assert comparison.compare_live_markets(_pressure_snapshot(xg=(0., 0.), deltas=(0., 0.))) is None
+
+
+def test_recent_pressure_version_has_no_fallback_and_never_rewrites_the_previous_version():
+    snapshot = _pressure_snapshot()
+    snapshot.pop("recent_pressure")
+    assert comparison.compare_live_markets(snapshot) is None
+    snapshot = _pressure_snapshot()
+    snapshot["recent_pressure"]["to_minute"] = 61
+    assert comparison.compare_live_markets(snapshot) is None
+    snapshot["model_version"] = comparison.LIVE_ONLY_MODEL_VERSION
+    assert comparison.compare_live_markets(snapshot) == []
+
+
 @pytest.mark.parametrize("xg", [(0., 0.), (.84, .84)])
 def test_zero_or_symmetric_xg_does_not_turn_a_lopsided_score_into_a_signal(xg):
     snapshot = dict(_snapshot(xg), home_score=4)

@@ -75,6 +75,7 @@ jobs:
           tests/test_live_ticker_live_only.py
           tests/test_live_only_ledger.py
           tests/test_live_football_feed.py
+          tests/test_live_recent_pressure.py
           tests/test_live_comparison_ledger.py
           tests/test_live_display_contract.py
           tests/test_tip_display_order.py

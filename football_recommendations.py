@@ -157,9 +157,10 @@ def live_football_candidate(
     snapshot_age_seconds: Optional[float],
     freemode: bool = False,
 ) -> RecommendationCandidate:
-    from live_market_comparison import LIVE_ONLY_MODEL_VERSION
+    from live_market_comparison import LIVE_ONLY_MODEL_VERSIONS, LIVE_PRESSURE_MODEL_VERSION
 
-    live_only = analysis.get("model_version") == LIVE_ONLY_MODEL_VERSION
+    version = analysis.get("model_version")
+    live_only = isinstance(version, str) and version in LIVE_ONLY_MODEL_VERSIONS
     home = str(analysis.get("home_team") or "Heimteam")
     away = str(analysis.get("away_team") or "Auswärtsteam")
     minute = _finite(analysis.get("minute"))
@@ -209,7 +210,8 @@ def live_football_candidate(
         selection=selection,
         model_probability=probability_number,
         probability_haircut=haircut,
-        model_name="Restspiel-Modell aus Live-Torchancen" if live_only else "Restspiel-Poisson mit Live-xG/Prematch-Prior",
+        model_name=("Restspiel-Modell mit jüngstem Live-Druck" if version == LIVE_PRESSURE_MODEL_VERSION
+                    else "Restspiel-Modell aus Live-Torchancen" if live_only else "Restspiel-Poisson mit Live-xG/Prematch-Prior"),
         evidence=evidence,
         blockers=blockers,
         evidence_stage=EVIDENCE_RESEARCH,
