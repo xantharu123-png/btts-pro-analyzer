@@ -242,27 +242,34 @@ def _odds_game_details(row, game: HandballGame) -> bool:
     )
 
 
-def _market(row, game: HandballGame, observed: datetime, league: _LeagueSeason) -> HandballMarket | None:
+def _market_diagnosis(row, game: HandballGame, observed: datetime,
+                      league: _LeagueSeason) -> tuple[HandballMarket | None, str | None]:
+    if observed >= game.starts_at:
+        return None, 'outside_prematch_window'
     ids = _odds_game_ids(row)
-    if (observed >= game.starts_at or not ids or any(not _positive_id(value) or value != game.game_id for value in ids)
+    if (not ids or any(not _positive_id(value) or value != game.game_id for value in ids)
             or not league.matches(row.get('league'), row.get('country'))
             or not _odds_game_details(row, game) or not _odds_game_details(row.get('game', {}), game)):
-        return None
+        return None, 'price_identity_mismatch'
     times = [_clock(row[key]) for key in ('update', 'updated') if key in row]
     updated = times[0] if times else None
+    if updated is None or any(value != updated for value in times) or updated > observed:
+        return None, 'price_timestamp_invalid'
+    if updated < observed - MAX_PRICE_AGE:
+        return None, 'price_stale'
     books = row.get('bookmakers')
-    if (updated is None or any(value != updated for value in times)
-            or not observed - MAX_PRICE_AGE <= updated <= observed
-            or not isinstance(books, list)):
-        return None
+    if not isinstance(books, list):
+        return None, 'incomplete_1x2'
     known = [book for book in books if isinstance(book, dict)
              and _positive_id(book.get('id')) and _name(book.get('name'))]
     seen_ids = {book['id'] for book in known}
     seen_names = {book['name'].casefold() for book in known}
     if len(known) != len(seen_ids) or len(known) != len(seen_names):
-        return None  # Ambiguous bookmaker identities cannot supply a benchmark.
+        return None, 'ambiguous_bookmakers'
     bookmakers = {book['name']: odds for book in known if (odds := _triplet(book)) is not None}
-    return HandballMarket(updated, bookmakers) if bookmakers else None
+    if not bookmakers:
+        return None, 'incomplete_1x2'
+    return HandballMarket(updated, bookmakers), None
 
 
 def _paid_rate_confirmed(headers) -> bool:
@@ -282,6 +289,7 @@ class APIHandballClient:
         self._catalogue: list[dict] | None = None
         self._catalogue_error: str | None = None
         self._confirmed: dict[tuple[int, int], tuple[_LeagueSeason, dict[int, HandballGame]]] = {}
+        self._targeted: dict[tuple[int, int, int], tuple[_LeagueSeason, HandballGame] | None] = {}
         self._minute_limit = DEFAULT_REQUESTS_PER_MINUTE
 
     def _request(self, endpoint: str, params: dict) -> list[dict]:
@@ -377,41 +385,133 @@ class APIHandballClient:
 
     def league_prices(self, league: HandballLeague, season: int, *, now: datetime) -> dict[int, HandballMarket]:
         """Read one league odds page and retain only exact upcoming game markets."""
+        markets, _ = self.league_prices_with_diagnostics(league, season, now=now)
+        return markets
+
+    def league_prices_with_diagnostics(self, league: HandballLeague, season: int, *, now: datetime
+                                      ) -> tuple[dict[int, HandballMarket], dict[int, str]]:
+        """Distinguish absent, invalid and incomplete prices without a second request."""
         if now.utcoffset() is None or league not in HANDBALL_LEAGUES or type(season) is not int:
-            return {}
+            return {}, {}
         context = next((item for item in self._confirmed.values()
                         if item[0].profile == league and item[0].season == season), None)
         if context is None:
-            return {}
+            return {}, {}
         confirmed, games = context
         now = now.astimezone(timezone.utc)
         upcoming = {game_id: game for game_id, game in games.items() if now < game.starts_at}
         if not upcoming:
-            return {}
+            return {}, {}
         rows = self._request('odds', {'league': confirmed.league_id, 'season': season, 'bet': REGULATION_1X2_ID})
         observed = self._odds_observed_at(now)
         if observed is None:
-            return {}
+            return {}, dict.fromkeys(upcoming, 'invalid_receipt_clock')
         candidates: dict[int, dict | None] = {}
+        upcoming_text_ids = {str(game_id): game_id for game_id in upcoming}
+        malformed_ids = set()
         for row in rows:
-            for game_id in {value for value in _odds_game_ids(row) if _positive_id(value)} & upcoming.keys():
+            ids = _odds_game_ids(row)
+            # A wrongly typed canonical id is useful for explaining a rejected row, never for accepting it.
+            malformed_ids.update(upcoming_text_ids[v] for v in ids if isinstance(v, str) and v in upcoming_text_ids)
+            for game_id in {value for value in ids if _positive_id(value)} & upcoming.keys():
                 # Only identical rows can repeat; compare before reducing payloads to bookmaker names.
                 candidates[game_id] = None if game_id in candidates and candidates[game_id] != row else row
-        return {game_id: market for game_id, row in candidates.items() if row is not None
-                and (market := _market(row, upcoming[game_id], observed, confirmed)) is not None}
+        markets, issues = {}, {}
+        for game_id, game in upcoming.items():
+            if observed >= game.starts_at:
+                issues[game_id] = 'outside_prematch_window'
+            elif game_id not in candidates:
+                issues[game_id] = 'price_identity_mismatch' if game_id in malformed_ids else 'provider_omitted_fixture'
+            elif (row := candidates[game_id]) is None:
+                issues[game_id] = 'ambiguous_price_rows'
+            else:
+                market, issue = _market_diagnosis(row, game, observed, confirmed)
+                if issue is not None:
+                    issues[game_id] = issue
+                elif market is not None:
+                    markets[game_id] = market
+        return markets, issues
+
+    def confirm_price_game(self, league: HandballLeague, *, game_id: int, league_id: int, season: int,
+                           home_id: int, away_id: int, starts_at: datetime, now: datetime
+                           ) -> tuple[HandballGame | None, str | None]:
+        """Reconfirm one trusted archived fixture natively before asking for its current odds."""
+        if (league not in HANDBALL_LEAGUES or not all(_positive_id(v) for v in (game_id, league_id, home_id, away_id))
+                or home_id == away_id or type(season) is not int or not 1900 <= season <= 2100
+                or not isinstance(starts_at, datetime) or starts_at.utcoffset() is None
+                or not isinstance(now, datetime) or now.utcoffset() is None
+                or (league.pinned_id is not None and league_id != league.pinned_id)
+                or (league_id == BUNDESLIGA_ID and league != _BUNDESLIGA)):
+            return None, 'unconfirmed_schedule'
+        starts_at = starts_at.astimezone(timezone.utc)
+        now = now.astimezone(timezone.utc)
+        local_day = starts_at.astimezone(league.clock).date()
+        if local_day.year not in (season, season + 1):
+            return None, 'unconfirmed_schedule'
+        key = (league_id, season, game_id)
+        self._targeted[key] = None  # A failed refresh must not use the old proof for this fixture.
+        if now >= starts_at:
+            return None, 'outside_prematch_window'
+        rows = self._request('games', {'id': game_id})
+        observed = self._odds_observed_at(now)
+        if observed is None:
+            return None, 'invalid_receipt_clock'
+        if observed >= starts_at:
+            return None, 'outside_prematch_window'
+        if not rows:
+            return None, 'provider_omitted_fixture'
+        if len(rows) != 1:
+            return None, 'ambiguous_game_rows'
+        row = rows[0]
+        country = row.get('country')
+        country_id = country.get('id') if isinstance(country, dict) else None
+        if (not _positive_id(country_id)
+                or (league.pinned_country_id is not None and country_id != league.pinned_country_id)):
+            return None, 'fixture_identity_mismatch'
+        confirmed = _LeagueSeason(league, league_id, country_id, season, local_day, local_day)
+        try:
+            game = _game(row, confirmed)
+        except HandballSourceError:
+            return None, 'fixture_identity_mismatch'
+        if (game.game_id, game.home_id, game.away_id, game.starts_at) != (game_id, home_id, away_id, starts_at):
+            return None, 'fixture_identity_mismatch'
+        if game.status != 'NS':
+            return None, 'fixture_not_scheduled'
+        self._targeted[key] = (confirmed, game)
+        return game, None
 
     def prices(self, game: HandballGame, *, now: datetime) -> dict[str, tuple[float, float, float]]:
         """Return complete per-book regulation 1X2 observations, not offers."""
-        if (now.utcoffset() is None or game.status != 'NS' or now >= game.starts_at
+        market, _ = self.price_with_diagnostic(game, now=now)
+        return market.bookmakers if market is not None else {}
+
+    def price_with_diagnostic(self, game: HandballGame, *, now: datetime
+                              ) -> tuple[HandballMarket | None, str | None]:
+        """Return one exact fixture's validated market or a bounded local reason."""
+        if (now.utcoffset() is None or game.status != 'NS'
                 or not _positive_id(game.game_id) or not _positive_id(game.league_id) or type(game.season) is not int):
-            return {}
-        context = self._confirmed.get((game.league_id, game.season))
-        if context is None:
-            return {}
-        league, games = context
-        if games.get(game.game_id) != game:
-            return {}
+            return None, 'unconfirmed_schedule'
+        if now >= game.starts_at:
+            return None, 'outside_prematch_window'
+        key = (game.league_id, game.season, game.game_id)
+        if key in self._targeted:
+            target = self._targeted[key]
+            if target is None or target[1] != game:
+                return None, 'unconfirmed_schedule'
+            league, _ = target
+        else:
+            context = self._confirmed.get((game.league_id, game.season))
+            if context is None or context[1].get(game.game_id) != game:
+                return None, 'unconfirmed_schedule'
+            league, _ = context
         rows = self._request('odds', {'game': game.game_id, 'bet': REGULATION_1X2_ID})
         observed = self._odds_observed_at(now)
-        market = _market(rows[0], game, observed, league) if observed is not None and len(rows) == 1 else None
-        return market.bookmakers if market is not None else {}
+        if observed is None:
+            return None, 'invalid_receipt_clock'
+        if observed >= game.starts_at:
+            return None, 'outside_prematch_window'
+        if not rows:
+            return None, 'provider_omitted_fixture'
+        if len(rows) != 1:
+            return None, 'ambiguous_price_rows'
+        return _market_diagnosis(rows[0], game, observed, league)

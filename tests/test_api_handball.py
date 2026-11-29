@@ -492,6 +492,117 @@ def test_duplicate_markets_with_different_bookmaker_ids_are_not_identical(api):
     assert client.league_prices(europa_profile('DE'), 2026, now=NOW) == {}
 
 
+def test_league_price_diagnostics_separate_missing_identity_clock_books_and_conflicts(api):
+    client, replies, calls, _ = api
+    profile = europa_profile('DE')
+    replies['games'] = Response(response('games', [game(number) for number in range(106, 116)]))
+    client.league_games(profile, 2026)
+    partial = bookmaker()
+    partial['bets'][0]['values'].pop()
+    replies['odds'] = Response(response('odds', [
+        native_price(106), native_price(106),
+        native_price(108) | {'country': COUNTRY | {'id': 1}},
+        native_price(109, updated='2026-11-23T23:00:00Z'),
+        native_price(110, updated='2026-11-25T12:00:01Z'),
+        native_price(111) | {'bookmakers': [partial]},
+        native_price(112), native_price(112, updated='2026-11-25T07:05:12Z'), native_price(112),
+        native_price(113) | {'bookmakers': [bookmaker(), bookmaker(99, 'bet365')]},
+        native_price('115'), native_price('106'),
+        native_price(999),
+    ]))
+
+    markets, issues = client.league_prices_with_diagnostics(profile, 2026, now=NOW)
+
+    assert set(markets) == {106}
+    assert issues == {
+        107: 'provider_omitted_fixture', 108: 'price_identity_mismatch', 109: 'price_stale',
+        110: 'price_timestamp_invalid', 111: 'incomplete_1x2', 112: 'ambiguous_price_rows',
+        113: 'ambiguous_bookmakers', 114: 'provider_omitted_fixture', 115: 'price_identity_mismatch',
+    }
+    assert [args['params'] for _, args in calls] == [{}, {'league': 39, 'season': 2026},
+                                                       {'league': 39, 'season': 2026, 'bet': 1}]
+
+
+@pytest.mark.parametrize(('rows', 'expected'), [
+    ([], 'provider_omitted_fixture'),
+    ([native_price(999)], 'price_identity_mismatch'),
+    ([native_price(), native_price()], 'ambiguous_price_rows'),
+    ([native_price() | {'bookmakers': []}], 'incomplete_1x2'),
+    ([native_price(updated='2026-11-23T23:00:00Z')], 'price_stale'),
+    ([native_price()], None),
+])
+def test_targeted_price_returns_exact_market_and_reason_with_one_request(api, rows, expected):
+    client, replies, calls, _ = api
+    [match] = client.bundesliga_games(2026)
+    replies['odds'] = Response(response('odds', rows))
+
+    offer, issue = client.price_with_diagnostic(match, now=NOW)
+
+    assert issue == expected
+    assert (offer.bookmakers if offer else None) == ({'Bet365': (1.55, 9.0, 3.5)} if expected is None else None)
+    assert len(calls) == 3
+    assert calls[-1][1]['params'] == {'game': match.game_id, 'bet': 1}
+
+
+def test_targeted_diagnostics_distinguish_unconfirmed_schedule_from_started_game_without_request(api):
+    client, _, calls, _ = api
+    [match] = client.bundesliga_games(2026)
+    assert client.price_with_diagnostic(replace(match, away_id=1), now=NOW) == (None, 'unconfirmed_schedule')
+    assert client.price_with_diagnostic(match, now=match.starts_at) == (None, 'outside_prematch_window')
+    assert len(calls) == 2
+
+
+def saved_game_arguments():
+    return dict(game_id=106, league_id=39, season=2026, home_id=315, away_id=339,
+                starts_at=datetime(2026, 11, 25, 18, 30, tzinfo=UTC), now=NOW)
+
+
+def test_refresh_can_bind_saved_schedule_with_one_native_game_and_one_odds_request(api):
+    client, _, calls, _ = api
+    match, issue = client.confirm_price_game(europa_profile('DE'), **saved_game_arguments())
+    assert issue is None
+    assert match is not None
+    assert (match.game_id, match.home, match.away) == (106, 'Füchse Berlin', 'Gummersbach')
+    market, issue = client.price_with_diagnostic(match, now=NOW)
+    assert issue is None
+    assert market is not None and market.bookmakers == {'Bet365': (1.55, 9.0, 3.5)}
+    assert [args['params'] for _, args in calls] == [{'id': 106}, {'game': 106, 'bet': 1}]
+
+
+@pytest.mark.parametrize(('rows', 'reason'), [
+    ([], 'provider_omitted_fixture'),
+    ([game(), game()], 'ambiguous_game_rows'),
+    ([game(999)], 'fixture_identity_mismatch'),
+    ([game(start='2026-11-25T20:30:00+01:00')], 'fixture_identity_mismatch'),
+    ([game() | {'country': COUNTRY | {'id': 999}}], 'fixture_identity_mismatch'),
+    ([game() | {'league': {**LEAGUE, 'season': 2025}}], 'fixture_identity_mismatch'),
+    ([game() | {'teams': {'home': {'id': 339, 'name': 'Gummersbach'},
+                         'away': {'id': 315, 'name': 'Füchse Berlin'}}}], 'fixture_identity_mismatch'),
+    ([game(status='POST')], 'fixture_not_scheduled'),
+])
+def test_targeted_schedule_rejects_moved_or_unconfirmed_game_without_fetching_odds(api, rows, reason):
+    client, replies, calls, _ = api
+    replies['games'] = Response(response('games', rows))
+    assert client.confirm_price_game(europa_profile('DE'), **saved_game_arguments()) == (None, reason)
+    assert [args['params'] for _, args in calls] == [{'id': 106}]
+
+
+def test_refresh_preserves_other_verified_schedule_and_invalidates_a_stale_target(api):
+    client, replies, calls, _ = api
+    replies['games'] = Response(response('games', [game(107)]))
+    [other] = client.bundesliga_games(2026)
+    replies['games'] = Response(response('games', [game()]))
+    original, issue = client.confirm_price_game(europa_profile('DE'), **saved_game_arguments())
+    assert issue is None and original is not None
+    replies['games'] = Response(response('games', [game(status='POST')]))
+    assert client.confirm_price_game(europa_profile('DE'), **saved_game_arguments()) == (None, 'fixture_not_scheduled')
+    assert client.price_with_diagnostic(original, now=NOW) == (None, 'unconfirmed_schedule')
+
+    replies['odds'] = Response(response('odds', [native_price(107)]))
+    assert client.price_with_diagnostic(other, now=NOW)[1] is None
+    assert [args['params'] for _, args in calls][-3:] == [{'id': 106}, {'id': 106}, {'game': 107, 'bet': 1}]
+
+
 def test_verified_paid_handball_caps_the_worker_at_eleven_requests(api):
     client, replies, calls, _ = api
     for reply in replies.values():

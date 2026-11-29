@@ -45,6 +45,114 @@ class Feed:
         return {100: HandballMarket(self.price_time, {'Book': self.price})}
 
 
+class RetryFeed(Feed):
+    def __init__(self):
+        super().__init__()
+        self.show_odds = False
+        self.kickoff = NOW + timedelta(hours=10)
+        self.targeted_calls = []
+        self.result = None
+
+    def league_prices_with_diagnostics(self, profile, season, *, now):
+        markets = self.league_prices(profile, season, now=now)
+        return markets, {} if markets else {100: 'incomplete_1x2'}
+
+    def confirm_price_game(self, profile, *, game_id, now, **identity):
+        self.targeted_calls.append(('fixture', profile.code, game_id))
+        if isinstance(self.result, HandballSourceError):
+            raise self.result
+        if self.result:
+            return None, self.result
+        game = self.league_games(profile, identity['season'])[-1]
+        assert (game.league_id, game.home_id, game.away_id, game.starts_at) == (
+            identity['league_id'], identity['home_id'], identity['away_id'], identity['starts_at'])
+        return game, None
+
+    def price_with_diagnostic(self, game, *, now):
+        self.targeted_calls.append(('odds', game.league_id, game.game_id))
+        return HandballMarket(now, {'Book': self.price}), None
+
+
+def test_regular_retry_publishes_only_exact_saved_games_and_caps_attempts(tmp_path, monkeypatch):
+    from handball_pilot import refresh_europe_prices, read_europe_report
+    from handball_publication import read_handball_selections
+
+    monkeypatch.setenv('BETBOY_HANDBALL_PILOT', '1')
+    feed = RetryFeed()
+    run_europe(feed, directory=tmp_path, clock=lambda: NOW)
+    assert read_europe_report(directory=tmp_path, now=NOW)['leagues']['DE']['price_cases'] == {'100': 'incomplete_1x2'}
+    assert read_handball_selections(now=NOW, directory=tmp_path) == ()
+    refresh_at = NOW + timedelta(hours=3)
+    report = refresh_europe_prices(feed, directory=tmp_path, clock=lambda: refresh_at)
+    assert report['published'] == report['attempted'] == 2
+    assert [call[0] for call in feed.targeted_calls] == ['fixture', 'odds', 'fixture', 'odds']
+    picks = read_handball_selections(now=refresh_at, directory=tmp_path)
+    assert len(picks) == 2
+    assert all(pick.side == 'home' for pick in picks)
+    assert refresh_europe_prices(feed, directory=tmp_path, clock=lambda: feed.kickoff)['attempted'] == 0
+
+
+def test_regular_retry_preserves_first_odds_and_never_reuses_a_revised_fixture(tmp_path, monkeypatch):
+    from handball_pilot import refresh_europe_prices, run_pilot
+    from handball_publication import read_handball_selections
+
+    monkeypatch.setenv('BETBOY_HANDBALL_PILOT', '1')
+    feed = RetryFeed()
+    feed.kickoff = NOW + timedelta(hours=31)
+    feed.show_odds = True
+    path = tmp_path / 'handball_pilot_2026.json'
+    profile = next(p for p in HANDBALL_LEAGUES if p.code == 'DE')
+    run_pilot(feed, league=profile, path=path, clock=lambda: NOW)
+    first = json.loads(path.read_text(encoding='utf-8'))['forecasts']['100']
+    feed.show_odds = False
+    day2 = NOW + timedelta(days=1)
+    run_pilot(feed, league=profile, path=path, clock=lambda: day2)
+    feed.result = 'fixture_identity_mismatch'
+    result = refresh_europe_prices(feed, directory=tmp_path, clock=lambda: day2 + timedelta(hours=3))
+    assert result['attempted'] == 1 and result['published'] == 0
+    assert feed.targeted_calls == [('fixture', 'DE', 100)]
+    assert refresh_europe_prices(feed, directory=tmp_path, clock=lambda: day2 + timedelta(hours=6))['attempted'] == 0
+    assert read_handball_selections(now=day2 + timedelta(hours=3), directory=tmp_path) == ()
+    assert json.loads(path.read_text(encoding='utf-8'))['forecasts']['100'] == first
+
+
+def test_regular_retry_rejects_below_floor_without_reordering_or_retrying(tmp_path, monkeypatch):
+    from handball_pilot import refresh_europe_prices, run_pilot
+    from handball_publication import read_handball_selections
+
+    monkeypatch.setenv('BETBOY_HANDBALL_PILOT', '1')
+    feed = RetryFeed()
+    feed.price = (1.19, 7., 2.)
+    path = tmp_path / 'handball_pilot_2026.json'
+    profile = next(p for p in HANDBALL_LEAGUES if p.code == 'DE')
+    run_pilot(feed, league=profile, path=path, clock=lambda: NOW)
+    at = NOW + timedelta(hours=3)
+    report = refresh_europe_prices(feed, directory=tmp_path, clock=lambda: at)
+    assert report['attempted'] == 1 and report['published'] == 0
+    assert report['diagnostics'] == {'below_floor': 1}
+    assert read_handball_selections(now=at, directory=tmp_path) == ()
+    assert refresh_europe_prices(feed, directory=tmp_path, clock=lambda: at + timedelta(hours=3))['attempted'] == 0
+
+
+def test_regular_retry_isolates_malformed_league_and_does_not_cool_down_local_deferral(tmp_path):
+    from handball_pilot import refresh_europe_prices
+
+    feed = RetryFeed()
+    run_europe(feed, directory=tmp_path, clock=lambda: NOW)
+    broken = tmp_path / 'handball_pilot_2026.json'
+    saved = json.loads(broken.read_text(encoding='utf-8'))
+    saved['publication'] = None
+    broken.write_text(json.dumps(saved), encoding='utf-8')
+    feed.result = HandballSourceError('api_rate_limit_deferred')
+    at = NOW + timedelta(hours=3)
+    result = refresh_europe_prices(feed, directory=tmp_path, clock=lambda: at)
+    assert result['attempted'] == 0 and result['deferred'] == 4
+    assert result['diagnostics'] == {'local_state_invalid': 1, 'api_rate_limit_deferred': 1}
+    feed.result = None
+    result = refresh_europe_prices(feed, directory=tmp_path, clock=lambda: at + timedelta(minutes=1))
+    assert result['published'] == 2 and result['diagnostics'] == {'local_state_invalid': 1}
+
+
 def test_current_handball_1x2_receipt_publishes_all_five_in_one_existing_pass(tmp_path, monkeypatch):
     monkeypatch.setenv('BETBOY_HANDBALL_PILOT', '1')
     run_europe(Feed(), directory=tmp_path, clock=lambda: NOW)

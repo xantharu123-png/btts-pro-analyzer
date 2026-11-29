@@ -74,6 +74,21 @@ def _price_after_revision(forecast, source, decided):
     return revision is not None and revision <= decided and revision <= source
 
 
+def handball_1x2_median(market, side):
+    if side not in _OUTCOMES:
+        return None
+    prices = []
+    for triplet in market.bookmakers.values():
+        if not isinstance(triplet, (tuple, list)) or len(triplet) != 3:
+            continue
+        try:
+            odds = tuple(validate_decimal_odds(value) for value in triplet)
+        except (BettingMathError, OverflowError):
+            continue
+        prices.append(odds[_OUTCOMES.index(side)])
+    return median(prices) if prices else None
+
+
 def build_handball_publication(league, *, games, forecasts, markets, observed_at):
     """Build current receipts; neither update first odds nor choose a side by price."""
     rows = {}
@@ -97,16 +112,7 @@ def build_handball_publication(league, *, games, forecasts, markets, observed_at
         if (side is None or decided is None or decided > observed_at or game.starts_at - decided > _HORIZON
                 or not _price_after_revision(row, market.updated_at, decided)):
             continue
-        quotes = []
-        for triplet in market.bookmakers.values():
-            if not isinstance(triplet, (tuple, list)) or len(triplet) != 3:
-                continue
-            try:
-                prices = tuple(validate_decimal_odds(value) for value in triplet)
-            except (BettingMathError, OverflowError):
-                continue
-            quotes.append(prices[_OUTCOMES.index(side)])
-        if quotes and _passes_floor(consensus := median(quotes)):
+        if _passes_floor(consensus := handball_1x2_median(market, side)):
             rows[key] = {'fixture': fixture, 'home': game.home, 'away': game.away, 'side': side,
                          'median': consensus, 'source_at': market.updated_at.isoformat(),
                          'observed_at': observed_at.isoformat()}
