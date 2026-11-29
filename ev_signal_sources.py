@@ -29,6 +29,7 @@ from forecast_selection import validated_selection_rank
 from challenge_engine import MARKET_SPECS
 from team_sport_forecasts import SOURCE as TEAM_RESEARCH_SOURCE, POLICY as TEAM_RESEARCH_POLICY, valid_research_row, research_signal_row, freeze_research_snapshot
 from market_consensus import (
+    FLOOR_PRICE_MAX_AGE,
     MarketConsensus,
     quote_matches_candidate,
     valid_price_bound,
@@ -1759,6 +1760,28 @@ def _automated_analysis_fields(row: dict, *, now: datetime) -> dict:
     }
 
 
+def _saved_football_price_bound(row: dict, published: dict, *, now: datetime) -> Optional[dict]:
+    """Retain the ledger's price proof only on its original candidate revision."""
+    bound = valid_price_bound(published.get('reference_price_bound'), row['market_key'])
+    if bound is None:
+        return None
+    observed = datetime.fromisoformat(bound['observed_at'])
+    if not timedelta(0) <= now - observed <= FLOOR_PRICE_MAX_AGE:
+        return None
+    if any(type(published.get(field)) is not int for field in ('fixture_id', 'home_id', 'away_id')):
+        return None
+    identity = (
+        'source', 'event_identity', 'candidate_id', 'fixture_id', 'home_id', 'away_id', 'home_team', 'away_team',
+        'market_key', 'selection', 'model_version', 'prediction_version', 'policy_version', 'model_scope', 'evidence_stage',
+        'probability', 'probability_haircut',
+    )
+    clocks = ('scheduled_start', 'modeled_at', 'input_cutoff_at')
+    if (any(row.get(field) != published.get(field) for field in identity)
+            or any(_parse_iso(row.get(field)) != _parse_iso(published.get(field)) for field in clocks)):
+        return None
+    return bound
+
+
 def _complete_saved_football_view(document: dict, rows: list, *, now: datetime) -> list:
     """Re-select saved producer rows, never recalculate or rewrite predictions.
 
@@ -1836,8 +1859,17 @@ def _complete_saved_football_view(document: dict, rows: list, *, now: datetime) 
     shared = document.get('riskobet_price_observations')
     shared = shared if isinstance(shared, list) and len(shared) <= MAX_AUTOMATED_MODEL_CANDIDATES else []
     quotes = latest_reference_quotes(selected, {}, shared_rows=[*rows, *complete, *shared], now=now)
-    restored = [{**row, 'reference_quote': quotes[row['candidate_id']].to_dict()
-                 if row.get('candidate_id') in quotes else None} for row in selected]
+    published_by_key = {row['key']: row for row in previous}
+    restored = []
+    for row in selected:
+        quote = quotes.get(row.get('candidate_id'))
+        row = {**row, 'reference_quote': quote.to_dict() if quote is not None else None}
+        # Raw model rows are not the authority for stage-2 market evidence.
+        row.pop('reference_price_bound', None)
+        bound = _saved_football_price_bound(row, published_by_key.get(row['key'], {}), now=now)
+        if bound is not None:
+            row['reference_price_bound'] = bound
+        restored.append(row)
     return [*restored, *(row for row in rows if row.get('source') != 'football_challenge')]
 
 

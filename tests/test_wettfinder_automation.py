@@ -4381,6 +4381,35 @@ def test_explicit_riskobet_runner_is_isolated_from_prices_and_uses_temp_paths(
     assert not (tmp_path / "riskobet_latest.json").exists()
 
 
+def test_production_night_prices_hand_off_model_and_price_only_team_targets(tmp_path, monkeypatch):
+    import requests
+    import team_sport_prices
+    from test_team_sport_forecasts import NOW, _snapshot
+
+    path = tmp_path / 'production.json'
+    monkeypatch.setattr(wettfinder_automation, 'STATE_PATH', path)
+    monkeypatch.setattr(requests.sessions.Session, 'request', lambda *a, **k: pytest.fail('unexpected network'))
+    calls = []
+
+    def prices(rows, **_kwargs):
+        calls.append(tuple(rows))
+        return {'status': 'completed'}
+
+    monkeypatch.setattr(team_sport_prices, 'refresh_team_sport_prices', prices)
+    document = run_wettfinder(
+        now=NOW, state_path=path, config=AppConfig(api_football_key='test'),
+        football_scanner=lambda _day: _football_snapshot(NOW), football_context_refresher=lambda *a: {},
+        football_quote_loader=lambda rows: ({}, []), tennis_loader=lambda **k: [], esports_loader=lambda **k: [],
+        riskobet_enabled=True, riskobet_sources={}, team_esports_next_day=False, football_next_day=False,
+        riskobet_runner=lambda **k: {'status': 'COMPLETE', 'run_id': 'nightly-smoke', 'candidates': [], 'errors': [],
+                                    'snapshots': [_snapshot().to_dict()]},
+    )
+    stored = {row['key'] for row in document['model_candidates'] if row.get('source') == 'team_sport_research'}
+    rows, = calls
+    assert stored and {row['key'] for row in rows if row.get('source') == 'team_sport_research'} == stored
+    assert {row['selected_competitor'] for row in rows if row['key'].startswith('price:')}
+
+
 def test_riskobet_settlement_runs_before_new_model_publication(tmp_path):
     now = datetime(2030, 1, 1, 10, 0, tzinfo=UTC)
     order = []

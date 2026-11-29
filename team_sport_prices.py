@@ -437,13 +437,14 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
             conflict_groups = {group_id for group_id, group in grouped.items()
                 if group_id[:2] == ('ice_hockey', 'API-Hockey') and
                 len({_group_role_identity(row) for row in group}) != 1}
-            attempts = {}
+            last_attempts = {key: last for key in map('|'.join, grouped)
+                             if (last := _parse_utc(doc['attempts'].get(key))) is not None and last <= current}
+            # Keep the genuine previous stamp even when the event cap or deadline skips a group.
+            attempts = {key: last.isoformat() for key, last in last_attempts.items()}
             for group_id in sorted(conflict_groups):
                 key = '|'.join(group_id)
                 conflicts[key] = max(current, _parse_utc(conflicts.get(key)) or current).isoformat()
                 buckets['identity_gaps'].append('ice_hockey:conflicting_origin_identity')
-                if (last := _parse_utc(doc['attempts'].get(key))) is not None:
-                    attempts[key] = last.isoformat()
             # Current events only, one price per event/side; no accumulating history.
             wanted = {_key(r) for group_id, group in grouped.items() if group_id not in conflict_groups for r in group}
             doc['quotes'] = {k: v for k, v in doc['quotes'].items() if k in wanted}
@@ -460,12 +461,15 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
                 if isinstance(key, str):
                     order.setdefault(key, len(order))
             left_out = []
-            # Model rows (Wettfinder, Doublebet) first, then price-only snapshot rows, each by
-            # start (11.11.2026): eight European games without a model took the per-sport budget
-            # while the NHL model rows of the same day waited for a later run.
+            resolved_wait = set()
+            epoch = datetime.min.replace(tzinfo=timezone.utc)
+            # Model rows (Wettfinder, Doublebet) first, then price-only snapshot rows (11.11.2026).
+            # Within each class, keep minute deferrals first. Then prefer never/least recently
+            # checked events so the cap and deadline cannot repeatedly pass over the same games.
             def priority(item):
+                key = '|'.join(item[0])
                 return (not any(r.get('source') == 'team_sport_research' for r in item[1]),
-                        order.get('|'.join(item[0]), len(order)), item[0][3])
+                        order.get(key, len(order)), last_attempts.get(key, epoch), item[0][3])
             for group_id, group in sorted(grouped.items(), key=priority):
                 if group_id in conflict_groups:
                     continue
@@ -473,9 +477,9 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
                     break
                 sport, origin, event, start = group_id
                 attempt_key = '|'.join(group_id)
-                last = _parse_utc(doc['attempts'].get(attempt_key))
-                if last is not None and timedelta(0) <= current - last < REFRESH_AFTER:
-                    attempts[attempt_key] = last.isoformat()
+                last = last_attempts.get(attempt_key)
+                if last is not None and current - last < REFRESH_AFTER:
+                    resolved_wait.add(attempt_key)
                     continue
                 if used.get(sport, 0) >= MAX_EVENTS_PER_SPORT:
                     continue
@@ -541,10 +545,11 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
                     bucket, label = classify_refresh_error(sport, exc)
                     buckets[bucket].append(label)
                 attempts[attempt_key] = current.isoformat()
+                resolved_wait.add(attempt_key)
             # Still waiting, oldest first: left out before and again or not reached this time, then the
             # games left out in this run for the first time.
             due_keys = {'|'.join(group_id) for group_id in grouped if group_id not in conflict_groups}
-            kept = [key for key in order if key in due_keys and key not in attempts]
+            kept = [key for key in order if key in due_keys and key not in resolved_wait]
             left_out = kept + [key for key in left_out if key not in order]
             doc.update(attempts=attempts, updated_at=current.isoformat(), errors=errors,
                        identity_gaps=buckets['identity_gaps'], budget_deferred=buckets['budget_deferred'],

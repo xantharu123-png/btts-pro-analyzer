@@ -11,9 +11,12 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 größere gegen enthaltene kleinere Bereiche. Die 70-%-Übersicht bleibt gleich;
 bei ausgefilterten Handball-Karten verweist sie auf den eigenen Sportfilter.
 Fehlender Preisbeleg wird nicht als nachweislich tiefe Quote bezeichnet.
-Arbeitsbranch `codex/torbereiche-vergleich-20261129`, 158 gezielte Tests unter
-`floor`, 188 unter `gate` bestanden. Auslieferung separat.
-VPS zuletzt `2bb67ff`. Kein Extrascan oder Backup. Die getrennten Live-,
+Der [Auswahlketten-Audit](docs/audits/2026-11-29-wettfinder-auswahlkette.md)
+ergänzt den verlorenen Torbereich-Preisbeleg und die Rotation der
+Hockey-/Basketball-Quoten unter unveränderten Limits. Native Teamtorlinien
+aus ohnehin erhaltenen Seiten können 1–3 stützen, ohne eine Quote vorzutäuschen.
+Release-Branch `codex/torbereiche-vergleich-20261129`, PR #178. Kein
+Extrascan oder Backup. Die getrennten Live-,
 Kombi- und Audit-Branches bleiben unverändert (`12cd3bc`, `c773365`, `3dcfa53`).
 
 ### Voriger Stand: 27.11.2026

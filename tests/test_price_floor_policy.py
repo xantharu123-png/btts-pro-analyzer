@@ -665,6 +665,94 @@ def test_model_guard_withholds_unpriced_selections_from_65_percent():
         None, None, candidate={**_ledger_row(1), "probability": 79.7}, now=now).code == "BELOW_FLOOR"
 
 
+def test_quote_only_team_range_bound_survives_price_only_bridge_revalidation():
+    from datetime import datetime, timedelta
+
+    now = datetime.fromisoformat(_LINE_OBSERVED)
+    row = _range_row(42, "HOME_RANGE_1_3", probability=.73)
+    row["scheduled_start"] = (now + timedelta(hours=30)).isoformat()
+    bound = {"market_key": "HOME_RANGE_1_3", "probability": .628322, "basis": "line_difference",
+             "sources": ["HOME_OVER_0_5", "HOME_OVER_3_5"], "observed_at": _LINE_OBSERVED}
+    key = mc.football_team_range_price_key(row)
+    quotes = {key: bound}
+    counts, playable = automation._apply_reference_quotes([row], [dict(row)], {}, now=now,
+                                                           range_price_bounds=quotes)
+    assert counts == {"UNAVAILABLE": 1} and playable == []
+    assert row["reference_price_bound"] == bound and not automation._floor_withheld(row, now=now)
+    assert "reference_quote" not in row and "reference_price_evaluated_at" not in row
+    document = dict(model_candidates=[row], candidates=[], challenge_release_candidates=[], sources={})
+
+    automation._revalidate_publication_price_overlays(document, now=now + timedelta(minutes=30),
+                                                      range_price_bounds=quotes)
+    assert row["reference_price_bound"] == bound and row["probability"] == .73
+    assert not automation._floor_withheld(row, now=now + timedelta(minutes=30))
+    automation._revalidate_publication_price_overlays(document, now=now + timedelta(hours=24, minutes=1),
+                                                      range_price_bounds=quotes)
+    assert "reference_price_bound" not in row and automation._floor_withheld(row, now=now + timedelta(hours=25))
+
+    # A real refresh's separately bound observation cannot be reused after rescheduling.
+    row["scheduled_start"] = (now + timedelta(hours=29)).isoformat()
+    automation._revalidate_publication_price_overlays(document, now=now, range_price_bounds=quotes)
+    assert "reference_price_bound" not in row
+
+
+@pytest.mark.parametrize("direct_odds,expected", [(None, "UNAVAILABLE"), ("1.19", "BELOW_FLOOR"),
+                                                  ("1.35", "PLAYABLE")])
+def test_scheduled_football_refresh_only_adds_nonexecutable_team_range_evidence(monkeypatch, direct_odds, expected):
+    from datetime import datetime
+
+    from config_loader import AppConfig
+
+    now = datetime.fromisoformat(_LINE_OBSERVED)
+    row = _range_row(42, "HOME_RANGE_1_3", probability=.73)
+    document = _refreshed_document([row], published=[])
+    bets = [dict(id=16, name="Total - Home", values=[
+        dict(value=key, odd=odd) for key, odd in (
+            ("Over 0.5", "1.12"), ("Under 0.5", "7.00"), ("Over 3.5", "3.40"), ("Under 3.5", "1.30"))
+    ])]
+    if direct_odds is not None:
+        bets.append(dict(id=40, name="Home Team Exact Goals Number", values=[dict(value="1-3", odd=direct_odds)]))
+    payload = dict(errors=[], paging=dict(current=1, total=1), response=[dict(
+        fixture=dict(id=42, date=row["scheduled_start"]), update=_LINE_OBSERVED,
+        bookmakers=[dict(id=8, name="Bet365", bets=bets)])])
+    calls = []
+
+    def native_get(_url, **kwargs):
+        calls.append(kwargs["params"])
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: payload)
+
+    monkeypatch.setattr(mc, "api_football_get", native_get)
+    summary = automation._refresh_price_document(document, quote_sport="football", config=AppConfig(api_football_key="test"),
+                                                 now=now, scheduled=True)
+
+    assert calls == [{"fixture": 42}]
+    assert summary["checked"] == 1 and summary["quotes"] == int(direct_odds is not None)
+    assert document["price_check_attempts"] == {row["key"]: _LINE_OBSERVED}
+    assert document["model_candidates"] == [row] and row["probability"] == .73
+    assert row["reference_price_status"] == expected
+    assert not document["candidates"] and not document["challenge_release_candidates"]
+    if direct_odds is None:
+        bound = row["reference_price_bound"]
+        assert bound["basis"] == "line_difference"
+        assert not automation._floor_withheld(row, now=now)
+        assert "reference_quote" not in row and "reference_quote_executable_odds" not in row
+        # A scheduled pass before the next due time cannot renew the proof.
+        rotated = automation._refresh_price_document(document, quote_sport="football",
+            config=AppConfig(api_football_key="test"), now=now + timedelta(minutes=1), scheduled=True)
+        assert len(calls) == 1 and rotated["checked"] == 0 and row["reference_price_bound"] == bound
+
+        # If the next actual pass gets no complete native lines, use the ordinary fallback.
+        payload["response"][0]["bookmakers"][0]["bets"][0]["values"].pop()
+        next_due = now + automation.SCHEDULED_PRICE_DUE_GAP + timedelta(minutes=1)
+        refreshed = automation._refresh_price_document(document, quote_sport="football",
+            config=AppConfig(api_football_key="test"), now=next_due, scheduled=True)
+        assert len(calls) == 2 and refreshed["checked"] == 1
+        assert "reference_price_bound" not in row and automation._floor_withheld(row, now=next_due)
+    else:
+        assert row["reference_quote"]["best_odds"] == float(direct_odds)
+        assert "reference_price_bound" not in row
+
+
 def test_republication_loader_and_card_apply_all_three_stages(tmp_path):
     import json
     from datetime import datetime, timezone

@@ -236,6 +236,71 @@ def test_a_game_left_out_goes_first_in_the_next_due_run(tmp_path, monkeypatch):
     assert prices.load_cached_quote(left_out, now=NOW + step, path=path) is not None
 
 
+def test_event_cap_rotates_due_games_inside_the_model_class(tmp_path, monkeypatch):
+    first = NOW - timedelta(hours=3)
+    clock = [first]
+    monkeypatch.setattr(api_budget, '_utc_now', lambda: clock[0])
+    governor, path, calls, priced = _governor(tmp_path), tmp_path / 'prices.json', [], []
+    models = _events(10, source='team_sport_research')
+    price_only = _game('snapshot', hours=5)
+    rows = [price_only, *models]
+    get = _transport(rows, calls, priced)
+
+    def refresh():
+        calls.clear()
+        priced.clear()
+        summary = prices.refresh_team_sport_prices(rows, api_key='test', now=clock[0], path=path,
+                                                   governor=governor, get=get)
+        assert summary['checked'] == 8 and summary['budget_deferred'] == []
+        assert calls == ['games'] + ['odds'] * 8  # event cap reached, not the minute deferral branch
+        return _document(path)
+
+    initial = refresh()
+    assert priced == [f'Club {i}' for i in range(8)]
+    assert len(initial['attempts']) == 8 and initial['minute_deferred'] == []
+    clock[0] += timedelta(hours=3)
+    second = refresh()
+    assert priced[:2] == ['Club 8', 'Club 9']
+    assert 'Club snapshot' not in priced  # price-only rows never preempt due model rows
+    assert second['minute_deferred'] == []
+    older = next(key for key in initial['attempts'] if '|event-7|' in key)
+    assert second['attempts'][older] == first.isoformat()  # cap did not refresh or forget the old attempt
+    clock[0] += timedelta(hours=3)
+    refresh()
+    assert priced[:2] == ['Club 6', 'Club 7']
+
+
+def test_refresh_deadline_preserves_old_attempts_and_does_not_fake_new_ones(tmp_path, monkeypatch):
+    import time
+
+    first = NOW - timedelta(hours=3)
+    clock, monotonic_clock = [first], [0]
+    monkeypatch.setattr(api_budget, '_utc_now', lambda: clock[0])
+    monkeypatch.setattr(time, 'monotonic', lambda: monotonic_clock[0])
+    governor, path, calls, priced = _governor(tmp_path), tmp_path / 'prices.json', [], []
+    rows = _events(3, source='team_sport_research')
+    transport = _transport(rows, calls, priced)
+    stop_after_odds = [False]
+
+    def get(url, **kwargs):
+        response = transport(url, **kwargs)
+        if stop_after_odds[0] and url.endswith('/odds'):
+            monotonic_clock[0] += 36  # existing 35-second deadline ends this run before the next event
+        return response
+
+    prices.refresh_team_sport_prices(rows[:1], api_key='test', now=clock[0], path=path, governor=governor, get=get)
+    clock[0] += timedelta(hours=3)
+    stop_after_odds[0] = True
+    priced.clear()
+    result = prices.refresh_team_sport_prices(rows, api_key='test', now=clock[0], path=path, governor=governor, get=get)
+    assert priced == ['Club 1'] and result['checked'] == 1 and result['budget_deferred'] == []
+    cache = _document(path)
+    assert {key.split('|')[2]: stamp for key, stamp in cache['attempts'].items()} == {
+        'event-0': first.isoformat(), 'event-1': clock[0].isoformat(),
+    }
+    assert cache['minute_deferred'] == []
+
+
 def test_a_waiting_price_only_row_never_passes_a_model_row(tmp_path, monkeypatch):
     clock = [datetime(2026, 11, 18, 2, 41, 24, tzinfo=timezone.utc)]
     monkeypatch.setattr(api_budget, '_utc_now', lambda: clock[0])
