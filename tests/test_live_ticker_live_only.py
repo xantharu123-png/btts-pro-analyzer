@@ -52,6 +52,62 @@ def test_uefa_can_publish_from_verified_live_data_without_any_prior_or_http(monk
     assert "gleich verteilten Torchancen" in row["live_comparison"]["reason"]
 
 
+def test_study_uses_exact_current_detail_without_replacing_published_choice(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    fixture = uefa_at_46()
+    now = datetime.now(timezone.utc)
+    fixture['fixture']['date'] = (now - timedelta(minutes=46)).isoformat()
+    if 'timestamp' in fixture['fixture']:
+        fixture['fixture']['timestamp'] = int((now - timedelta(minutes=46)).timestamp())
+    ordinary, (best, _) = analyse(fixture)
+    assert best is not None
+    game = SimpleNamespace(id=ordinary['fixture_id'], fixture=fixture, detailed_at=now-timedelta(seconds=2))
+    matches = [("ft_result", "home", .71, .69)]
+    monkeypatch.setattr('live_recent_pressure.recent_pressure', lambda cur, history: {'proved': True})
+    monkeypatch.setattr('live_market_comparison.paired_live_market_probabilities', lambda row, window: matches)
+    recorded = []
+    def writer(**kwargs):
+        recorded.append(kwargs)
+    feed = SimpleNamespace(current_detail=lambda *a: nullcontext(True))
+    app._record_ticker_pressure_study(feed, game, ordinary, ({'earlier': True},), received_at=now, now=now,
+                                      viewer_active=lambda: True, writer=writer)
+    assert len(recorded) == 1 and recorded[0]['pairs'] == matches
+    assert recorded[0]['fixture_id'] == game.id and recorded[0]['snapshot_at'] == now
+    assert ordinary['model_version'] == best[1]['model_version'] == 'live-restspiel-xg-neutral-split-v1'
+    for current, active in ((False, True), (True, False)):
+        feed.current_detail = lambda *a: nullcontext(current)
+        app._record_ticker_pressure_study(feed, game, ordinary, ({'earlier': True},), received_at=now, now=now,
+                                          viewer_active=lambda: active, writer=writer)
+    assert len(recorded) == 1
+
+
+def test_verified_recent_ticker_details_create_a_research_window_only(tmp_path):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from live_pressure_study import live_pressure_study_report, record_live_pressure_pair
+    from live_tip_ledger import live_tip_stats
+    from test_live_recent_pressure import _detail
+
+    fixture = _detail(60, home=(1.8, 5, 11, 4))
+    prior = _detail(55)
+    instant = datetime.now(timezone.utc)
+    kickoff = instant - timedelta(minutes=75)
+    fixture['fixture']['date'] = prior['fixture']['date'] = kickoff.isoformat()
+    ordinary, _ = app._analyze_ticker_fixture(fixture, object())
+    assert ordinary['model_version'] == 'live-restspiel-xg-neutral-split-v1'
+    feed = SimpleNamespace(current_detail=lambda *a: nullcontext(True))
+    game = SimpleNamespace(id=ordinary['fixture_id'], fixture=fixture, detailed_at=instant)
+    ledger = tmp_path / 'live.db'
+    app._record_ticker_pressure_study(feed, game, ordinary, (prior,), received_at=instant, now=instant,
+        viewer_active=lambda: True, writer=lambda **kw: record_live_pressure_pair(**kw, db_path=ledger))
+    report = live_pressure_study_report(db_path=ledger, as_of=instant)
+    assert report['overall']['windows'] == 1
+    assert report['overall']['decided'] == 0 and report['overall']['open'] > 1
+    assert all(not any(counts.values()) for counts in live_tip_stats(ledger).values())
+
+
 @pytest.mark.parametrize("fault", ["equal", "missing-xg", "goal-log", "red-log", "old"])
 def test_score_alone_or_unsupported_snapshot_is_not_a_tip(fault):
     fixture = deepcopy(uefa_at_46())

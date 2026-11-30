@@ -425,6 +425,31 @@ def test_legacy_inventory_without_pre_floor_anchor_is_not_evidence_of_displayed_
     assert day["first_inventory_reconstruction"]["summary"]["wins"] == 1
 
 
+def test_main_card_diagnostics_separates_missing_receipts_from_unusable_receipts(paths):
+    below = card(1, p=.697)
+    at_displayed_cut = card(2, p=.6997)
+    unbound_lead = card(3, p=.80)
+    for item in (below, at_displayed_cut):
+        freeze(paths[1], item)
+    assert history.record_tip_publication(paths[0], surface=SURFACE,
+        rows=[below, at_displayed_cut, unbound_lead], as_of=NOW,
+        event_lead_candidates=[unbound_lead["candidate_id"]])["status"] == "recorded"
+
+    day = matchday(paths)
+    assert day["first_card_diagnostics"] == dict(
+        by_sport={"football": {"inventory_or_lead_events": 3, "with_lead_receipt": 1,
+                             "without_lead_receipt": 2, "unmatched_lead_receipts": 1,
+                             "settled_lead_receipts": 0}},
+        missing_receipt_reasons={"no_recorded_visible_event_lead": 2},
+        unmatched_lead_reasons={"missing_exact_forecast_binding": 1},
+        default_inventory_probability_context={"threshold_percent": 70, "below": 1, "at_or_above": 1},
+    )
+    rows = day["first_main_card"]["rows"]
+    assert rows[0]["tip_id"] is None and rows[1]["tip_id"] is None
+    assert rows[2]["tip_id"] is not None
+    assert day["first_main_card"]["summary"]["decided"] == 0
+
+
 def test_sibling_actual_start_moves_exact_lead_into_new_zurich_day(paths, monkeypatch):
     old = NOW - timedelta(days=1)
     monkeypatch.setattr(history, "_now", lambda: old)

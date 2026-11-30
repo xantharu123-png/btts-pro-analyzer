@@ -17,9 +17,12 @@ DISCOVERY_INTERVAL = timedelta(minutes=5)
 DETAIL_INTERVAL = timedelta(minutes=1)
 ERROR_BACKOFF = timedelta(minutes=2)
 MAX_DETAIL_AGE = timedelta(seconds=MAX_SNAPSHOT_AGE_SECONDS)
+RECENT_PLAY_MINUTES = 10
+MAX_RECENT_DETAIL_AGE = timedelta(minutes=RECENT_PLAY_MINUTES)
 BATCH_SIZE = 20
 LIVE = frozenset({"1H", "HT", "2H", "ET", "BT", "P", "INT", "SUSP", "LIVE"})
 FINISHED = frozenset({"FT", "AET", "PEN", "PST", "CANC", "ABD", "AWD", "WO", "NS", "TBD"})
+_DETAIL_STATE_FIELDS = ("goals", "score", "events", "statistics")
 
 
 class LiveRefreshIssue(str, Enum):
@@ -143,9 +146,83 @@ def _not_older(row, previous):
     return before is None or (current is not None and current >= before)
 
 
+def _played_clock(row):
+    clock = _clock(row) if _phase(row) in {"1H", "2H"} else None
+    return (clock[0], clock[1] + clock[2]) if clock else None
+
+
+def _same_playing_half(row, prior):
+    current, earlier = _played_clock(row), _played_clock(prior)
+    return (current is not None and earlier is not None and current[0] == earlier[0]
+            and _sides(row) == _sides(prior) and _matches_discovery(row, _schedule_identity(prior)))
+
+
+def _bound_statistics(row):
+    """Keep incorrectly attributed statistics out of the history, not off the scoreboard."""
+    fixture_id = row["fixture"]["id"]
+    names = {row["teams"][side]["id"]: row["teams"][side].get("name") for side in ("home", "away")}
+    seen = set()
+    for group in row["statistics"]:
+        if not isinstance(group, dict) or not isinstance(group.get("statistics"), list):
+            return False
+        team = group.get("team")
+        team_id = team.get("id") if isinstance(team, dict) else None
+        if (not _positive(team_id) or team_id not in names or team_id in seen
+                or (team.get("name") is not None and team["name"] != names[team_id])):
+            return False
+        for key in ("fixture", "fixture_id"):
+            if key not in group:
+                continue
+            value = group[key]
+            if key == "fixture":
+                value = value.get("id") if isinstance(value, dict) else None
+            if not _positive(value) or value != fixture_id:
+                return False
+        seen.add(team_id)
+    return bool(seen)
+
+
+def _same_native_value(current, previous):
+    # JSON booleans and numbers can compare equal in Python but are not the
+    # same provider observation (e.g. a real zero versus an invalid false).
+    if type(current) is not type(previous):
+        return False
+    if isinstance(current, dict):
+        return current.keys() == previous.keys() and all(_same_native_value(current[k], previous[k]) for k in current)
+    if isinstance(current, list):
+        return len(current) == len(previous) and all(_same_native_value(a, b) for a, b in zip(current, previous))
+    return current == previous
+
+
+def _recent_detail_samples(row, stamp, samples):
+    identity, clock = _schedule_identity(row), _played_clock(row)
+    if (clock is None or identity is None or identity[0] is None or identity[1] is None
+            or not _bound_statistics(row)):
+        return ()
+    if samples and (not timedelta(0) < stamp - samples[-1][0] <= MAX_DETAIL_AGE
+                    or not all(_same_playing_half(row, prior) for _, prior in samples)):
+        samples = ()
+    if samples and _played_clock(previous := samples[-1][1]) == clock and not all(
+            _same_native_value(row.get(key), previous.get(key)) for key in _DETAIL_STATE_FIELDS):
+        # A revision at the same played minute must not hide a count or
+        # event reversal when the previous version drops out of the series.
+        samples = ()
+    # Preserve the native evidence shape without retaining repeated lineups
+    # or per-player response payloads for every previous minute.
+    evidence = {key: row[key] for key in ("fixture", "league", "teams", *_DETAIL_STATE_FIELDS)
+                if key in row}
+    # Keep at most one observation per played minute. Identical repetitions
+    # replace their previous receipt, but never form an interval by themselves.
+    return tuple((seen, prior) for seen, prior in samples
+                 if stamp - seen <= MAX_RECENT_DETAIL_AGE
+                 and 0 < clock[1] - _played_clock(prior)[1] <= RECENT_PLAY_MINUTES) + ((stamp, evidence),)
+
+
 def _without_detail(row):
     invalid = {**row, "detailed_at": None}
     invalid.pop("stats_at", None)
+    invalid.pop("_detail_samples", None)
+    invalid.pop("_pressure_received_at", None)
     return invalid
 
 
@@ -156,8 +233,9 @@ class LiveFootballFeed:
     waiting on a provider. Published dictionaries are replaced, never edited in place.
     """
 
-    def __init__(self, *, monotonic=monotonic_clock):
+    def __init__(self, *, monotonic=monotonic_clock, retain_detail_history=False):
         self._monotonic = monotonic
+        self._retain_detail_history = retain_detail_history
         self._writer = Lock()
         self._publication = Lock()
         self._rows = {}
@@ -220,12 +298,22 @@ class LiveFootballFeed:
         with self._publication:
             rows, issue = self._rows, self._issue()
             loading = self._awaiting_discovery(now)
-        result = deepcopy(rows)
-        for entry in result.values():
+        result = {}
+        for number, row in rows.items():
+            entry = {key: value for key, value in row.items() if key not in ("_detail_samples", "_pressure_received_at")}
             stamp = entry["detailed_at"]
-            if stamp is not None and not timedelta(0) <= now - stamp <= MAX_DETAIL_AGE:
-                entry["detailed_at"] = None
-        return LiveFeedView(result, None if loading else issue, loading)
+            if stamp is not None:
+                if timedelta(0) <= now - stamp <= MAX_DETAIL_AGE:
+                    received = row.get("_pressure_received_at")
+                    if received is not None and stamp <= received <= now:
+                        history = tuple(prior for seen, prior in row.get("_detail_samples", ())
+                                        if seen < received and now - seen <= MAX_RECENT_DETAIL_AGE)
+                        if history:
+                            entry.update(detail_history=history, pressure_received_at=received)
+                else:
+                    entry["detailed_at"] = None
+            result[number] = entry
+        return LiveFeedView(deepcopy(result), None if loading else issue, loading)
 
     def _discover(self, source, now):
         indexed = _indexed(source.discover())
@@ -236,6 +324,15 @@ class LiveFootballFeed:
                     and (number not in self._rows or _not_older(row, self._rows[number]["fixture"]))):
                 rows[number] = {"fixture": row, "observed_at": now, "detailed_at": None}
                 identities[number] = _schedule_identity(row)
+                # Discovery can preserve a compatible detail series, but its
+                # own scoreboard never becomes a statistics sample.
+                samples = self._rows.get(number, {}).get("_detail_samples", ())
+                try:
+                    if (samples and row["goals"] == samples[-1][1]["goals"]
+                            and all(_same_playing_half(row, prior) for _, prior in samples)):
+                        rows[number]["_detail_samples"] = samples
+                except Exception:
+                    pass  # An optional research series cannot invalidate discovery.
             elif not row or _phase(row) not in FINISHED:
                 incomplete = True
                 if number in self._rows:
@@ -250,8 +347,15 @@ class LiveFootballFeed:
             self._discovery_issue = LiveRefreshIssue.PARTIAL_DATA if incomplete else None
             self._detail_issues = {i: issue for i, issue in self._detail_issues.items() if i in rows}
 
-    def _details(self, source, ids, now):
-        indexed = _indexed(source.details(ids))
+    def _details(self, source, ids, now, *, receipt_clock=None):
+        response = source.details(ids)
+        received = None
+        if self._retain_detail_history and receipt_clock is not None:
+            try:
+                received = receipt_clock()
+            except Exception:
+                pass  # Leave all public timestamps and rows on the existing path.
+        indexed = _indexed(response)
         rows = self._rows.copy()
         incomplete = set()
         for number in ids:
@@ -265,6 +369,13 @@ class LiveFootballFeed:
                 if phase in LIVE and _scored(row) and _not_older(row, old["fixture"]):
                     arrays = all(isinstance(row.get(k), list) for k in ("events", "statistics"))
                     rows[number] = {"fixture": row, "observed_at": now, "detailed_at": now if arrays else None}
+                    if arrays and received is not None:
+                        try:
+                            samples = _recent_detail_samples(row, received, old.get("_detail_samples", ()))
+                            if samples:
+                                rows[number].update(_detail_samples=samples, _pressure_received_at=received)
+                        except Exception:
+                            pass  # Bad research inputs never hold back a public detail.
                     if not arrays:
                         incomplete.add(number)
                         # A current stats packet may arrive without events. Its counts
@@ -323,7 +434,7 @@ class LiveFootballFeed:
                     return LiveFeedView({}, None, True)
                 self._details_due.update(dict.fromkeys(group, stamp + DETAIL_INTERVAL))
                 try:
-                    self._details(source, group, stamp)
+                    self._details(source, group, stamp, receipt_clock=current)
                 except Exception as error:
                     self._invalidate(ids[offset:], _refresh_issue(error))
                     self._retry_after = current() + ERROR_BACKOFF

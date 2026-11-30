@@ -27,6 +27,7 @@ from tip_publication import bind_forecast_ids
 
 
 WETTFINDER_SURFACES = ("wettfinder_default_inventory", "wettfinder_automatic")
+_DOUBLE_CHANCE_KEYS = frozenset(("DC_1X", "DC_X2", "DC_12"))
 
 
 def _matchday_view(rows):
@@ -68,6 +69,39 @@ def _first_card(tips):
     return None
 
 
+def _first_card_diagnostics(rows, earliest):
+    """Measure what was witnessed without assigning no-receipt rows to a page."""
+    from wettfinder_surface import WETTFINDER_MIN_CHANCE_DEFAULT
+
+    sports, missing, unusable = {}, Counter(), Counter()
+    threshold = WETTFINDER_MIN_CHANCE_DEFAULT
+    context = dict(threshold_percent=threshold, below=0, at_or_above=0)
+    for row in rows:
+        event = row["sport"], row["event_key"]
+        counts = sports.setdefault(event[0], dict(inventory_or_lead_events=0, with_lead_receipt=0,
+            without_lead_receipt=0, unmatched_lead_receipts=0, settled_lead_receipts=0))
+        counts["inventory_or_lead_events"] += 1
+        if row["tip_id"] is not None:
+            counts["with_lead_receipt"] += 1
+            if row["status"] == "UNMATCHED":
+                counts["unmatched_lead_receipts"] += 1
+                unusable[row["reason"]] += 1
+            elif row["status"] in {"WIN", "LOSS"}:
+                counts["settled_lead_receipts"] += 1
+            continue
+        counts["without_lead_receipt"] += 1
+        missing[row["reason"]] += 1
+        if (row["surface"] == WETTFINDER_SURFACES[0]
+                and row["reason"] == "no_recorded_visible_event_lead"):
+            # Context only: a probability can cross the current default yet
+            # never have been shown on a witnessed page or as a coherent lead.
+            _, initial = earliest[event][0]
+            at_threshold = any(round(t["probability"] * 100, 1) >= threshold for t in initial)
+            context["at_or_above" if at_threshold else "below"] += 1
+    return dict(by_sport=sports, missing_receipt_reasons=dict(missing),
+                unmatched_lead_reasons=dict(unusable), default_inventory_probability_context=context)
+
+
 def _matchday(publications, first, selections, gap_index, in_window, *, confirmed=None, lead_surface=False):
     scored = {(row["publication_id"], row["tip_id"]): row for row in selections}
 
@@ -77,7 +111,7 @@ def _matchday(publications, first, selections, gap_index, in_window, *, confirme
         reason = reason or gap_index.get(key) or (row["clock_exclusion"] if row else "not_exactly_bound")
         if not reason and row["invalid_result_evidence"]:
             reason = "invalid_result_evidence"
-        return dict(sport=tip["sport"], event_key=tip["event_key"], surface=pub["surface"],
+        result = dict(sport=tip["sport"], event_key=tip["event_key"], surface=pub["surface"],
                     publication_id=key[0], first_observed_at=pub["first_observed_at"],
                     tip_id=None if unknown_card else key[1], forecast_id=None if unknown_card or not row else row["forecast_id"],
                     market_key=None if unknown_card else tip["market_key"], selection=None if unknown_card else tip["selection"],
@@ -88,6 +122,15 @@ def _matchday(publications, first, selections, gap_index, in_window, *, confirme
                     input_cutoff_at=None if unknown_card else tip["input_cutoff_at"],
                     status="UNMATCHED" if reason else row["outcome"], reason=reason,
                     quote_status=None if unknown_card or not row else row["quote_status"])
+        if (not reason and not unknown_card and tip["sport"] == "football"
+                and tip["market_key"] in _DOUBLE_CHANCE_KEYS):
+            native = tip.get("fixture_id"), tip.get("home_team_id", tip.get("home_id")), tip.get("away_team_id", tip.get("away_id"))
+            if (all(type(value) is int and value > 0 for value in native) and native[1] != native[2]
+                    and tip["event_key"] == f"football:{native[0]}"
+                    and row["native_event"] == ["football", "api-football", str(native[0])]
+                    and _utc(row["effective_start"]) == _utc(tip["starts_at"])):
+                result["football_fixture"] = (*native, _utc(tip["starts_at"]).isoformat(timespec="microseconds"))
+        return result
 
     markets = [row_for(pub, tip) for pub, tip in first.values() if in_window(tip)]
     by_event = defaultdict(list)
@@ -156,6 +199,7 @@ def _matchday(publications, first, selections, gap_index, in_window, *, confirme
                 first_card_evidence=dict(identified=sum(row["tip_id"] is not None for row in main),
                                          missing=sum(row["tip_id"] is None for row in main),
                                          missing_reasons=dict(Counter(row["reason"] for row in main if row["tip_id"] is None))),
+                first_card_diagnostics=_first_card_diagnostics(main, earliest),
                 retrospective_catalogue_max=_matchday_view(retro),
                 first_vs_retrospective_differences=differences,
                 tickets={product: dict(ticket_count=None, reason="no_original_ticket_input")
@@ -163,6 +207,8 @@ def _matchday(publications, first, selections, gap_index, in_window, *, confirme
                 limitations=["First main card requires an explicit event lead, not a global highlight. "
                              "Legacy first inventories without that role are never backfilled. New receipts use the "
                              "first observed eligible lead on the offered default page or the rendered automatic page.",
+                             "A missing first-card witness is not a failed capture or a losing pick. Default inventory "
+                             "probability context does not reconstruct historical page membership or visibility.",
                              "First inventory reconstruction uses only retained post-floor rows. It is not a historical main-card receipt.",
                              "Descriptive only: small samples and correlated markets cannot establish model error or profit.",
                              "The archive covers inventory, not original tickets, completed wagers or all customer visits."])

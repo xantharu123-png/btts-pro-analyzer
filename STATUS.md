@@ -4,7 +4,16 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 29.11.2026
+## Stand: 30.11.2026
+
+[Wochenend-Nachprüfung](docs/audits/2026-11-30-wochenende-nachpruefung.md):
+Stand `fd8c15c` bestätigt. Lokal: interne Live-Paarmessung (aus, bis explizit
+aktiviert), trennscharfe Hauptkarten- und Doppelchance-Auswertung sowie
+Doublebet-Archivtest. Keine Änderung der Auswahlregeln oder der Anzeige.
+Offen: prospektiver Live-Vergleich und erster echter Handball-Quotennachlauf;
+Doublebet-D1-Stichprobe unter Mindestumfang. Kein neuer Produktionsrelease.
+
+### Handball-Release vom 29.11.2026
 
 [Handball-Quoten-Nachlauf](docs/audits/2026-11-29-handball-quoten-nachlauf.md):
 Einzelgründe im Nachtlauf, danach im bestehenden Quotenlauf höchstens zwei

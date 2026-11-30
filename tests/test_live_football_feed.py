@@ -39,9 +39,9 @@ class Source:
         return [match(i) for i in reversed(ids)]
 
 
-def feed(monotonic=lambda: 0):
+def feed(monotonic=lambda: 0, *, retain_detail_history=True):
     from live_football_feed import LiveFootballFeed
-    return LiveFootballFeed(monotonic=monotonic)
+    return LiveFootballFeed(monotonic=monotonic, retain_detail_history=retain_detail_history)
 
 
 @pytest.mark.parametrize("reader_clock", [302, 299.999])
@@ -138,6 +138,232 @@ def scheduled_match(number=1, *, date="2026-11-22T13:00:00Z", home=0, phase="2H"
     row["fixture"]["date"] = date
     row["league"] = {"id": league, "season": season}
     return row
+
+
+def stats_match(minute, *, phase="2H", extra=None, date="2026-11-22T13:00:00Z"):
+    row = scheduled_match(date=date, phase=phase)
+    row["fixture"]["status"].update(elapsed=minute, extra=extra)
+    row["statistics"] = [{"team": {"id": row["teams"][side]["id"]},
+                          "statistics": [{"type": "Total Shots", "value": minute // 3}]}
+                         for side in ("home", "away")]
+    return row
+
+
+def test_recent_details_are_bounded_ahead_of_the_current_detail_and_survive_normal_rediscovery():
+    ticker, source = feed(), Source(1)
+    source.discover = lambda: source.calls.append("discovery") or [discovery]
+    source.details = lambda ids: source.calls.append(tuple(ids)) or [detail]
+    for i in range(12):
+        detail = stats_match(50 + i)
+        detail.update(lineups=[{"unused": True}], players=[{"unused": True}])
+        # Discovery has a different counter and is never a history observation.
+        discovery = stats_match(50 + i)
+        discovery["statistics"][0]["statistics"][0]["value"] = 900
+        result = ticker.tick(source, now=at(i * 60))[1]
+    assert result["detailed_at"] == at(660)
+    assert result["fixture"]["players"] == [{"unused": True}]
+    history = result["detail_history"]
+    assert isinstance(history, tuple)
+    assert history == tuple(stats_match(i) for i in range(51, 61))
+    history[-1]["statistics"].clear()
+    assert ticker.tick(source, now=at(670))[1]["detail_history"][-1] == stats_match(60)
+    assert source.calls.count("discovery") == 3
+    assert source.calls.count((1,)) == 12
+
+
+def test_default_feed_does_not_retain_research_history_or_poll_differently():
+    ordinary, research = feed(retain_detail_history=False), feed()
+    calls = []
+    for ticker in (ordinary, research):
+        source = Source(1)
+        source.discover = lambda: source.calls.append('discovery') or [stats_match(minute)]
+        source.details = lambda ids: source.calls.append(tuple(ids)) or [stats_match(minute)]
+        for minute in range(50, 56):
+            row = ticker.tick(source, now=at((minute - 50) * 60))[1]
+        assert row['fixture'] == stats_match(55)
+        assert bool(row.get('detail_history')) is (ticker is research)
+        calls.append(list(source.calls))
+    assert calls[0] == calls[1]
+
+
+def test_research_stamp_is_received_at_and_research_failure_keeps_public_detail(monkeypatch):
+    import live_football_feed
+
+    elapsed = [0]
+    ticker, source = feed(monotonic=lambda: elapsed[0]), Source(1)
+    source.discover = lambda: [stats_match(minute)]
+    def details(ids):
+        elapsed[0] += 4
+        return [stats_match(minute)]
+    source.details = details
+    for minute, second in ((50, 0), (51, 60)):
+        view = ticker.tick_view(source, now=at(second))
+    assert view.rows[1]['detailed_at'] == at(60)
+    assert view.rows[1]['pressure_received_at'] == at(64)
+    assert view.rows[1]['detail_history'] == (stats_match(50),)
+
+    def broken(*args):
+        raise RecursionError('invalid research observation')
+    monkeypatch.setattr(live_football_feed, '_recent_detail_samples', broken)
+    minute = 52
+    view = ticker.tick_view(source, now=at(120))
+    assert view.issue is None and view.rows[1]['detailed_at'] == at(120)
+    assert view.rows[1]['fixture'] == stats_match(52)
+    assert 'pressure_received_at' not in view.rows[1]
+
+
+@pytest.mark.parametrize("break_kind", ["missing", "partial", "empty_stats", "wrong_schedule", "wrong_team",
+                                        "wrong_stats_team", "wrong_stats_fixture", "older", "pause",
+                                        "changed_discovery", "gap"])
+def test_recent_details_restart_after_untrusted_or_discontinuous_packets(break_kind):
+    ticker, source = feed(), Source(1)
+    source.discover = lambda: [discovery]
+    source.details = lambda ids: details
+    discovery, details = stats_match(55), [stats_match(55)]
+    assert not ticker.tick(source, now=at(0))[1].get("detail_history")
+    details = [stats_match(56)]
+    assert ticker.tick(source, now=at(60))[1]["detail_history"] == (stats_match(55),)
+    when = 120
+    if break_kind == "missing":
+        details = []
+    elif break_kind in {"partial", "empty_stats"}:
+        details = [stats_match(57)]
+        if break_kind == "partial":
+            details[0].pop("events")
+        else:
+            details[0]["statistics"] = []
+    elif break_kind == "wrong_schedule":
+        details = [stats_match(57, date="2026-11-22T13:03:00Z")]
+    elif break_kind == "wrong_team":
+        details = [stats_match(57)]
+        details[0]["teams"]["away"]["id"] = 999
+    elif break_kind == "wrong_stats_team":
+        details = [stats_match(57)]
+        details[0]["statistics"][1]["team"]["id"] = 999
+    elif break_kind == "wrong_stats_fixture":
+        details = [stats_match(57)]
+        details[0]["statistics"][1]["fixture_id"] = 2
+    elif break_kind == "older":
+        details = [stats_match(55)]
+    elif break_kind == "pause":
+        # Set up the transition on a separate fixture in its first half.
+        ticker = feed()
+        discovery, details = stats_match(43, phase="1H"), [stats_match(43, phase="1H")]
+        ticker.tick(source, now=at(0))
+        details = [stats_match(44, phase="1H")]
+        assert ticker.tick(source, now=at(60))[1]["detail_history"] == (stats_match(43, phase="1H"),)
+        details = [stats_match(45, phase="HT")]
+    elif break_kind == "changed_discovery":
+        when = 300
+        for i in range(2, 5):
+            details = [stats_match(55 + i)]
+            ticker.tick(source, now=at(i * 60))
+        discovery = stats_match(60, date="2026-11-22T13:03:00Z")
+        details = [discovery]
+    else:
+        when = 181
+        details = [stats_match(58)]
+    assert not ticker.tick(source, now=at(when))[1].get("detail_history")
+    details = [stats_match(61, date=discovery["fixture"]["date"])]
+    after = ticker.tick(source, now=at(when + 60))[1]
+    expected = {"gap": (stats_match(58),), "changed_discovery": (discovery,)}
+    assert after["detailed_at"] == at(when + 60)
+    assert after.get("detail_history", ()) == expected.get(break_kind, ())
+
+
+def test_history_uses_distinct_played_minutes_including_normalized_stoppage_time():
+    ticker, source = feed(), Source(1)
+    source.discover = lambda: [stats_match(44, phase="1H")]
+    source.details = lambda ids: [detail]
+    detail = stats_match(44, phase="1H")
+    ticker.tick(source, now=at(0))
+    detail = stats_match(45, phase="1H", extra=2)
+    ticker.tick(source, now=at(60))
+    detail = equivalent_clock = stats_match(47, phase="1H")
+    current = ticker.tick(source, now=at(120))[1]
+    assert current["detail_history"] == (stats_match(44, phase="1H"),)
+    detail = stats_match(45, phase="1H", extra=4)
+    advanced = ticker.tick(source, now=at(180))[1]
+    assert advanced["detail_history"] == (stats_match(44, phase="1H"), equivalent_clock)
+    detail = stats_match(46, phase="2H")
+    assert not ticker.tick(source, now=at(240))[1].get("detail_history")
+
+
+@pytest.mark.parametrize("changed", ["statistics", "statistics_type", "events", "goals", "score", None])
+def test_same_clock_changes_restart_history_but_identical_packets_keep_it(changed):
+    ticker, source = feed(), Source(1)
+    source.discover = lambda: [stats_match(50)]
+    source.details = lambda ids: [detail]
+    first = detail = stats_match(50)
+    ticker.tick(source, now=at(0))
+    detail = stats_match(54)
+    if changed == "statistics_type":
+        detail["statistics"][0]["statistics"][0]["value"] = 0
+    assert ticker.tick(source, now=at(60))[1]["detail_history"] == (first,)
+
+    detail = repeated = stats_match(54)
+    if changed == "statistics":
+        repeated["statistics"][0]["statistics"][0]["value"] -= 1
+    elif changed == "statistics_type":
+        repeated["statistics"][0]["statistics"][0]["value"] = False
+    elif changed == "events":
+        repeated["events"] = [{"type": "subst", "time": {"elapsed": 54}, "team": {"id": 101}}]
+    elif changed == "goals":
+        repeated["goals"]["home"] = 1
+    elif changed == "score":
+        repeated["score"] = {"halftime": {"home": 0, "away": 0}}
+    same_clock = ticker.tick(source, now=at(120))[1]
+    assert same_clock.get("detail_history", ()) == ((first,) if changed is None else ())
+
+    detail = stats_match(55)
+    advanced = ticker.tick(source, now=at(180))[1]
+    assert advanced["detail_history"] == ((first, repeated) if changed is None else (repeated,))
+
+
+def test_discovery_score_disagreement_breaks_history_even_if_detail_restores_old_score():
+    ticker, source = feed(), Source(1)
+    source.discover = lambda: [discovery]
+    source.details = lambda ids: [detail]
+    discovery = stats_match(50)
+    for i in range(5):
+        detail = stats_match(50 + i)
+        ticker.tick(source, now=at(i * 60))
+    discovery, detail = stats_match(55), stats_match(55)
+    discovery["goals"]["home"] = 1
+    corrected = ticker.tick(source, now=at(300))[1]
+    assert corrected["fixture"]["goals"]["home"] == 0 and corrected["detailed_at"] == at(300)
+    assert not corrected.get("detail_history")
+    detail = stats_match(56)
+    assert ticker.tick(source, now=at(360))[1]["detail_history"] == (stats_match(55),)
+
+
+def test_recent_details_are_not_available_to_an_inflight_reader_after_current_detail_expires():
+    ticker, source = feed(), Source(1)
+    source.discover = lambda: [stats_match(50)]
+    source.details = lambda ids: [stats_match(50)]
+    ticker.tick(source, now=at(0))
+    source.details = lambda ids: [stats_match(51)]
+    ticker.tick(source, now=at(60))
+    started, release = Event(), Event()
+
+    def slow_details(ids):
+        started.set()
+        assert release.wait(5)
+        return [stats_match(52)]
+
+    source.details = slow_details
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        active = pool.submit(ticker.tick, source, now=at(120))
+        try:
+            assert started.wait(3)
+            fresh = ticker.tick(source, now=at(180))[1]
+            expired = ticker.tick(source, now=at(181))[1]
+            future = ticker.tick(source, now=at(59))[1]
+            assert fresh["detail_history"] == (stats_match(50),)
+            assert all(not row.get("detail_history") and row["detailed_at"] is None for row in (expired, future))
+        finally:
+            release.set()
+        assert active.result(timeout=3)[1]["detailed_at"] == at(120)
 
 
 @pytest.mark.parametrize("difference", ["league", "missing_league", "season", "kickoff", "missing_kickoff",

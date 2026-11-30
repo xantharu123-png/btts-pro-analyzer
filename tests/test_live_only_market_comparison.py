@@ -49,6 +49,23 @@ def test_zero_or_symmetric_xg_does_not_turn_a_lopsided_score_into_a_signal(xg):
     assert comparison.compare_live_markets(snapshot) == []
 
 
+def test_study_pairs_same_open_markets_even_without_a_public_signal():
+    snapshot = _snapshot((1.1, 1.1))
+    window = {"minutes": 8, "from_minute": 52, "to_minute": 60,
+              "from_extra": 0, "to_extra": 0,
+              "deltas": {"xg": (.75, .75), "shots": (3, 3), "on_target": (1, 1), "corners": (1, 1)}}
+    before = comparison.compare_live_markets(snapshot)
+    pairs = comparison.paired_live_market_probabilities(snapshot, window)
+    assert before == comparison.compare_live_markets(snapshot) == []
+    assert pairs and len(pairs) == len({(m, s) for m, s, _, _ in pairs})
+    total = next(pair for pair in pairs if pair[:2] == ("ft_total", "over_2_5"))
+    assert total[3] > total[2]
+    assert all(comparison.market_open(m, s, 1, 0) for m, s, _, _ in pairs)
+    assert not comparison.paired_live_market_probabilities(snapshot, dict(window, from_minute=51))
+    shadow = dict(snapshot, model_version=comparison.LIVE_PRESSURE_MODEL_VERSION, recent_pressure=window)
+    assert comparison.compare_live_markets(shadow) is None  # No hidden UI rollout.
+
+
 def test_confirmed_dismissal_affects_only_the_unobserved_smoothing_component():
     snapshot = _snapshot(red=1)
     selected = _btts_no(comparison.compare_live_markets(snapshot))
