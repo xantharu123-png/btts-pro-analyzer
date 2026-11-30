@@ -10,6 +10,8 @@ from redcard_events import period_clock, score_pair
 MIN_PUBLIC_LIVE_MINUTE = 15
 MIN_PUBLIC_LIVE_LIFT = 0.05
 LIVE_ONLY_MODEL_VERSION = "live-restspiel-xg-neutral-split-v1"
+LIVE_PRESSURE_MODEL_VERSION = "live-restspiel-recent-pressure-v2"
+LIVE_ONLY_MODEL_VERSIONS = frozenset({LIVE_ONLY_MODEL_VERSION, LIVE_PRESSURE_MODEL_VERSION})
 _LIVE_ONLY_PSEUDO_MINUTES = 30
 
 
@@ -232,13 +234,63 @@ def _numbers(values, limit):
     return all(type(v) in (int, float) and 0 <= v <= limit for v in values)
 
 
+def _pressure_observations(window, minute, extra, observed):
+    if not isinstance(window, dict) or type(window.get("minutes")) is not int:
+        return None
+    duration = window["minutes"]
+    earlier, earlier_extra = window.get("from_minute"), window.get("from_extra")
+    if (not 5 <= duration <= 10 or type(earlier) is not int or type(earlier_extra) is not int
+            or earlier_extra != 0 or window.get("to_minute") != minute
+            or window.get("to_extra") != (extra or 0) or (extra or 0) != 0
+            or minute - earlier != duration):
+        return None
+    deltas = window.get("deltas")
+    if not isinstance(deltas, dict):
+        return None
+    xg, attempts, on_goal, corners = (deltas.get(k) for k in ("xg", "shots", "on_target", "corners"))
+    if (any(not isinstance(pair, (tuple, list)) or len(pair) != 2
+            for pair in (xg, attempts, on_goal, corners)) or not _numbers(xg, 20)):
+        return None
+    for dx, total, shots, target, corner in zip(xg, observed, attempts, on_goal, corners, strict=True):
+        if (not all(type(x) is int and 0 <= x <= 99 for x in (shots, target, corner))
+                or target > shots or dx > total
+                or (dx > 0 and not (shots and (target or shots >= 2 or corner)))
+                or (dx == 0 and (shots or corner))):
+            return None
+    return duration, xg
+
+
 def compare_live_markets(ordinary):
     """None = unsupported snapshot, [] = checked and no open market with positive lift."""
+    return _compare_live_markets(ordinary, study=False)
+
+
+def paired_live_market_probabilities(ordinary, window):
+    """Same state and open catalogue, including markets that neither model would publish."""
+    if not isinstance(ordinary, dict) or ordinary.get("model_version") != LIVE_ONLY_MODEL_VERSION:
+        return ()
+    baseline = _compare_live_markets(ordinary, study=True)
+    recent = _compare_live_markets(dict(ordinary, model_version=LIVE_PRESSURE_MODEL_VERSION,
+                                       recent_pressure=window), study=True)
+    if not baseline or not recent:
+        return ()
+    base = {(item.market, item.side): item.probability for item in baseline}
+    probe = {(item.market, item.side): item.probability for item in recent}
+    if base.keys() != probe.keys():
+        return ()
+    return tuple((market, side, base[market, side], probe[market, side]) for market, side in sorted(base))
+
+
+def _compare_live_markets(ordinary, *, study):
     from scanners.ultra_live_scanner_v3 import UltraLiveScanner
 
     if not isinstance(ordinary, dict):
         return None
-    live_only = ordinary.get("model_version") == LIVE_ONLY_MODEL_VERSION
+    version = ordinary.get("model_version")
+    live_only = version in LIVE_ONLY_MODEL_VERSIONS if isinstance(version, str) else False
+    recent_version = version == LIVE_PRESSURE_MODEL_VERSION
+    if recent_version and not study:
+        return None  # This version is research-only and has no public release route.
     if live_only:
         fixture_id, home_id, away_id = (ordinary.get(k) for k in ("fixture_id", "home_team_id", "away_team_id"))
         if ("prematch_prior_source" in ordinary or ordinary.get("live_data_quality") != "LOW"
@@ -305,15 +357,22 @@ def compare_live_markets(ordinary):
         if (not _numbers(factors, 2) or min(factors) <= 0
                 or (status == "VERIFIED_NONE" and factors != (1., 1.))):
             return None
-        if sum(observed) == 0 or (observed[0] == observed[1] and factors == (1., 1.)):
+        recent = _pressure_observations(ordinary.get("recent_pressure"), minute, extra, observed) if recent_version else None
+        if recent_version and (recent is None or sum(observed) == 0):
+            return None
+        if (not recent_version and (sum(observed) == 0
+                or (not study and observed[0] == observed[1] and factors == (1., 1.)))):
             return []
         pooled_rate = sum(observed) / (2 * elapsed)
         reference = (pooled_rate * remaining,) * 2
         # Observed xG already contains the on-field state. Apply a dismissal
         # only to the unobserved symmetric pseudo-exposure, never to that xG.
-        rates = tuple((xg + _LIVE_ONLY_PSEUDO_MINUTES * pooled_rate * factor)
-                      / (elapsed + _LIVE_ONLY_PSEUDO_MINUTES) * remaining
-                      for xg, factor in zip(observed, factors))
+        # Give each verified recent minute one additional unit of exposure.
+        # Shot/corner counts corroborate the window; they are not extra xG.
+        extra_exposure, recent_xg = recent or (0, (0., 0.))
+        rates = tuple((xg + _LIVE_ONLY_PSEUDO_MINUTES * pooled_rate * factor + delta)
+                      / (elapsed + _LIVE_ONLY_PSEUDO_MINUTES + extra_exposure) * remaining
+                      for xg, factor, delta in zip(observed, factors, recent_xg, strict=True))
     else:
         basis = ordinary.get("breakdown")
         if not isinstance(basis, dict):
@@ -329,7 +388,7 @@ def compare_live_markets(ordinary):
     rates = tuple(
         r0 if abs(r - r0) <= 8 * max(math.ulp(r), math.ulp(r0)) else r for r, r0 in zip(rates, reference)
     )
-    if rates == reference:
+    if rates == reference and not study:
         return []
     live, baseline = _Law(rates, scores), _Law(reference, scores)
     candidates = []
@@ -338,6 +397,6 @@ def compare_live_markets(ordinary):
             continue
         p, p0 = live.probability(event), baseline.probability(event)
         # Distinct laws can still produce the same outcome probability up to summation error.
-        if 0.55 <= p < 1.0 and p - p0 > 8 * max(math.ulp(p), math.ulp(p0)):
+        if study or (0.55 <= p < 1.0 and p - p0 > 8 * max(math.ulp(p), math.ulp(p0))):
             candidates.append(LiveMarketPick(market, side, template.format(home=names[0], away=names[1]), p, p0))
     return sorted(candidates, key=lambda v: (-v.lift, -v.probability, v.market, v.side))

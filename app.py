@@ -3,7 +3,9 @@
 import importlib
 import hashlib
 from functools import wraps
+import logging
 import math
+import os
 import sqlite3
 import threading
 from dataclasses import asdict, replace
@@ -3000,7 +3002,11 @@ def _live_ticker_resources(api_football_key):
     """Only the upstream feed and its credential are shared, keyed by provider account."""
     from live_football_feed import LiveFootballFeed
     from live_football_source import LiveFootballSource
-    return LiveFootballFeed(), LiveFootballSource(api_football_key)
+    return LiveFootballFeed(retain_detail_history=_live_pressure_study_on()), LiveFootballSource(api_football_key)
+
+
+def _live_pressure_study_on():
+    return os.getenv("BETBOY_LIVE_PRESSURE_STUDY") == "1"
 
 
 def _live_session_connected():
@@ -3158,6 +3164,42 @@ def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode):
     return (candidate, item, False), "Live-Tipp"
 
 
+def _record_ticker_pressure_study(feed, game, ordinary, history, *, received_at, now, viewer_active, writer=None):
+    """Internal paired observation only; never replaced or consumed by the UI pick."""
+    from live_football_board import fresh_age
+    from live_market_comparison import LIVE_ONLY_MODEL_VERSION, paired_live_market_probabilities
+    from live_recent_pressure import recent_pressure
+
+    if (not isinstance(ordinary, dict) or ordinary.get("model_version") != LIVE_ONLY_MODEL_VERSION
+            or not history or not viewer_active() or fresh_age(game.detailed_at, now) is None
+            or fresh_age(received_at, now) is None or received_at < game.detailed_at):
+        return
+    try:
+        clock = ordinary["phase_data"]
+        kickoff = datetime.fromisoformat(ordinary["scheduled_start"])
+        since_kickoff = (received_at - kickoff).total_seconds() / 60
+        if not clock["elapsed_minutes"] - 5 <= since_kickoff <= clock["elapsed_minutes"] + 60:
+            return
+        window = recent_pressure(game.fixture, history)
+        if window is None or not (pairs := paired_live_market_probabilities(ordinary, window)):
+            return
+        with feed.current_detail(game.id, game.detailed_at, game.fixture) as current:
+            if not current:
+                return
+        if not viewer_active():
+            return
+        if writer is None:
+            from live_pressure_study import record_live_pressure_pair
+            writer = record_live_pressure_pair
+        writer(fixture_id=game.id, home_id=ordinary["home_team_id"], away_id=ordinary["away_team_id"],
+               scheduled_start=kickoff, snapshot_at=received_at, minute=ordinary["minute"],
+               phase=clock["status"], home_goals=ordinary["home_score"], away_goals=ordinary["away_score"],
+               pairs=pairs, now=now)
+    except (ArithmeticError, AttributeError, KeyError, OSError, TypeError, ValueError, sqlite3.Error) as exc:
+        # An optional analysis receipt is never required to show a public result.
+        logging.getLogger(__name__).warning("Live pressure evidence skipped: %s", type(exc).__name__)
+
+
 def _render_live_football(analyzer, *, viewer_active):
     from live_football_board import fresh_age, games_in_start_order, render_board
     config = load_app_config(st)
@@ -3180,6 +3222,7 @@ def _render_live_football(analyzer, *, viewer_active):
         return
     games = games_in_start_order(view.rows)
     admitted, reasons = {}, {}
+    study, paired_observations = _live_pressure_study_on(), []
     now = datetime.now(timezone.utc)
     for game in games:
         age = fresh_age(game.detailed_at, now)
@@ -3193,6 +3236,8 @@ def _render_live_football(analyzer, *, viewer_active):
                                              else "Kein aktueller Detailstand")
                 continue
             ordinary, dismissal = _analyze_ticker_fixture(game.fixture, analyzer)
+            if study and ordinary is not None and (history := view.rows[game.id].get("detail_history")):
+                paired_observations.append((game, ordinary, history, view.rows[game.id].get("pressure_received_at")))
             best, status = _assess_live_fixture(game.fixture, ordinary, dismissal, age=age, freemode=config.freemode)
         except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError):
             # Malformed data in one game cannot erase the rest of the scoreboard.
@@ -3227,6 +3272,9 @@ def _render_live_football(analyzer, *, viewer_active):
         render_board(st, games, admitted, preferred_id=preferred_id,
                      format_time=_format_snapshot_time, publish_pick=publish_pick, reasons=reasons,
                      now=datetime.now(timezone.utc), refresh_issue=view.issue)
+    for game, ordinary, history, received in paired_observations:
+        _record_ticker_pressure_study(feed, game, ordinary, history, received_at=received,
+                                     now=datetime.now(timezone.utc), viewer_active=viewer_active)
 
 
 def _red_card_entry(

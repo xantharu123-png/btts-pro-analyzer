@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from datetime import datetime, timezone
+import logging
 from pathlib import Path
 import sqlite3
 import time
@@ -246,6 +247,9 @@ def settle_displayed_live_tips(api, *, max_fixtures=25, db_path=DB_PATH, now=Non
                     stats["provider_errors"] += 1
                 else:
                     timeline = evidence.verified_goal_timeline(fixture, events)
+            # Keep the public queue clock untouched. Research must not expose the
+            # terminal outcome at a time before this returned fixture/timeline.
+            terminal_received_at = _now(now)
             with conn:
                 for row in rows:
                     result = _resolve(row, status, final, timeline)
@@ -259,4 +263,12 @@ def settle_displayed_live_tips(api, *, max_fixtures=25, db_path=DB_PATH, now=Non
                         (verdict, status, *(final or (None, None)), scorer, goal_minute, check_at, row["id"]),
                     )
                     stats["void" if verdict == "void" else "settled"] += cursor.rowcount
+            # Research cannot add fixtures/events to the public queue or undo its writes.
+            try:
+                from live_pressure_study import settle_live_pressure_pairs
+                with conn:
+                    settle_live_pressure_pairs(conn, fixture, status, final, timeline,
+                                               checked_at=check_at, terminal_received_at=terminal_received_at)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Live pressure study settlement skipped: %s", type(exc).__name__)
     return stats
