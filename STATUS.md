@@ -6,6 +6,13 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 30.11.2026
 
+[Wettfinder-Übersicht und Folgetag](docs/audits/2026-11-30-wettfinder-vielfalt.md):
+Sieger-/Doppelchance- und andere Sportauswahlen direkt nach Anpfiff,
+„Ab 70 %“ separat. Tennis-Folgetag liest zulässige Modelle als reine Vorschau;
+der reguläre E-Sport-Lauf berücksichtigt heute/morgen im bestehenden Budget.
+Keine Modell- oder Quotenfreigaben gelockert. Neue Prognosen erst nach den
+regulären Läufen; keine zusätzlichen Scans oder Backups.
+
 [Wochenend-Nachprüfung](docs/audits/2026-11-30-wochenende-nachpruefung.md):
 Stand `fd8c15c` bestätigt. Lokal: interne Live-Paarmessung (aus, bis explizit
 aktiviert), trennscharfe Hauptkarten- und Doppelchance-Auswertung sowie

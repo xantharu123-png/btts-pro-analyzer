@@ -69,6 +69,24 @@ def test_all_families_pick_by_raw_probability_per_fixture_without_mutating_origi
     assert lower in original
 
 
+def test_overview_shows_result_double_chance_and_other_sports_without_duplicate_lines():
+    total = _football(1, 'TOTAL_UNDER_4_5', .82)
+    redundant_line = _football(1, 'HOME_UNDER_2_5', .76)
+    winner = _football(1, 'RESULT_HOME', .55)
+    chance = _football(1, 'DC_1X', .65)
+    native = _admitted(replace(tennis(), probability=.64, model_version='native-tennis-model'))
+    tennis_card = surface.build_wettfinder_card(native, native.reference_quote, now=NOW)
+    result = surface.wettfinder_overview(surface.compose_wettfinder_catalog(
+        [redundant_line, chance, total, tennis_card, winner]))
+    shown = (*result.featured, *result.additional)
+    assert {c.key for c in shown} == {c.key for c in (total, winner, chance, tennis_card)}
+    groups = surface.ordered_wettfinder_games(result)
+    assert [g.cards[0].scheduled_start for g in groups] == sorted(
+        g.cards[0].scheduled_start for g in groups)
+    football_group = next(g for g in groups if g.cards[0].sport == 'Fußball')
+    assert [c.key for c in football_group.cards] == [total.key, chance.key, winner.key]
+
+
 def test_ties_are_stable_and_rank_is_not_the_tiebreaker():
     later = _football(1, 'TOTAL_UNDER_4_5', .75, utility=.4)
     earlier = _football(1, 'HOME_UNDER_2_5', .75, utility=.02)

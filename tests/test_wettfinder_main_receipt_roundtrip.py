@@ -12,7 +12,7 @@ from test_daily3_selection import football
 from test_publication_odds_floor import priced
 
 
-def test_real_worker_matches_losing_main_tip_and_does_not_promote_hidden_winner(tmp_path, monkeypatch):
+def test_real_worker_archives_the_unfiltered_overview_and_matches_its_result(tmp_path, monkeypatch):
     forecasts, tips = tmp_path / 'forecasts.db', tmp_path / 'tips.db'
     monkeypatch.setattr(forecast_evidence, '_now', lambda: NOW)
     monkeypatch.setattr(consumer_tip_history, '_now', lambda: NOW)
@@ -41,9 +41,9 @@ def test_real_worker_matches_losing_main_tip_and_does_not_promote_hidden_winner(
         return build_consumer_tip_performance_report(tips, forecasts, from_day='2030-01-01',
             through_day='2030-01-01', surface='wettfinder_default_inventory', as_of=cutoff)['matchday']
     early, final = view(AS_OF - timedelta(hours=2)), view(AS_OF)
-    assert early['first_main_card']['summary']['open'] == 1
+    assert early['first_main_card']['summary']['open'] == 2
     assert final['all_distinct_markets']['summary']['decided'] == 2
     assert final['first_main_card']['summary']['losses'] == 1
-    assert final['first_main_card']['summary']['wins'] == 0
+    assert final['first_main_card']['summary']['wins'] == 1
     assert [(r['event_key'], r['probability']) for r in final['first_main_card']['rows']
             if r['status'] == 'LOSS'] == [('football:177', .79)]
