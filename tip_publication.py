@@ -250,7 +250,7 @@ def record_default_lead_publication(state_path, *, as_of=None, db_path=None, for
 def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, *, leads_only):
     from ev_signal_sources import automated_wettfinder_snapshot, listed_next_day_signal
     from wettfinder_surface import (build_wettfinder_card, compose_wettfinder_catalog, ordered_wettfinder_games,
-                                    page_event_lead_keys, WETTFINDER_GAMES_PER_PAGE, WETTFINDER_MIN_CHANCE_DEFAULT)
+                                    page_event_lead_keys, wettfinder_overview, WETTFINDER_GAMES_PER_PAGE)
     from daily3_selection import daily3_choices, POLICY_VERSION
     try:
         instant = _clock(as_of or datetime.now(timezone.utc))
@@ -269,7 +269,7 @@ def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, 
         cards = [build_wettfinder_card(signal, quote=signal.reference_quote, now=instant)
                  for signal in snapshot.forecasts]
         catalog = compose_wettfinder_catalog((card for card in cards if card.key in signals), sport_filter='Alle')
-        view = compose_wettfinder_catalog(cards, sport_filter='Alle', min_probability=WETTFINDER_MIN_CHANCE_DEFAULT/100)
+        view = wettfinder_overview(compose_wettfinder_catalog(cards, sport_filter='Alle'))
         default_leads = page_event_lead_keys(ordered_wettfinder_games(view)[:WETTFINDER_GAMES_PER_PAGE])
         source = snapshot.status.generated_at.isoformat()
         if leads_only:

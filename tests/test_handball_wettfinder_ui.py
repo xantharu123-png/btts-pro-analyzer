@@ -1,4 +1,5 @@
 """Handball projection stays in the display catalog, outside tip machinery."""
+from dataclasses import replace
 from datetime import datetime, timedelta
 import sys
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ def _selection(game_id='DE:39:2030:101', *, home='Nordstadt', league='Bundesliga
     )
 
 
-def _render(monkeypatch, selections, *, filters=None, normal=(), instant=NOW, status=True):
+def _render(monkeypatch, selections, *, filters=None, normal=(), previews=(), instant=NOW, status=True):
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -43,7 +44,7 @@ def _render(monkeypatch, selections, *, filters=None, normal=(), instant=NOW, st
     monkeypatch.setattr(app, 'datetime', Clock)
     monkeypatch.setattr(app, 'automated_wettfinder_snapshot',
                         lambda *, now: SimpleNamespace(status=_automatic_status(NOW) if status else None,
-                                                       forecasts=normal))
+                                                       forecasts=normal, tennis_previews=previews))
     monkeypatch.setitem(sys.modules, 'handball_publication', SimpleNamespace(read_handball_selections=read))
     monkeypatch.setattr(app, '_render_editorial_rail', editorial)
     monkeypatch.setattr(app, '_daily3_rail_allowed', lambda: True)
@@ -71,22 +72,38 @@ def test_dedicated_handball_uses_own_zero_slider_without_touching_tips_or_manual
     assert page.rails == [((player.key,), (player.key,))]
 
 
-def test_mixed_default_respects_70_percent_without_archiving_or_bookmarking_handball(monkeypatch):
+def test_mixed_default_shows_other_sport_below_70_without_archiving_or_bookmarking_handball(monkeypatch):
     player = _admitted(tennis())
     page = _render(monkeypatch, [_selection(),
                                _selection('ES:58:2030:101', home='Barcelona', league='Liga ASOBAL',
                                           probability=.81, start_minutes=30)], normal=(player,))
-    assert page.sliders['wettfinder_min_chance'] == 70
-    assert 'Barcelona' in page.html and 'Nordstadt' not in page.html
+    assert page.sliders['wettfinder_overview_min_chance'] == 0
+    assert page.html.index('Barcelona') < page.html.index('Nordstadt')
     assert page.bookmarks == [f'wettfinder_v2_{player.key}']
     assert page.receipts == [('wettfinder_automatic', (player.key,), ())]
     assert page.rails == [((player.key,), (player.key,))]
 
 
-def test_mixed_overview_points_to_handball_only_when_its_cards_are_below_the_slider(monkeypatch):
-    hidden = _render(monkeypatch, [_selection(), _selection('DK:42:2030:99', probability=.46)])
+def test_tennis_tomorrow_is_visible_above_70_but_never_bookmarked_or_archived(monkeypatch):
+    normal = _admitted(tennis())
+    future = replace(tennis(), key='tennis-next', source='tennis_next_day_preview',
+                     provider_event_id='next', event_label='Tennis Morgen A vs Morgen B',
+                     probability=.82, scheduled_start=(NOW + timedelta(hours=28)).isoformat(),
+                     price_checked_at=None)
+    page = _render(monkeypatch, [], normal=(normal,), previews=(future,),
+                   filters={'wettfinder_market_view': 'Ab 70 %'})
+    assert 'Tennis Morgen A vs Morgen B' in page.html
+    assert 'Morgen · Vorschau' in page.html
+    assert page.bookmarks == [f'wettfinder_v2_{normal.key}']
+    assert page.receipts[0][1] == (normal.key,)
+    assert page.rails == [((normal.key,), (normal.key,))]
+
+
+def test_seventy_percent_view_points_to_handball_when_its_cards_are_below_the_slider(monkeypatch):
+    hidden = _render(monkeypatch, [_selection(), _selection('DK:42:2030:99', probability=.46)],
+                     filters={'wettfinder_market_view': 'Ab 70 %'})
     assert ('caption', 'Handball: 2 Auswahlen unter 70 %. Im Sportfilter „Handball“ ansehen.') in hidden.ui.messages
-    open_filter = _render(monkeypatch, [_selection()], filters={'wettfinder_min_chance': 0})
+    open_filter = _render(monkeypatch, [_selection()])
     assert not any('Im Sportfilter' in message for _, message in open_filter.ui.messages)
     empty = _render(monkeypatch, [])
     assert not any('Im Sportfilter' in message for _, message in empty.ui.messages)

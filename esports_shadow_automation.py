@@ -1,7 +1,7 @@
 """Blueprint Automation runner: e-sports shadow scan.
 
-Logs Subgraph-ELO candidates for live/upcoming matches and settles open
-predictions against finished results. Follows the same managed-runner
+Logs Subgraph-ELO candidates for upcoming matches today and tomorrow and
+settles open predictions against finished results. Follows the same managed-runner
 convention as shadow_clv_automation.py: entrypoint ``run(ctx)`` returning
 {"artifact": summary}, plus DAIMON_BLUEPRINT_AUTOMATION_OUTPUT_FILE dump.
 """

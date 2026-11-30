@@ -601,7 +601,9 @@ def run_shadow_scan(
     """One shadow run: log current candidates, settle finished ones."""
     scanner = scanner or EsportsScanner()
     log = EsportsShadowLog(db_path)
-    matches = scanner.get_matches("all") if scanner.api_key else []
+    # Live results are ineligible for this pre-match calibration log. Use the
+    # regular discovery budget for upcoming fixtures on both Wettfinder days.
+    matches = scanner.get_wettfinder_matches("all") if scanner.api_key else []
     logged = log.log_predictions(matches)
     settled = log.settle_open(
         _pandascore_result_fetcher(scanner),

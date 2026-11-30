@@ -59,6 +59,18 @@ class EsportsScanner:
             end_date=end_date,
         )
 
+    def get_wettfinder_matches(self, game: str = "all", *, now: Optional[datetime] = None) -> List[Dict]:
+        """One upcoming page per game; reserve model coverage for both Zurich days."""
+        current = now if now is not None else datetime.now(timezone.utc)
+        if current.tzinfo is None or current.utcoffset() is None:
+            raise ValueError("Wettfinder clock must be timezone-aware")
+        today = current.astimezone(ZoneInfo("Europe/Zurich")).date()
+        return self._scan(
+            game, ("upcoming", "upcoming"),
+            start_date=today, end_date=today + timedelta(days=1),
+            daily_now=current.astimezone(timezone.utc),
+        )
+
     def get_matches(
         self,
         game: str = "all",
@@ -80,6 +92,7 @@ class EsportsScanner:
         *endpoints: tuple,
         start_date: Optional[date] = None,
         end_date: Optional[date] = None,
+        daily_now: Optional[datetime] = None,
     ) -> List[Dict]:
         self.errors = {}
         if not self.api_key:
@@ -113,6 +126,7 @@ class EsportsScanner:
                         status,
                         error_key,
                         window=window,
+                        daily_now=daily_now,
                     )
                 )
         return all_matches
@@ -165,6 +179,10 @@ class EsportsScanner:
         kickoff = kickoff.astimezone(timezone.utc)
         return window[0] <= kickoff < window[1]
 
+    @staticmethod
+    def _supported_series_length(value: object) -> bool:
+        return type(value) is int and value > 0 and value % 2 == 1
+
     def _fetch_endpoint(
         self,
         api_game: str,
@@ -174,6 +192,7 @@ class EsportsScanner:
         error_key: str,
         *,
         window: Optional[tuple[datetime, datetime]] = None,
+        daily_now: Optional[datetime] = None,
     ) -> List[Dict]:
         limit = (
             self.MAX_LIVE_MATCHES_PER_GAME
@@ -186,7 +205,7 @@ class EsportsScanner:
         )
         url = f"{self.pandascore_base}/{api_game}/matches/{endpoint}"
         matches = []
-        max_pages = self.MAX_RANGE_PAGES_PER_GAME if window is not None else 1
+        max_pages = self.MAX_RANGE_PAGES_PER_GAME if window is not None and daily_now is None else 1
         for page in range(1, max_pages + 1):
             try:
                 response = requests.get(
@@ -234,13 +253,30 @@ class EsportsScanner:
         formatted_matches: List[Dict] = []
         logo_opponents: List[Dict] = []
         matching_index = 0
-        scoped_matches = matches if window is not None else matches[:limit]
+        by_day: Dict[date, int] = {}
+        scoped_matches = matches if window is not None and daily_now is None else matches[:limit]
         for match in scoped_matches:
             if status == "upcoming" and not self._match_in_window(match, window):
                 continue
+            if daily_now is not None:
+                # The window check above has already validated the syntax.
+                kickoff = datetime.fromisoformat(match['begin_at'].replace('Z', '+00:00'))
+                if kickoff.tzinfo is None or kickoff <= daily_now:
+                    continue
+                if (str(match.get('status') or '').lower() != 'not_started'
+                        or not self._supported_series_length(match.get('number_of_games'))):
+                    continue
+                day = kickoff.astimezone(ZoneInfo("Europe/Zurich")).date()
+                # 6 today + 6 tomorrow replaces, rather than adds to,
+                # the previous 6 upcoming + 6 running history slots.
+                if by_day.get(day, 0) >= self.MAX_UPCOMING_MATCHES_PER_GAME:
+                    continue
+                # A formatting failure may occur after making a history request.
+                by_day[day] = by_day.get(day, 0) + 1
             enrich_history = not (
                 status == "upcoming"
                 and window is not None
+                and daily_now is None
                 and matching_index >= self.MAX_ENRICHED_RANGE_MATCHES_PER_GAME
             )
             if enrich_history:
@@ -359,12 +395,7 @@ class EsportsScanner:
                 begin_at = None
 
             series_type = match.get('number_of_games')
-            can_estimate = (
-                isinstance(series_type, int)
-                and not isinstance(series_type, bool)
-                and series_type > 0
-                and series_type % 2 == 1
-            )
+            can_estimate = self._supported_series_length(series_type)
 
             # Historical calls are useful only when the series model can consume them.
             game_slug = 'csgo' if game == 'CS2' else game.lower()

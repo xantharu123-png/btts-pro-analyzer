@@ -74,30 +74,38 @@ def _render(monkeypatch, forecasts, widget_values=None):
     return recorder, catalogs, recorded
 
 
-def test_page_defaults_to_fifty_percent_and_records_the_unfiltered_catalog(monkeypatch):
+def test_overview_does_not_inherit_the_old_seventy_percent_threshold(monkeypatch):
     low, high = _signal(1, .292), _signal(2, .766)
     recorder, catalogs, recorded = _render(monkeypatch, [low, high])
     assert 'wettfinder_v2_min_chance' in recorder.containers
+    assert set(_shown(catalogs[0])) == {low.key, high.key}
+    assert set(recorded[0]) == {low.key, high.key}
+
+
+def test_seventy_percent_list_remains_a_separate_view(monkeypatch):
+    low, high = _signal(1, .54, 'RESULT_HOME'), _signal(2, .79)
+    _, catalogs, recorded = _render(monkeypatch, [low, high],
+        {'wettfinder_market_view': 'Ab 70 %'})
     assert set(_shown(catalogs[0])) == {high.key}
     assert set(recorded[0]) == {low.key, high.key}
 
 
 def test_slider_value_narrows_and_widens_the_page(monkeypatch):
     low, high = _signal(1, .292), _signal(2, .766)
-    _recorder, catalogs, _recorded = _render(monkeypatch, [low, high], {'wettfinder_min_chance': 0})
+    _recorder, catalogs, _recorded = _render(monkeypatch, [low, high], {'wettfinder_overview_min_chance': 0})
     assert set(_shown(catalogs[0])) == {low.key, high.key}
-    _recorder, catalogs, _recorded = _render(monkeypatch, [low, high], {'wettfinder_min_chance': 80})
+    _recorder, catalogs, _recorded = _render(monkeypatch, [low, high], {'wettfinder_overview_min_chance': 80})
     assert catalogs == []
 
 
 def test_empty_view_tells_the_viewer_to_move_the_slider(monkeypatch):
-    recorder, catalogs, recorded = _render(monkeypatch, [_signal(1, .55)], {'wettfinder_min_chance': 60})
+    recorder, catalogs, recorded = _render(monkeypatch, [_signal(1, .55)], {'wettfinder_overview_min_chance': 60})
     assert catalogs == [] and recorded and recorded[0]
     infos = [value for kind, value in recorder.messages if kind == 'info']
     assert any('Keine Auswahl ab 60 % Modellchance' in str(value) for value in infos)
 
 
-def test_market_view_lists_a_lower_probability_result_without_changing_the_standard(monkeypatch):
+def test_market_view_and_overview_show_lower_probability_results(monkeypatch):
     high = _signal(1, .79)
     winner = _signal(2, .57, "RESULT_HOME")
     corner = _signal(3, .61, "AWAY_CORNERS_OVER_3_5")
@@ -106,7 +114,7 @@ def test_market_view_lists_a_lower_probability_result_without_changing_the_stand
     assert set(_shown(catalogs[0])) == {winner.key}
     assert recorded == []
     _recorder, catalogs, recorded = _render(monkeypatch, [high, winner, corner])
-    assert set(_shown(catalogs[0])) == {high.key}
+    assert set(_shown(catalogs[0])) == {high.key, winner.key, corner.key}
     assert set(recorded[0]) == {high.key, winner.key, corner.key}
 
 
@@ -135,7 +143,7 @@ def test_actual_ui_page_receipt_uses_filter_page_and_never_archives_tomorrow(mon
     app._render_automated_daily_selection()
     assert not history.read_tip_publications(tmp_path/'tips.db', surface='wettfinder_automatic_event_leads')
     # The opt-in view cannot replace the first record of actually shown standard leads.
-    ui = _RecordingStreamlit(widget_values={'wettfinder_min_chance': 60, 'wettfinder_games_page_Alle_2': 2})
+    ui = _RecordingStreamlit(widget_values={'wettfinder_overview_min_chance': 60, 'wettfinder_games_page_Alle_2': 2})
     monkeypatch.setattr(app, 'st', ui)
     app._render_automated_daily_selection()
     rows = history.read_tip_publications(tmp_path/'tips.db', surface='wettfinder_automatic_event_leads')
@@ -173,15 +181,19 @@ def _render_page_for_test(many_games=False):
         app.automated_wettfinder_snapshot, app.datetime, tip_publication.record_signal_catalog = saved
 
 
-def test_real_streamlit_slider_starts_at_seventy_and_moves_the_page():
+def test_real_streamlit_overview_and_explicit_seventy_percent_list():
     from streamlit.testing.v1 import AppTest
     ui = AppTest.from_function(_render_page_for_test).run(timeout=60)
     assert not ui.exception
-    slider, = [item for item in ui.slider if item.key == 'wettfinder_min_chance']
-    # Owner 10.11.2026 „Liste ab 70 %“: the page starts with the 70 % list, the viewer can slide lower.
-    assert slider.value == 70 and slider.label == 'Mindest-Modellchance (%)'
+    slider = ui.slider(key='wettfinder_overview_min_chance')
+    assert slider.value == 0 and slider.label == 'Mindest-Modellchance (%)'
+    assert sorted(_shown_games(ui)) == ['Heimteam 1', 'Heimteam 2']
+    ui.radio(key='wettfinder_market_view').set_value('Ab 70 %').run(timeout=60)
+    assert not ui.exception
+    assert ui.slider(key='wettfinder_high_min_chance').value == 70
     assert _shown_games(ui) == ['Heimteam 2']
-    slider.set_value(25).run(timeout=60)
+    ui.radio(key='wettfinder_market_view').set_value('Übersicht').run(timeout=60)
+    ui.slider(key='wettfinder_overview_min_chance').set_value(25).run(timeout=60)
     assert not ui.exception
     assert sorted(_shown_games(ui)) == ['Heimteam 1', 'Heimteam 2']
 
@@ -191,7 +203,7 @@ def test_real_streamlit_switch_preserves_independent_minimums():
 
     ui = AppTest.from_function(_render_page_for_test).run(timeout=60)
     assert not ui.exception
-    ui.slider(key="wettfinder_min_chance").set_value(80).run(timeout=60)
+    ui.slider(key="wettfinder_overview_min_chance").set_value(80).run(timeout=60)
     ui.radio(key="wettfinder_market_view").set_value("Bester je Wettart").run(timeout=60)
     assert not ui.exception
     assert ui.slider(key="wettfinder_market_min_chance").value == 0
@@ -200,7 +212,7 @@ def test_real_streamlit_switch_preserves_independent_minimums():
     assert _shown_games(ui) == ["Heimteam 2"]
     ui.radio(key="wettfinder_market_view").set_value("Übersicht").run(timeout=60)
     assert not ui.exception
-    assert ui.slider(key="wettfinder_min_chance").value == 80
+    assert ui.slider(key="wettfinder_overview_min_chance").value == 80
     assert _shown_games(ui) == []
     ui.radio(key="wettfinder_market_view").set_value("Bester je Wettart").run(timeout=60)
     assert ui.slider(key="wettfinder_market_min_chance").value == 50

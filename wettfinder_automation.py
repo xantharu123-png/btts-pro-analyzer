@@ -2985,6 +2985,44 @@ def _other_sports_next_day_ledger(
     return ledger
 
 
+def _saved_tennis_next_day(tennis_loader, *, publication: datetime, next_target: date):
+    """Project qualifying saved tennis predictions, never scan or price a preview."""
+    from ev_signal_sources import (
+        TENNIS_NEXT_DAY_PREVIEW_VERSION, _valid_tennis_next_day_record,
+    )
+
+    diagnostics: dict[str, Any] = {}
+    summary = {"search_date": next_target.isoformat(), "source": "stored_model", "candidate_count": 0, "games": 0}
+    try:
+        rows = tennis_loader(now=publication, today=next_target.isoformat(), **(
+            {"diagnostics": diagnostics} if tennis_loader is tennis_model_signals else {}))
+        trusted = []
+        supplied = 0
+        for signal in rows:
+            supplied += 1
+            if (signal.source != 'tennis_model' or signal.reference_quote is not None
+                    or signal.price_checked_at is not None or (row := _signal_record(signal)) is None):
+                continue
+            row['status'] = 'MODEL_SELECTION'
+            if _valid_tennis_next_day_record(row, publication=publication, day=next_target):
+                trusted.append(row)
+    except Exception as exc:
+        return None, {**summary, "status": "failed", "failure_type": type(exc).__name__}
+
+    keys = Counter(row['key'] for row in trusted)
+    events = Counter(row['event_identity'] for row in trusted)
+    rows = [row for row in trusted if keys[row['key']] == 1 and events[row['event_identity']] == 1]
+    if len(rows) > MAX_AUTOMATED_OTHER_CANDIDATES_PER_SPORT:
+        rows = []
+    summary.update(diagnostics, candidate_count=len(rows), games=len(rows), withheld_preview_binding=supplied-len(rows))
+    if rows:
+        summary['status'] = 'listed'
+        return {"version": TENNIS_NEXT_DAY_PREVIEW_VERSION, "search_date": next_target.isoformat(),
+                "candidates": rows}, summary
+    summary['status'] = 'no_eligible_model' if supplied or diagnostics.get('saved_model_rows') else 'empty'
+    return None, summary
+
+
 def _challenge_leg_capable(row: dict[str, Any], *, now: datetime) -> bool:
     """A stored playable row whose fresh offer can price a 15K ticket leg."""
     quote = MarketConsensus.from_dict(row.get("reference_quote"))
@@ -4567,6 +4605,9 @@ def run_wettfinder(
         ),
     ):
         try:
+            filter_report: dict[str, Any] = {}
+            if source_name == 'tennis' and loader is tennis_model_signals:
+                kwargs = {**kwargs, 'diagnostics': filter_report}
             signals = loader(**kwargs)
             rows = [
                 row
@@ -4579,6 +4620,8 @@ def run_wettfinder(
                 "candidate_count": len(rows),
                 "operational_error_count": 0,
             }
+            if filter_report:
+                source_status[source_name]['model_filter'] = filter_report
         except Exception as exc:
             source_status[source_name] = {
                 "status": "degraded",
@@ -5352,6 +5395,16 @@ def run_wettfinder(
             }
         if other_next_ledger:
             document["next_day_search_date"] = next_target.isoformat()
+        # Tennis needs no new scheduled job or API coverage: display only the
+        # already frozen eligible models. Keep them outside every ledger and
+        # quote target so no future feature can turn a preview into a wager.
+        tennis_preview, tennis_summary = _saved_tennis_next_day(
+            tennis_loader, publication=_utc(_parse_iso(document['generated_at'])), next_target=next_target,
+        )
+        document['sources'].setdefault('tennis', {})['next_day'] = tennis_summary
+        if tennis_preview is not None:
+            document['tennis_next_day'] = tennis_preview
+            document['next_day_search_date'] = next_target.isoformat()
 
     receipt_failures: list[Exception] = []
 

@@ -13,6 +13,7 @@ Modell unabhängige ROI- und CLV-Evidenz.
 
 from __future__ import annotations
 
+from collections import Counter
 import json
 import math
 import sqlite3
@@ -46,6 +47,8 @@ TENNIS_DB = Path(__file__).resolve().parent / "tennis" / "data" / "tennis_shadow
 # in the separate test period October/November, on both tours; from 60 % it hit as promised.
 # A tennis winner tip is therefore published only from this chance on; forecasts stay unchanged.
 TENNIS_WINNER_MIN_PROBABILITY = 0.60
+TENNIS_NEXT_DAY_PREVIEW_SOURCE = "tennis_next_day_preview"
+TENNIS_NEXT_DAY_PREVIEW_VERSION = 1
 ESPORTS_DB = Path(__file__).resolve().parent / "esports_shadow.db"
 AUTOMATED_WETTFINDER_PATH = (
     Path(__file__).resolve().parent
@@ -310,6 +313,7 @@ class AutomatedWettfinderSnapshot:
     status: Optional[AutomatedWettfinderStatus]
     forecasts: tuple[ModelSignal, ...]
     signals: tuple[ModelSignal, ...]
+    tennis_previews: tuple[ModelSignal, ...] = ()
 
 
 def _valid_probability(value: object) -> bool:
@@ -507,6 +511,7 @@ def tennis_model_signals(
     db_path: Union[str, Path] = TENNIS_DB,
     today: Optional[str] = None,
     now: Optional[datetime] = None,
+    diagnostics: Optional[dict] = None,
 ) -> List[ModelSignal]:
     """Return one local match day's tennis candidates with all model gates green."""
     current = now or datetime.now(timezone.utc)
@@ -515,48 +520,62 @@ def tennis_model_signals(
     current = current.astimezone(timezone.utc)
     today = today or current.astimezone(ZURICH_TZ).date().isoformat()
     rows = _latest_tennis_rows(db_path, today, current)
+    counts = Counter(saved_model_rows=len(rows))
+    failed_checks = Counter()
     signals: List[ModelSignal] = []
     for row in rows:
         scheduled = _parse_iso(row["scheduled_start_utc"])
         if scheduled is None or scheduled.tzinfo is None:
+            counts['invalid_model_rows'] += 1
             continue
         scheduled = scheduled.astimezone(timezone.utc)
-        if scheduled <= current or not _valid_probability(row["p_cal"]):
+        if scheduled <= current:
+            counts['already_started'] += 1
+            continue
+        if not _valid_probability(row['p_cal']):
+            counts['invalid_model_rows'] += 1
             continue
         try:
             gates = json.loads(row["gates_json"])
         except (TypeError, ValueError):
+            counts['invalid_model_rows'] += 1
             continue
         if not isinstance(gates, dict) or not gates:
+            counts['invalid_model_rows'] += 1
             continue
         model_gates = {
             name: gate
             for name, gate in gates.items()
             if name != "Quote/Risiko-EV"
         }
-        if (
-            not model_gates
-            or any(
-                not isinstance(gate, dict) or gate.get("passed") is not True
-                for gate in model_gates.values()
-            )
-        ):
+        if not model_gates:
+            counts['invalid_model_rows'] += 1
+            continue
+        rejected = [name for name, gate in model_gates.items()
+                    if not isinstance(gate, dict) or gate.get('passed') is not True]
+        if rejected:
+            counts['blocked_model_checks'] += 1
+            known = {'WTA-Freigabe', 'Belag', 'Erfahrung', 'Aufschlag-Daten', 'Spieler-Zuordnung'}
+            failed_checks.update({name if name in known else 'Andere Modellprüfung' for name in rejected})
             continue
         shared = load_tennis_winner_context(row)
         p_a = shared["probabilities"]["A"] if shared is not None else float(row["p_cal"])
         side = "A" if p_a > 0.5 else "B" if p_a < 0.5 else None
         if side is None:
+            counts['below_minimum_probability'] += 1
             continue
         player = row["player_a"] if side == "A" else row["player_b"]
         probability = (shared["probabilities"][side] if shared is not None
                        else p_a if side == "A" else 1.0 - p_a)
         if probability < TENNIS_WINNER_MIN_PROBABILITY:
+            counts['below_minimum_probability'] += 1
             continue
         minimum_odds = _minimum_odds(
             probability,
             WINNER_PROBABILITY_HAIRCUT,
         )
         if minimum_odds is None:
+            counts['invalid_model_rows'] += 1
             continue
         signals.append(
             ModelSignal(
@@ -595,6 +614,10 @@ def tennis_model_signals(
                 competition=f"{row['tour']} {row['tournament']}",
             )
         )
+    if diagnostics is not None:
+        diagnostics.update({name: counts[name] for name in (
+            'saved_model_rows', 'already_started', 'invalid_model_rows', 'blocked_model_checks',
+            'below_minimum_probability')}, failed_model_checks=dict(sorted(failed_checks.items())))
     return signals
 
 
@@ -916,6 +939,18 @@ def listed_next_day_signal(
         return True
 
 
+def tennis_next_day_preview(signal: ModelSignal, *, now: datetime) -> bool:
+    """Whether a saved Tennis signal is the explicitly model-only preview."""
+    if (not isinstance(signal, ModelSignal) or signal.source != TENNIS_NEXT_DAY_PREVIEW_SOURCE
+            or signal.sport != 'Tennis' or signal.evidence_stage != 'SHADOW' or signal.market_key != 'H2H'
+            or now.utcoffset() is None or signal.reference_quote is not None
+            or signal.price_checked_at is not None or signal.reference_price_bound is not None):
+        return False
+    start = _parse_iso(signal.scheduled_start)
+    return bool(start is not None and start.tzinfo is not None and start > now
+                and start.astimezone(ZURICH_TZ).date() == now.astimezone(ZURICH_TZ).date() + timedelta(days=1))
+
+
 def _validated_football_context_statuses(
     football: object,
 ) -> Optional[dict[str, str]]:
@@ -992,6 +1027,87 @@ _REFERENCE_EXECUTION_FIELDS = (
     "reference_quote_bookmaker_id",
     "reference_quote_observed_at",
 )
+
+
+def _valid_tennis_next_day_record(row, *, publication: datetime, day: date) -> bool:
+    """Close the preview namespace to today's/ticket/price data and invalid native rows."""
+    if not isinstance(row, dict):
+        return False
+    source, native_id = row.get('fixture_source'), row.get('provider_event_id')
+    if (source not in ('ESPN', 'SofaScore') or not isinstance(native_id, str)
+            or not native_id.isascii() or not native_id.isdecimal() or len(native_id) > 19
+            or native_id.startswith('0')):
+        return False
+    from riskobet_domain import stable_event_key
+    start, modeled, cutoff = (_parse_iso(row.get(name)) for name in (
+        'scheduled_start', 'modeled_at', 'input_cutoff_at'))
+    values = [row.get(name) for name in ('competitor_a', 'competitor_b', 'selected_competitor',
+                                        'key', 'label', 'detail', 'event', 'market', 'selection', 'competition')]
+    if not all(isinstance(value, str) and 0 < len(value) <= 1000 and value == value.strip() for value in values):
+        return False
+    a, b, selected, key, _, _, _, _, selection, _ = values
+    number, _, side = key.removeprefix('tennis-model-').partition('-')
+    if (not key.startswith('tennis-model-') or not number.isascii() or not number.isdecimal()
+            or number.startswith('0') or len(number) > 19 or a.casefold() == b.casefold()
+            or {'A': a, 'B': b}.get(side) != selected or selection != f'Sieg {selected}'):
+        return False
+    probability, haircut, minimum = (row.get(name) for name in ('probability', 'probability_haircut', 'minimum_odds'))
+    return (
+        row.get('sport') == 'Tennis' and row.get('source') == 'tennis_shadow'
+        and row.get('market_key') == 'H2H' and row.get('status') == 'MODEL_SELECTION'
+        and row.get('candidate_id') == key and row.get('selection_key') == selected
+        and row.get('event_identity') == stable_event_key('tennis', source.casefold(), native_id)
+        and row.get('model_version') == TENNIS_MODEL_VERSION and row.get('policy_version') == TENNIS_POLICY_VERSION
+        and row.get('evidence_stage') == 'SHADOW' and row.get('reference_price_status') == 'UNAVAILABLE'
+        and not any(name in row for name in (*_REFERENCE_EXECUTION_FIELDS, 'reference_quote',
+            'reference_price_bound', 'reference_price_evaluated_at', 'release_contract',
+            'offered_odds', 'bookmaker_odds', 'n1bet_odds', 'price_checked_at'))
+        and all(clock is not None and clock.tzinfo is not None for clock in (start, modeled, cutoff))
+        and cutoff <= modeled <= publication < start and start.astimezone(ZURICH_TZ).date() == day
+        and _valid_probability(probability) and probability >= TENNIS_WINNER_MIN_PROBABILITY
+        and _valid_haircut(haircut, probability) and type(minimum) in (int, float)
+        and (expected := _minimum_odds(probability, haircut)) is not None
+        and abs(minimum - expected) <= .011
+    )
+
+
+def _tennis_next_day_previews(document: dict, *, generated: datetime, now: datetime) -> list[ModelSignal]:
+    """Read only the isolated optional sidecar; a bad preview never invalidates today."""
+    day = now.astimezone(ZURICH_TZ).date() + timedelta(days=1)
+    block = document.get('tennis_next_day')
+    if (not isinstance(block, dict) or type(block.get('version')) is not int
+            or block['version'] != TENNIS_NEXT_DAY_PREVIEW_VERSION
+            or block.get('search_date') != day.isoformat() or document.get('next_day_search_date') != day.isoformat()
+            or not isinstance(rows := block.get('candidates'), list)
+            or len(rows) > MAX_AUTOMATED_OTHER_CANDIDATES_PER_SPORT):
+        return []
+    keys = Counter(row.get('key') for row in rows if isinstance(row, dict) and isinstance(row.get('key'), str))
+    events = Counter(row.get('event_identity') for row in rows if isinstance(row, dict) and isinstance(row.get('event_identity'), str))
+    previews = []
+    for row in rows:
+        if not _valid_tennis_next_day_record(row, publication=generated, day=day):
+            continue
+        if keys[row['key']] != 1 or events[row['event_identity']] != 1:
+            continue
+        try:
+            previews.append(ModelSignal(
+                key=row['key'], label=row['label'], probability=row['probability'],
+                probability_haircut=row['probability_haircut'], evidence_stage='SHADOW',
+                policy_version=row['policy_version'], detail=row['detail'],
+                scheduled_start=row['scheduled_start'], minimum_odds=row['minimum_odds'],
+                source=TENNIS_NEXT_DAY_PREVIEW_SOURCE, sport='Tennis', event_label=row['event'],
+                market=row['market'], market_key='H2H', selection=row['selection'],
+                candidate_id=row['candidate_id'], competitor_a=row['competitor_a'], competitor_b=row['competitor_b'],
+                selected_competitor=row['selected_competitor'], competition=row['competition'],
+                fixture_source=row['fixture_source'], provider_event_id=row['provider_event_id'],
+                modeled_at=row['modeled_at'], input_cutoff_at=row['input_cutoff_at'], model_version=row['model_version'],
+                context_summary=row.get('context_summary'),
+                context_evidence=row.get('context_evidence') if isinstance(row.get('context_evidence'), dict) else None,
+                context_ref=ContextReference.from_dict(row['context_ref']) if 'context_ref' in row else None,
+            ))
+        except (TypeError, ValueError):
+            continue
+    return previews
 
 
 def _reference_execution_matches_row(
@@ -2372,6 +2488,7 @@ def automated_wettfinder_snapshot(
                 _loaded=loaded,
             )
         ) if current - loaded[1] <= _strict_signal_max_age() else ()),
+        tennis_previews=tuple(_tennis_next_day_previews(loaded[0], generated=loaded[1], now=current)),
     )
 
 

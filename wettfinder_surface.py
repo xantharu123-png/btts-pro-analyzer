@@ -149,6 +149,7 @@ class WettfinderCard:
     selection_rank: Optional[tuple[float, ...]] = None
     competition: Optional[str] = None
     display_only: bool = False
+    next_day_preview: bool = False
     result_probabilities: tuple[float, float, float] | None = None
 
     def __post_init__(self):
@@ -819,6 +820,25 @@ def best_wettfinder_by_market(
     return WettfinderCatalog((), tuple(card for group in groups for card in group.cards), groups, anchors)
 
 
+def wettfinder_overview(catalog: WettfinderCatalog) -> WettfinderCatalog:
+    """Condense comparable line markets; keep other markets and model-only events."""
+    families = ('Tore Über/Unter', 'Ecken')
+    winners = tuple(card for family in families
+                    for card in best_wettfinder_by_market(catalog, family=family).additional)
+    winner_ids = {id(card) for card in winners}
+    covered = {(_fixture_identity(card), _wettfinder_market_family(card)) for card in winners}
+
+    def kept(card):
+        # A projection may lack comparable revision evidence. Preserve those
+        # catalogue rows as-is rather than choosing a fictitious lead.
+        group = (_fixture_identity(card), _wettfinder_market_family(card))
+        return group not in covered or id(card) in winner_ids
+
+    featured = tuple(card for card in catalog.featured if kept(card))
+    additional = tuple(card for card in catalog.additional if kept(card))
+    return WettfinderCatalog(featured, additional, _group_additional(additional), catalog.event_leads)
+
+
 def group_wettfinder_games(catalog: WettfinderCatalog) -> tuple[WettfinderFixtureGroup, ...]:
     """Move all displayed markets of a game into one block, including highlights.
 
@@ -1234,7 +1254,8 @@ def render_wettfinder_row_html(card: WettfinderCard, *, competition: object = No
     a long sentence that filled a pill on every market (15.11.2026 after release 20261115-2).
     """
     competition_text = _clean_text(competition, "")
-    meta = " · ".join(part for part in (card.sport, competition_text, card.scheduled_start_label) if part)
+    preview = 'Morgen · Vorschau' if card.next_day_preview else ''
+    meta = " · ".join(part for part in (card.sport, competition_text, card.scheduled_start_label, preview) if part)
     compact = card.compact_analysis
     basis = _clean_text(compact.summary if compact is not None else card.analysis_basis, "")
     caution = _clean_text(card.analysis_caution, "")
@@ -1275,6 +1296,7 @@ __all__ = [
     "build_wettfinder_card",
     "build_handball_wettfinder_card",
     "compose_wettfinder_catalog",
+    "wettfinder_overview",
     "group_wettfinder_games",
     "wettfinder_game_label",
     "plain_markdown",
