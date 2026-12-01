@@ -151,6 +151,58 @@ def test_completed_team_cache_resolves_frozen_winners_without_scanning(tmp_path,
         assert conn.execute('SELECT outcome FROM forecast_results').fetchone()[0] == 'WIN'
 
 
+@pytest.mark.parametrize('sport,provider', [('basketball', 'ESPN'), ('basketball', 'EuroLeague'),
+                                         ('ice_hockey', 'NHL'), ('ice_hockey', 'API-Hockey')])
+@pytest.mark.parametrize('conflicting_participants', [False, True])
+def test_team_date_revision_matches_only_verified_current_start(tmp_path, monkeypatch, sport, provider,
+                                                          conflicting_participants):
+    from forecast_evidence_settlement import run_forecast_evidence_settlements
+    from scanners.completed_history import CompletedHistoryStore, result_row
+    from selection_performance import build_selection_performance_report
+    from test_team_sport_prices import row as team_row, NOW as decision
+    source_id = 'native-1'
+    row = team_row(sport, fixture_source=provider, competitor_a_id='101', competitor_b_id='202',
+        event_identity=stable_event_key(sport, provider, source_id))
+    db, history = tmp_path/'evidence.db', tmp_path/'history.db'
+    previous = evidence._utc(row['scheduled_start'])
+    start = previous+timedelta(days=1)
+    save(db, monkeypatch, row, decision)
+    corrected = dict(row, candidate_id=row['candidate_id']+':new', scheduled_start=start.isoformat(),
+                     competitor_b_id='999' if conflicting_participants else '202')
+    revised_decision = previous+timedelta(hours=1)  # Deliberately after the superseded start.
+    save(db, monkeypatch, corrected, revised_decision)
+    observed = start+timedelta(hours=4)
+    native = result_row(provider=provider, event_id=source_id, start=start, home='Team 1', away='Team 8',
+        home_id='101', away_id='202', home_score=4, away_score=2, sport=sport,
+        result_scope='including_overtime_shootout' if sport == 'ice_hockey' else 'including_overtime',
+        last_period_type='REG', regulation_home_score=4, regulation_away_score=2,
+        source_contract='api-hockey-games-v1', league_id=3, season=2026)
+    CompletedHistoryStore(history, clock=lambda: observed).record(provider, 'already-received', [native])
+    monkeypatch.setattr(evidence, '_now', lambda: observed)
+    settled = run_forecast_evidence_settlements(db_path=db, now=observed, team_history_path=history)
+    if conflicting_participants:
+        assert settled['checked_events'] == 0 and settled['terminal_results'] == 0
+        assert f'{sport}:event_identity_ambiguous' in settled['errors']
+        return
+    assert settled['checked_events'] == 1 and settled['terminal_results'] == 1
+    assert settled['operational_error_count'] == 0
+    with sqlite3.connect(db) as conn:
+        raw, = conn.execute('SELECT payload_json FROM forecast_results').fetchone()
+        forecasts = {stamp: key for stamp, key in conn.execute('SELECT starts_at,forecast_id FROM forecast_rows')}
+    assert json.loads(raw)['provenance']['actual_starts_at'] == start.isoformat()
+    as_of = observed+timedelta(days=2)
+    common = dict(from_day=previous.date(), through_day=start.date(), as_of=as_of, timezone_name='UTC')
+    current, = build_selection_performance_report(db, **common)['selections']
+    assert current['forecast_id'] == forecasts[start.isoformat()] and current['outcome'] == 'WIN'
+    for time, expect in ((previous, 'UNRESOLVED'), (start, 'WIN')):
+        explicit = build_selection_performance_report(db, **common, forecast_ids=[forecasts[time.isoformat()]])
+        selected, = explicit['selections']
+        assert selected['outcome'] == expect and explicit['integrity_error_count'] == 0
+    quality, = evidence.build_quality_report(db, as_of=as_of)['groups']
+    assert quality['scored'] == quality['wins'] == 1
+    assert build_market_comparison(db, as_of=as_of)['sport_coverage'][sport]['resolved_selections'] == 1
+
+
 @pytest.mark.parametrize('damage', ['team', 'scope', 'score', 'status', 'hash', 'time'])
 def test_invalid_basketball_cache_never_settles_from_elapsed_time(tmp_path, monkeypatch, damage):
     from forecast_evidence_settlement import run_forecast_evidence_settlements

@@ -202,6 +202,9 @@ def build_market_comparison(db_path: str | Path, *, as_of=None) -> dict:
         for row in conn.execute(query, (cutoff.isoformat(),)):
             result = results.get((row["event_key"], row["market_key"], row["selection"]))
             try:
+                if row['sport'] in {'basketball', 'ice_hockey'} and (result or {}).get('actual_start') is not None:
+                    if _utc(row['starts_at']) != _utc(result['actual_start']):
+                        continue  # Never score this old date or let it consume the first exact candidate.
                 start = _utc((result or {}).get("actual_start") or row["starts_at"])
                 decision, modeled, input_cutoff, recorded = map(_utc,
                     (row["decision_at"], row["modeled"], row["input_cutoff"], row["recorded"]))

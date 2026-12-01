@@ -58,6 +58,11 @@ jobs:
           tests/test_catalog_statistical_selection.py
           tests/test_wettfinder_form_comparison.py
           tests/test_forecast_evidence.py
+          tests/test_forecast_evidence_settlement.py
+          tests/test_market_all_sports.py
+          tests/test_riskobet_settlement_automation.py
+          tests/test_tennis_side_bets.py
+          tests/test_n1_import.py
           tests/test_nhl_top_review.py
           tests/test_nhl_top_statistics.py
           tests/test_nhl_entry_capture.py
@@ -137,6 +142,9 @@ jobs:
           tests/test_ev_signal_sources.py
           tests/test_wettfinder_automation.py
           tests/test_wettfinder_saved_price_bound.py
+          tests/test_torbereich_exact_price_binding.py
+          tests/test_tennis_context_row_isolation.py
+          tests/test_wettfinder_team_coverage.py
           tests/test_football_quote_pagination.py
           tests/test_wettfinder_next_day.py
           tests/test_wettfinder_next_day_other_sports.py

@@ -18,6 +18,7 @@ START = "2030-01-01T16:00:00+00:00"
 def candidate(key="TOTAL_RANGE_1_4"):
     return dict(candidate_id=f"42:{key}", fixture_id=42, market_key=key,
                 source="football_challenge", sport="Fussball", scheduled_start=START,
+                home_id=421, away_id=422,
                 selection="Yes" if key == "BTTS_YES" else "1-4 Tore")
 
 
@@ -90,6 +91,7 @@ def test_existing_fixture_pages_collect_team_range_price_evidence_without_new_ta
         "market_key": row["market_key"], "probability": pytest.approx(.628322),
         "basis": "line_difference", "sources": [f"{side}_OVER_0_5", f"{side}_OVER_3_5"],
         "observed_at": first_update.isoformat(),
+        "fixture_binding": {k: row[k] for k in ("fixture_id", "scheduled_start", "home_id", "away_id")},
     }}
 
 

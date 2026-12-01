@@ -5031,6 +5031,9 @@ def _render_automated_daily_selection() -> None:
             with st.container(key='wettfinder_v2_sports'):
                 sport_filter = _segmented('Sportart', list(FINDER_AUTOMATIC_SPORT_OPTIONS),
                     'wettfinder_automatic_sport_v2', 'Alle')
+            partial_scope = dict(getattr(status, 'partial_team_sport_days', ())).get(sport_filter)
+            if partial_scope:
+                st.caption(f'{partial_scope}: Spieldaten nur teilweise verfügbar.')
             handball_view = sport_filter == 'Handball'
             view = st.radio('Ansicht', ['Übersicht', 'Ab 70 %', 'Bester je Wettart'], horizontal=True,
                             key='wettfinder_market_view')

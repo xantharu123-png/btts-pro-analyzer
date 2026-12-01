@@ -92,8 +92,35 @@ def test_all_football_markets_settle_from_one_event_and_statistics_observation(t
 def test_elapsed_time_and_non_regulation_statuses_never_make_result(tmp_path, monkeypatch, status):
     db = tmp_path / "evidence.db"
     record(db, monkeypatch, [football_row()])
-    assert run(db, football_provider=FootballProvider(status=status))["terminal_results"] == 0
+    provider = FootballProvider(status=status)
+    native = provider.details_by_fixture([1])
+    native[1].pop('score')  # No period proof; the total might include extra time.
+    provider.details_by_fixture = lambda ids: native
+    assert run(db, football_provider=provider)["terminal_results"] == 0
     assert results(db) == []
+
+
+@pytest.mark.parametrize('status', ['AET', 'PEN'])
+def test_extra_time_proves_only_regulation_goal_and_result_markets(tmp_path, monkeypatch, status):
+    db = tmp_path / 'evidence.db'
+    record(db, monkeypatch, [football_row(market=key) for key in (
+        'RESULT_DRAW', 'BTTS_YES', 'CORNERS_OVER_7_5', 'HOME_YELLOW_OVER_1_5')])
+
+    class Provider(FootballProvider):
+        def details_by_fixture(self, ids):
+            data = super().details_by_fixture(ids)
+            data[1]['goals'] = {'home': 1, 'away': 2}
+            data[1]['score'] = {'fulltime': {'home': 0, 'away': 0}, 'extratime': {'home': 1, 'away': 1},
+                                'penalty': {'home': 3, 'away': 4}}
+            return data
+
+    provider = Provider(status=status)
+    summary = run(db, football_provider=provider)
+    assert summary['terminal_results'] == 2 and summary['unresolved_forecasts'] == 2
+    assert summary['operational_error_count'] == 0
+    assert provider.calls == [('details', (1,))]
+    assert {r['market_key']: r['outcome'] for r in results(db)} == {'RESULT_DRAW': 'WIN', 'BTTS_YES': 'LOSS'}
+    assert all(r['provenance']['source_record_id'].endswith(':'+status) for r in results(db))
 
 
 def test_missing_counts_leave_only_count_markets_open(tmp_path, monkeypatch):

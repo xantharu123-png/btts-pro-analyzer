@@ -206,6 +206,7 @@ SIDE_MARKETS = {
         "wins_on": ("0:2",),
     },
 }
+_SIDE_SET_RESULTS = ("2:0", "2:1", "1:2", "0:2", "ret")
 
 
 def _capture_datetime(value: Optional[float]) -> datetime:
@@ -428,27 +429,113 @@ def settle_side_bet(
     Conservative rule: ANY retirement voids set markets (bookmaker rules
     differ; void can never cost us a fake win or a fake loss).
     """
+    if result not in _SIDE_SET_RESULTS:
+        raise ValueError("settlement requires a completed Best-of-3 set score or retirement")
+    if closing_odds is not None:
+        raise ValueError("record closing odds before settlement with record_side_closing_price")
     with _connect() as conn:
         row = conn.execute(
-            "SELECT market, odds FROM side_bets WHERE id=?", (bet_id,)
+            "SELECT s.market, s.odds, s.settled, s.result, p.best_of FROM side_bets s "
+            "JOIN predictions p ON p.id=s.prediction_id WHERE s.id=?", (bet_id,)
         ).fetchone()
         if row is None:
             raise KeyError(f"side bet {bet_id} not found")
-        market, odds = row
-        if closing_odds is not None:
-            raise ValueError(
-                "record closing odds before settlement with "
-                "record_side_closing_price"
-            )
-        if result == "ret":
-            won, pnl = None, 0.0
-        else:
-            won = 1 if result in SIDE_MARKETS[market]["wins_on"] else 0
-            pnl = (odds - 1.0) if won else -1.0
-        conn.execute(
-            "UPDATE side_bets SET settled=1, result=?, won=?, pnl=? WHERE id=?",
-            (result, won, pnl, bet_id),
-        )
+        market, odds, settled, previous, best_of = row
+        if settled:
+            if previous == result:
+                return  # duplicate delivery of the same terminal fact
+            raise ValueError("side bet is already settled")
+        if type(best_of) is not int or best_of != 3:
+            raise ValueError("side bet requires a stored Best-of-3 prediction")
+        if not _write_side_settlement(conn, bet_id, market, odds, result):
+            raise ValueError("side bet is already settled")
+
+
+def _write_side_settlement(conn, bet_id, market, odds, result):
+    if market not in SIDE_MARKETS or result not in _SIDE_SET_RESULTS:
+        raise ValueError("unsupported tennis set market or result")
+    if type(odds) not in (int, float) or not math.isfinite(odds) or odds <= 1.0:
+        raise ValueError("invalid stored set market odds")
+    if result == "ret":
+        won, pnl = None, 0.0
+    else:
+        won = int(result in SIDE_MARKETS[market]["wins_on"])
+        pnl = odds - 1.0 if won else -1.0
+    return conn.execute(
+        "UPDATE side_bets SET settled=1, result=?, won=?, pnl=? WHERE id=? AND settled=0",
+        (result, won, pnl, bet_id),
+    ).rowcount
+
+
+def _read_set_result_from_parent(row, *, as_of):
+    """Repair only a genuinely joined and time-bound terminal observation."""
+    source, native_id = row['fixture_source'], row['provider_event_id']
+    if (not isinstance(source, str) or source.strip().lower() not in {'espn', 'sofascore'}
+            or not isinstance(native_id, str) or not native_id.strip() or row['best_of'] != 3
+            or not row['scheduled_start_utc'] or not row['result_observed_at']
+            or not row['player_a'] or not row['player_b'] or row['player_a'] == row['player_b']):
+        return None
+    try:
+        observed = datetime.fromisoformat(_result_observation_iso(row['result_observed_at']))
+        start = datetime.fromisoformat(_result_observation_iso(row['scheduled_start_utc']))
+        modeled, tracked = row['created_utc'], row['side_created_utc']
+        if (any(type(value) not in (int, float) or not math.isfinite(value) for value in (modeled, tracked))
+                or not modeled <= tracked < start.timestamp() or not start <= observed <= as_of):
+            return None
+        ended = row['termination']
+        winner = row['actual_winner']
+        a, b = row['player_a_sets'], row['player_b_sets']
+        players = row['player_a'], row['player_b']
+        if (ended == 'walkover' and row['ret_flag'] == 0 and row['ret_set'] is None
+                and winner is None and a is None and b is None):
+            return 'ret'
+        if ended == 'retirement' and row['ret_flag'] == 1 and (winner is None or winner in players):
+            _validated_set_score(a, b, best_of=3, player_a=players[0], player_b=players[1],
+                                 actual_winner=winner, retired=True)
+            completed = row['ret_set']
+            if (completed is not None and (type(completed) is not int or not 0 <= completed < 3)):
+                return None
+            if a is not None and (completed != a+b or max(a, b) >= 2):
+                return None
+            return 'ret'
+        if (ended == 'normal' and row['ret_flag'] == 0 and row['ret_set'] is None
+                and winner in players and a is not None and b is not None):
+            _validated_set_score(a, b, best_of=3, player_a=players[0], player_b=players[1],
+                                 actual_winner=winner, retired=False)
+            return f'{a}:{b}'
+    except (TypeError, ValueError, OverflowError):
+        pass  # malformed terminal metadata is not evidence for any payout
+    return None
+
+
+def recover_open_side_settlements() -> int:
+    """Recover old half-written shadow settlements without a second API request."""
+    if not Path(DB_PATH).is_file():
+        return 0
+    from .fixture_successions import superseded_prediction_ids
+    from .forecast_retirements import prediction_is_retired
+    now = datetime.now(timezone.utc)
+    with closing(_connect()) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute('''SELECT p.id, p.fixture_source, p.provider_event_id, p.tour, p.created_utc,
+            p.scheduled_start_utc, p.result_observed_at, p.best_of, p.player_a, p.player_b, p.ret_flag,
+            p.termination, p.actual_winner, p.player_a_sets, p.player_b_sets, p.ret_set,
+            s.id AS side_id, s.created_utc AS side_created_utc, s.market, s.odds
+            FROM side_bets s JOIN predictions p ON p.id=s.prediction_id
+            WHERE s.settled=0 AND p.settled=1 AND p.best_of=3 AND s.policy_version=?
+            AND p.result_observed_at IS NOT NULL AND p.provider_event_id IS NOT NULL
+            ORDER BY p.id,s.id''', (TENNIS_POLICY_VERSION,)).fetchall()
+        if not rows:
+            return 0
+        superseded = superseded_prediction_ids(conn, as_of=now)
+        recovered = 0
+        for row in rows:
+            if row['id'] in superseded or prediction_is_retired(dict(row), as_of=now.timestamp()):
+                continue
+            result = _read_set_result_from_parent(row, as_of=now)
+            if result is not None and row['market'] in SIDE_MARKETS:
+                recovered += _write_side_settlement(conn, row['side_id'], row['market'], row['odds'], result)
+        return recovered
 
 
 def _scheduled_start_epoch(value: Optional[str]) -> float:
@@ -1291,7 +1378,8 @@ def settle(prediction_id: int, actual_winner: Optional[str], ret: bool = False,
            result_observed_at: datetime | str | None = None,
            player_a_sets: Optional[int] = None,
            player_b_sets: Optional[int] = None,
-           match_duration_minutes: Optional[int] = None) -> None:
+           match_duration_minutes: Optional[int] = None,
+           settle_set_markets: bool = False) -> None:
     """Settle one prediction and persist auditable result evidence.
 
     Existing callers remain valid: when no observation time is supplied, the
@@ -1406,6 +1494,14 @@ def settle(prediction_id: int, actual_winner: Optional[str], ret: bool = False,
         )
         if cursor.rowcount != 1:
             raise ValueError("prediction is already settled")
+        if settle_set_markets and best_of == 3:
+            result = 'ret' if clean_termination != 'normal' else (
+                f'{player_a_sets}:{player_b_sets}' if player_a_sets is not None and player_b_sets is not None else None)
+            if result is not None:
+                for bet_id, market, odds in conn.execute(
+                    'SELECT id,market,odds FROM side_bets WHERE prediction_id=? AND settled=0', (prediction_id,),
+                ).fetchall():
+                    _write_side_settlement(conn, bet_id, market, odds, result)
 
 
 def summary() -> Dict:

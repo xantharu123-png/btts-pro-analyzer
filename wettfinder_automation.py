@@ -90,6 +90,7 @@ from api_budget import APIBudgetError
 from market_consensus import (
     MarketConsensus,
     derive_range_price_bound,
+    football_range_fixture_binding,
     exact_market_target,
     fetch_football_consensus,
     fetch_tennis_h2h_consensus,
@@ -3180,7 +3181,7 @@ def _attach_floor_price_bounds(rows: Iterable[dict[str, Any]], *, now: datetime,
     """Stage 2 of the floor price check (owner 25.10.2026).
 
     A football goal range without a direct quote gets a bound derived from the
-    priced over/under lines of the same fixture (``reference_price_bound``);
+    priced over/under lines of the exact fixture revision (``reference_price_bound``);
     the price status reads it wherever the floor is evaluated (card, loader,
     republication, signals). Rows keep their stored status; a row whose stale
     direct quote left it ``UNPRICED`` is reclassified with its new bound so the
@@ -3191,18 +3192,20 @@ def _attach_floor_price_bounds(rows: Iterable[dict[str, Any]], *, now: datetime,
         row.pop("reference_price_bound", None)
     if not floor_only_pricing():
         return
-    siblings: dict[object, dict[str, dict[str, Any]]] = {}
+    siblings: dict[tuple[int, str, int, int], dict[str, dict[str, Any]]] = {}
     for row in rows:
         if row.get("source") == "football_challenge" and row.get("reference_quote") is not None:
-            siblings.setdefault(row.get("fixture_id"), {})[str(row.get("market_key") or "").strip().upper()] = row
+            binding = football_range_fixture_binding(row)
+            if binding is not None:
+                siblings.setdefault(binding, {})[str(row.get("market_key") or "").strip().upper()] = row
     for row in rows:
         if row.get("source") != "football_challenge" or row.get("reference_price_status") in {"PLAYABLE", "BELOW_FLOOR"}:
             continue
         identity = football_team_range_price_key(row) if range_price_bounds is not None else None
         bound = (valid_football_team_range_price_bound(range_price_bounds.get(identity), row, now=now)
                  if identity is not None else None)
-        if bound is None:
-            bound = derive_range_price_bound(row, siblings.get(row.get("fixture_id"), {}), now=now)
+        if bound is None and (binding := football_range_fixture_binding(row)) in siblings:
+            bound = derive_range_price_bound(row, siblings[binding], now=now)
         if bound is not None:
             row["reference_price_bound"] = bound
         if (bound is not None or identity is not None) and row.get("reference_quote") is not None and (

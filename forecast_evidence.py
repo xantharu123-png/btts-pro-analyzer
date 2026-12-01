@@ -51,6 +51,7 @@ CREATE INDEX IF NOT EXISTS forecast_result_identity_time
 ON forecast_results(event_key,market_key,selection,observed_at);
 """
 _TABLES = {"forecast_runs", "forecast_rows", "forecast_quotes", "forecast_results"}
+_TEAM_EVIDENCE_PROVIDERS = {'basketball': {'espn', 'euroleague'}, 'ice_hockey': {'nhl', 'api-hockey'}}
 _SPORTS = {"fußball": "football", "fussball": "football", "football": "football", "tennis": "tennis", "e-sport": "esports", "esports": "esports", "basketball": "basketball", "eishockey": "ice_hockey", "ice_hockey": "ice_hockey", "cricket": "cricket"}
 _IDENTITY_FIELDS = ("candidate_id", "fixture_id", "market_key", "sport", "source", "selection", "scheduled_start", "competitor_a", "competitor_b", "selected_competitor", "quote_provider_event_id", "provider_event_id", "fixture_source", "home_team", "away_team", "home_id", "away_id", "competitor_a_id", "competitor_b_id", "minimum_odds")
 _SECRET_KEY = re.compile(r"api.?key|token|secret|password|authorization|cookie|account|balance|bankroll|stake", re.I)
@@ -478,9 +479,12 @@ def append_result(event_key: str, market_key: str, selection: str, outcome: str 
     if any(token in proof["settlement_rule"].casefold() for token in ("manual", "synthetic", "guess")):
         raise ValueError("manual or inferred results are not evidence")
     actual_start = None
+    team_scope = None
     if 'actual_starts_at' in provenance:
-        if proof['provider'].casefold() != 'api-football':
-            raise ValueError('rescheduled kickoff requires its owning football adapter')
+        source = proof['provider'].casefold()
+        team_scope = next((sport for sport, providers in _TEAM_EVIDENCE_PROVIDERS.items() if source in providers), None)
+        if source != 'api-football' and (team_scope is None or identity[1] != 'H2H'):
+            raise ValueError('kickoff evidence requires its owning native adapter')
         actual_start = _utc(provenance['actual_starts_at'])
         if actual_start > observed:
             raise ValueError('actual kickoff follows the result observation')
@@ -489,12 +493,15 @@ def append_result(event_key: str, market_key: str, selection: str, outcome: str 
     result_id = _hash(payload)
     with closing(_connect(db_path)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
-        forecasts = conn.execute("SELECT starts_at,payload_json FROM forecast_rows WHERE event_key=? AND market_key=? AND selection=?", identity).fetchall()
+        forecasts = conn.execute("SELECT starts_at,payload_json,sport FROM forecast_rows WHERE event_key=? AND market_key=? AND selection=?", identity).fetchall()
         if not forecasts:
             raise ValueError("result has no matching prospective forecast")
         if outcome != "VOID" and actual_start is None and any(observed < _utc(row[0]) for row in forecasts):
             raise ValueError("played result must be observed after event start")
-        for _, raw in forecasts:
+        if team_scope is not None and not any(_utc(row[0]) == actual_start for row in forecasts):
+            raise ValueError('native team result has no exact recorded start')
+        team_bindings = set()
+        for _, raw, sport in forecasts:
             quoted_identity = json.loads(raw)["quote_identity"]
             provider_id = quoted_identity.get("provider_event_id")
             if identity[0].startswith("football:"):
@@ -506,6 +513,16 @@ def append_result(event_key: str, market_key: str, selection: str, outcome: str 
                 provider_source = "api-football"
             if provider_source and provider_source != proof["provider"].casefold():
                 raise ValueError("result provider differs from forecast source")
+            if team_scope is not None:
+                roles = tuple(quoted_identity.get(field) for field in (
+                    'competitor_a_id', 'competitor_b_id', 'competitor_a', 'competitor_b'))
+                if (sport != team_scope or not provider_source or str(provider_id) != proof['provider_event_id']
+                        or not all(isinstance(value, str) and value.strip() for value in roles)
+                        or roles[0] == roles[1] or roles[2] == roles[3]):
+                    raise ValueError('native team result requires verified participant roles')
+                team_bindings.add(roles)
+        if len(team_bindings) > 1:
+            raise ValueError('native team result conflicts with frozen participant roles')
         prior = conn.execute("SELECT outcome FROM forecast_results WHERE event_key=? AND market_key=? AND selection=?", identity).fetchall()
         if any(row[0] != outcome for row in prior):
             raise ValueError("contradictory result requires a separately reviewed correction")
@@ -542,6 +559,13 @@ def unresolved_forecasts(db_path: str | Path, *, as_of: datetime | str | None = 
         payload = json.loads(row["payload_json"])
         payload["forecast_id"] = row["forecast_id"]
         key = (row["event_key"], row["market_key"], row["selection"])
+        if row['sport'] in _TEAM_EVIDENCE_PROVIDERS:
+            # The native result may only match one date. Keep same-side
+            # revisions visible to the adapter until it proves that clock.
+            roles = payload.get('quote_identity', {})
+            key += (row['starts_at'], _json([roles.get(field) for field in (
+                'fixture_source', 'provider_event_id', 'competitor_a_id', 'competitor_b_id',
+                'competitor_a', 'competitor_b')]))
         previous = identities.get(key)
         if previous is None or (not previous["causal_provenance_complete"] and payload["causal_provenance_complete"]):
             identities[key] = payload
@@ -619,9 +643,14 @@ def build_quality_report(db_path: str | Path, *, as_of: datetime | str | None = 
             sport = sport_rows.setdefault(record["sport"], dict(revisions=0, events=set(), resolved=set()))
             sport["revisions"] += 1
             sport["events"].add(record["event_key"])
+            proof = json.loads(result['payload_json']).get('provenance', {}) if result else {}
+            if (record['sport'] in _TEAM_EVIDENCE_PROVIDERS and proof.get('actual_starts_at') is not None
+                    and _utc(proof['actual_starts_at']) != _utc(record['starts_at'])):
+                # Retain the archived revision count, but not a made-up
+                # evaluation or hypothetical return for the old date.
+                continue
             if result:
                 sport["resolved"].add(record["event_key"])
-            proof = json.loads(result['payload_json']).get('provenance', {}) if result else {}
             effective_start = _utc(proof.get('actual_starts_at', record['starts_at']))
             causal = forecast["causal_provenance_complete"]
             # A moved-earlier fixture cannot turn a post-start decision or price

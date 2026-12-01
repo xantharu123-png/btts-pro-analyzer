@@ -682,8 +682,27 @@ def _fractional_probability(value: object) -> Optional[float]:
     return probability / 100.0 if probability > 1.0 else probability
 
 
+def football_range_fixture_binding(candidate: object) -> Optional[tuple[int, str, int, int]]:
+    """Exact frozen fixture, UTC kickoff and ordered team IDs for range pricing."""
+    fixture_id = _candidate_value(candidate, "fixture_id")
+    kickoff = _candidate_start(candidate)
+    if type(fixture_id) is not int or fixture_id <= 0 or kickoff is None:
+        return None
+    ids = []
+    for side in ("home", "away"):
+        values = [_candidate_value(candidate, f"{side}{suffix}") for suffix in ("_id", "_team_id")]
+        supplied = [value for value in values if value is not None]
+        if (not supplied or any(type(value) is not int or value <= 0 for value in supplied)
+                or len(set(supplied)) != 1):
+            return None
+        ids.append(supplied[0])
+    if ids[0] == ids[1]:
+        return None
+    return fixture_id, kickoff.isoformat(), ids[0], ids[1]
+
+
 def valid_price_bound(value: object, market_key: object) -> Optional[dict]:
-    """A stored stage-2 bound for exactly this range market, normalised, or ``None``."""
+    """Decode the bound's shape; unbound legacy rows remain readable, not usable."""
     if not isinstance(value, Mapping):
         return None
     key = str(value.get("market_key") or "").strip().upper()
@@ -699,26 +718,63 @@ def valid_price_bound(value: object, market_key: object) -> Optional[dict]:
     if (basis not in FLOOR_BOUND_BASES or observed is None or not isinstance(sources, (list, tuple))
             or not sources or not all(isinstance(item, str) and item.strip() for item in sources)):
         return None
-    return {"market_key": key, "probability": float(probability), "basis": basis,
-            "sources": [str(item).strip() for item in sources], "observed_at": observed.isoformat()}
+    clean = {"market_key": key, "probability": float(probability), "basis": basis,
+             "sources": [str(item).strip() for item in sources], "observed_at": observed.isoformat()}
+    if "fixture_binding" in value:
+        fields = ("fixture_id", "scheduled_start", "home_id", "away_id")
+        raw = value["fixture_binding"]
+        if not isinstance(raw, Mapping) or set(raw) != set(fields):
+            return None
+        binding = football_range_fixture_binding(raw)
+        if binding is None:
+            return None
+        clean["fixture_binding"] = dict(zip(fields, binding))
+    return clean
+
+
+def valid_football_range_price_bound(value: object, candidate: object, *, now: datetime) -> Optional[dict]:
+    """Require contemporaneous derived proof for this exact fixture and range side."""
+    bound = valid_price_bound(value, _candidate_value(candidate, "market_key"))
+    binding = football_range_fixture_binding(candidate)
+    if (bound is None or binding is None or "fixture_binding" not in bound
+            or football_range_fixture_binding(bound["fixture_binding"]) != binding):
+        return None
+    match = _RANGE_MARKET_KEY.fullmatch(bound["market_key"])
+    prefix, low, high = match[1], int(match[2]), int(match[3])
+    sources = bound["sources"]
+    if not low <= high:
+        return None
+    if low == 0:
+        expected_lines = (high,) if bound["basis"] == "line_difference" else ()
+    else:
+        expected_lines = (low - 1, high) if bound["basis"] == "line_difference" else (low - 1,)
+    if len(sources) != len(expected_lines) or any(source not in {
+            f"{prefix}_OVER_{line}_5", f"{prefix}_UNDER_{line}_5"}
+            for source, line in zip(sources, expected_lines)):
+        return None
+    current = _as_utc(now)
+    kickoff = _parse_utc(binding[1])
+    observed = _parse_utc(bound["observed_at"])
+    return bound if current < kickoff and timedelta(0) <= current - observed <= FLOOR_PRICE_MAX_AGE else None
 
 
 def _line_over_probability(siblings: Mapping[str, object], prefix: str, line: int,
-                           current: datetime) -> Optional[tuple[float, datetime, str]]:
+                           current: datetime, binding: tuple[int, str, int, int]) -> Optional[tuple[float, datetime, str]]:
     """No-vig P(more than ``line`` goals) from a priced over or under sibling row."""
     for side in ("OVER", "UNDER"):
         key = f"{prefix}_{side}_{line}_5"
         row = siblings.get(key)
-        if row is None:
+        if row is None or football_range_fixture_binding(row) != binding:
             continue
         quote = MarketConsensus.from_dict(_candidate_value(row, "reference_quote"))
-        if quote is None or not quote.points or not quote_matches_candidate(quote, row):
+        if (quote is None or not quote.points or _parse_utc(quote.scheduled_start) != _parse_utc(binding[1])
+                or not quote_matches_candidate(quote, row)):
             continue
         stamps = [_point_observed_at(point, quote.quoted_at) for point in quote.points]
         if any(stamp is None for stamp in stamps):
             continue
         oldest = min(stamps)
-        if current - oldest > FLOOR_PRICE_MAX_AGE or max(stamps) - current > timedelta(minutes=1):
+        if current - oldest > FLOOR_PRICE_MAX_AGE or max(stamps) > current:
             continue
         probability = no_vig_market_probability(quote)
         if probability is None or not 0.0 < probability < 1.0:
@@ -738,19 +794,20 @@ def derive_range_price_bound(candidate: object, siblings: Mapping[str, object], 
     """
     key = str(_candidate_value(candidate, "market_key") or "").strip().upper()
     match = _RANGE_MARKET_KEY.fullmatch(key)
-    if match is None:
+    binding = football_range_fixture_binding(candidate)
+    if match is None or binding is None:
         return None
     prefix, low, high = match[1], int(match[2]), int(match[3])
-    if low > high:
-        return None
     current = _as_utc(now)
-    upper = _line_over_probability(siblings, prefix, high, current)
+    if low > high or current >= _parse_utc(binding[1]):
+        return None
+    upper = _line_over_probability(siblings, prefix, high, current, binding)
     if low == 0:
         if upper is None:
             return None
         lower: tuple[float, Optional[datetime], Optional[str]] = (1.0, None, None)
     else:
-        found = _line_over_probability(siblings, prefix, low - 1, current)
+        found = _line_over_probability(siblings, prefix, low - 1, current, binding)
         if found is None:
             return None
         lower = found
@@ -764,6 +821,8 @@ def derive_range_price_bound(candidate: object, siblings: Mapping[str, object], 
         "basis": "line_difference" if upper is not None else "upper_bound",
         "sources": [part[2] for part in parts],
         "observed_at": min(part[1] for part in parts).isoformat(),
+        "fixture_binding": {"fixture_id": binding[0], "scheduled_start": binding[1],
+                            "home_id": binding[2], "away_id": binding[3]},
     }
 
 
@@ -776,9 +835,8 @@ def _unpriced_floor_status(
 ) -> ReferencePriceStatus:
     """Stages 2 and 3 for a candidate without a current direct quote."""
     current = _as_utc(now or datetime.now(timezone.utc))
-    bound = valid_price_bound(_candidate_value(candidate, "reference_price_bound"),
-                              _candidate_value(candidate, "market_key"))
-    if bound is not None and current - _parse_utc(bound["observed_at"]) <= FLOOR_PRICE_MAX_AGE:
+    bound = valid_football_range_price_bound(_candidate_value(candidate, "reference_price_bound"), candidate, now=current)
+    if bound is not None:
         derived_odds = 1.0 / (bound["probability"] * (1.0 + FLOOR_DERIVED_MARGIN))
         if derived_odds + 1e-9 < MINIMUM_RECOMMENDED_DECIMAL_ODDS:
             return ReferencePriceStatus(
@@ -2832,15 +2890,11 @@ def valid_football_team_range_price_bound(value: object, candidate: object, *, n
     identity = football_team_range_price_key(candidate)
     if identity is None:
         return None
-    _, start, key = identity
+    _, _, key = identity
     side = key.split("_")[0]
-    bound = valid_price_bound(value, key)
+    bound = valid_football_range_price_bound(value, candidate, now=now)
     if (bound is None or bound["basis"] != "line_difference"
             or bound["sources"] != [f"{side}_OVER_0_5", f"{side}_OVER_3_5"]):
-        return None
-    observed, kickoff, current = _parse_utc(bound["observed_at"]), _parse_utc(start), _as_utc(now)
-    if not (current < kickoff and observed < kickoff
-            and timedelta(0) <= current - observed <= FLOOR_PRICE_MAX_AGE):
         return None
     return bound
 
@@ -2892,8 +2946,13 @@ def _paired_team_range_price_bound(lower, upper, *, market_key, kickoff, fetched
 
 def _team_range_price_bounds(entries, receipts, candidates, *, fetched_at):
     """Read two complete native lines from the pages already received for this fixture."""
-    targets = {identity: candidate for candidate in candidates
-               if (identity := football_team_range_price_key(candidate)) is not None}
+    targets, fixture_roles = {}, {}
+    for candidate in candidates:
+        identity = football_team_range_price_key(candidate)
+        binding = football_range_fixture_binding(candidate)
+        if identity is not None and binding is not None:
+            targets[identity] = candidate
+            fixture_roles.setdefault(identity[:2], set()).add(binding[2:])
     if not targets:
         return {}
     selections = {"over 0.5", "under 0.5", "over 3.5", "under 3.5"}
@@ -2961,7 +3020,7 @@ def _team_range_price_bounds(entries, receipts, candidates, *, fetched_at):
     line_rows = {}
     for identity in targets:
         fixture_id, start, key = identity
-        if kickoffs.get(fixture_id) != {_parse_utc(start)}:
+        if kickoffs.get(fixture_id) != {_parse_utc(start)} or len(fixture_roles[identity[:2]]) != 1:
             continue
         side = key.split("_")[0]
         line_rows[identity] = [
@@ -2982,7 +3041,12 @@ def _team_range_price_bounds(entries, receipts, candidates, *, fetched_at):
             continue
         bound = _paired_team_range_price_bound(lower, upper, market_key=identity[2],
                                                kickoff=_parse_utc(identity[1]), fetched_at=fetched_at)
+        if bound is None:
+            continue
         candidate = targets[identity]
+        fixture, kickoff, home, away = football_range_fixture_binding(candidate)
+        bound["fixture_binding"] = {"fixture_id": fixture, "scheduled_start": kickoff,
+                                    "home_id": home, "away_id": away}
         bound = valid_football_team_range_price_bound(bound, candidate, now=fetched_at)
         if bound is not None:
             result[identity] = bound
