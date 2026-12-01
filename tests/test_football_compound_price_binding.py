@@ -183,6 +183,70 @@ def test_combination_mapping_does_not_change_legacy_price_targets():
     assert prices.exact_market_target('RESULT_BTTS_1_YES') is None
 
 
+@pytest.mark.parametrize("defect", [
+    None, "same_revision_duplicate", "not_requested", "no_frozen_anchor", "other_fixture",
+    "conflicting_clock", "conflicting_roles", "conflicting_aliases", "wrong_risk_role",
+    "wrong_risk_clock", "wrong_frozen_source", "fake_price_anchor", "wrong_native_role",
+])
+def test_scheduled_risk_only_request_reuses_frozen_model_binding_without_ordinary_changes(monkeypatch, defect):
+    anchor = candidate("BTTS_YES") | dict(home_team="Malmö", away_team="New Town FC")
+    anchors = [anchor]
+    row_id = "price:candidate_" + 64 * "b"
+    risk = dict(source="football_challenge", sport="Fussball", fixture_id=42, scheduled_start=START,
+                home_team="Malmo", away_team="New  Town FC", key=row_id, candidate_id=row_id,
+                event_identity=stable_event_key("football", "api-football", "42"), market_key="RESULT_HOME",
+                status="PRICE_REQUIRED", selection="Home")
+    requested = [risk]
+    if defect == "same_revision_duplicate":
+        anchors.append(anchor | dict(candidate_id="42:RESULT_DRAW", market_key="RESULT_DRAW",
+                                     scheduled_start="2030-01-01T17:00:00+01:00"))
+    elif defect == "not_requested":
+        requested = []
+    elif defect == "no_frozen_anchor":
+        anchors = []
+    elif defect == "other_fixture":
+        anchors[0] = anchor | dict(fixture_id=43)
+    elif defect == "conflicting_clock":
+        anchors.append(anchor | dict(scheduled_start="2030-01-01T16:02:00+00:00"))
+    elif defect == "conflicting_roles":
+        anchors.append(anchor | dict(home_id=422, away_id=421))
+    elif defect == "conflicting_aliases":
+        anchors.append(anchor | dict(home_team_id=222))
+    elif defect == "wrong_risk_role":
+        risk.update(home_team="New Town FC", away_team="Malmö")
+    elif defect == "wrong_risk_clock":
+        risk.update(scheduled_start="2030-01-01T16:02:00+00:00")
+    elif defect == "wrong_frozen_source":
+        anchors[0] = anchor | dict(source="another_source")
+    elif defect == "fake_price_anchor":
+        anchors[0] = anchor | dict(key=row_id, candidate_id=row_id)
+    native = with_combo("Results/Both Teams Score", "Home/Yes", odd="3.55", bet_id=24)
+    native["bookmakers"][0]["bets"].append(
+        dict(id=1, name="Match Winner", values=[dict(value="Home", odd="2.20")]))
+    if defect == "wrong_native_role":
+        native["teams"] = {"home": {"id": 422}, "away": {"id": 421}}
+
+    calls = serve(monkeypatch, {1: page(1, 1, native)})
+    before_diagnostics = {}
+    before = prices.fetch_football_consensus("offline", requested, now=NOW, diagnostics=before_diagnostics)
+    assert calls == ([{"fixture": 42}] if requested else [])
+    if defect not in {"not_requested", "wrong_risk_clock", "wrong_native_role"}:
+        assert set(before[0]) == {row_id} and not before[1]
+    calls.clear()
+
+    market = compound("RESULT_BTTS_1_YES")
+    diagnostics, supplemental = {}, {}
+    after = prices.fetch_football_consensus("offline", requested, now=NOW, diagnostics=diagnostics,
+        compound_targets=[market], compound_quotes=supplemental, compound_model_anchors=anchors)
+    assert calls == ([{"fixture": 42}] if requested else [])
+    assert after == before
+    assert diagnostics == before_diagnostics
+    if defect in {None, "same_revision_duplicate"}:
+        assert supplemental[market["candidate_id"]]["odds"] == 3.55
+    else:
+        assert not supplemental
+
+
 @pytest.mark.parametrize("bet_id,heading,selection,key,odd", [
     (24, "Results/Both Teams Score", "Home/Yes", "RESULT_BTTS_1_YES", "3.20"),
     (24, "Results/Both Teams Score", "Draw/No", "RESULT_BTTS_X_NO", "6.25"),

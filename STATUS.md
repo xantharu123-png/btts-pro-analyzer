@@ -18,6 +18,9 @@ BetBoy erkennt die nachgewiesenen API-Football-Vorabformate für
 [Resultat & BTTS sowie Resultat & Gesamttore](docs/audits/2026-12-01-kombiquoten-native.md).
 Der reguläre Quotenlauf protokolliert jetzt getrennt, ob diese Markttypen
 geliefert wurden und ob eine exakte Auswahl daraus bepreist werden konnte.
+Auch ein ohnehin fälliger RisikoBet-Preisabruf kann Kombiquoten auswerten,
+wenn gespeicherte Wettfinder-Modellzeilen dasselbe Spiel, denselben Termin
+und die Teamrollen eindeutig belegen. Keine zusätzliche Abfrage.
 
 ### Abrechnung und Marktbindung vom 01.12.2026
 
