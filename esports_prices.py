@@ -236,7 +236,6 @@ def refresh_esports_prices(*, api_key, now=None, path=CACHE_PATH, client=None):
                 if required:
                     client.ensure_refresh_budget(required_calls=required)
                 doc['refresh_calls'] = 1 + required
-                successful_books = 0
                 for slug in BOOKMAKERS if tournaments else ():
                     try:
                         # Native API: singular bookmaker and at most five tournaments.
@@ -273,7 +272,6 @@ def refresh_esports_prices(*, api_key, now=None, path=CACHE_PATH, client=None):
                                 'bookmakerIsActive': True, 'suspended': False,
                                 'bookmakerFixtureId': book['bookmakerFixtureId'],
                                 'markets': {market_id: book['markets'][market_id]}}
-                        successful_books += 1
                     except Exception as exc:
                         # Drop this book's entire partial response on conflicting duplicates.
                         for event in events.values():
@@ -281,10 +279,13 @@ def refresh_esports_prices(*, api_key, now=None, path=CACHE_PATH, client=None):
                         # Owner 25.10.2026 (Gesamtaudit D2): a spent OddsPapi budget defers, it does not fail.
                         (budget_deferred if isinstance(exc, APIBudgetError) else errors).append(type(exc).__name__)
                 fetched = current if now is not None else datetime.now(timezone.utc)
-                if successful_books or not errors:
-                    doc.update(events=[e for e in events.values() if e['bookmakerOdds']],
-                               fetched_at=fetched.isoformat())
-                doc.update(status='partial' if errors else 'complete', errors=errors,
+                status = 'partial' if errors else 'budget_deferred' if budget_deferred else 'complete'
+                fresh_events = [e for e in events.values() if e['bookmakerOdds']]
+                # Only complete discovery can prove absence. Unchecked books must
+                # not clear older observations or give them a new fetch timestamp.
+                if fresh_events or status == 'complete':
+                    doc.update(events=fresh_events, fetched_at=fetched.isoformat())
+                doc.update(status=status, errors=errors,
                            budget_deferred=budget_deferred, quota_before=quota)
             except APIBudgetError as exc:
                 doc.update(status='budget_deferred', errors=[], budget_deferred=[type(exc).__name__])

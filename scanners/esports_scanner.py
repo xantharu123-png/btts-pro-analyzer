@@ -1,9 +1,8 @@
 """PandaScore live match provider for e-sports (CS2, LoL, Dota 2, Valorant).
 
 Delivers running matches, verified series state, and bounded team histories.
-The probability model lives in ``multi_sport_recommendations`` (Beta-
-Bradley-Terry Series v1) — this module intentionally contains no betting
-estimates anymore.
+The production Subgraph-Elo model lives in ``multi_sport_recommendations``;
+this module only acquires and validates inputs.
 """
 
 import math
@@ -18,6 +17,67 @@ except ImportError:  # pragma: no cover - nur ausserhalb der Streamlit-App
     st = None
 
 from config_loader import load_app_config
+
+
+def _opponent_teams(match: dict) -> Optional[tuple[dict, dict]]:
+    opponents = match.get('opponents')
+    if not isinstance(opponents, list) or len(opponents) != 2:
+        return None
+    teams = []
+    for item in opponents:
+        team = item.get('opponent') if isinstance(item, dict) else None
+        if not isinstance(team, dict) or type(team.get('id')) is not int or team['id'] <= 0:
+            return None
+        teams.append(team)
+    if teams[0]['id'] == teams[1]['id']:
+        return None
+    return teams[0], teams[1]
+
+
+def _match_identity(match: dict) -> Optional[tuple[int, int, int, str, str]]:
+    match_id = match.get('id')
+    teams = _opponent_teams(match)
+    if type(match_id) is not int or match_id <= 0 or teams is None:
+        return None
+    team1, team2 = teams
+    name1, name2 = team1.get('name'), team2.get('name')
+    if not isinstance(name1, str) or not isinstance(name2, str):
+        return None
+    name1, name2 = name1.strip(), name2.strip()
+    if not name1 or not name2 or name1.casefold() == name2.casefold():
+        return None
+    return match_id, team1['id'], team2['id'], name1, name2
+
+
+def _result_scores(raw: object, opponent_ids: tuple[int, int]) -> Optional[dict[int, int]]:
+    if not isinstance(raw, list) or len(raw) != len(opponent_ids):
+        return None
+    scores = {}
+    for entry in raw:
+        if not isinstance(entry, dict):
+            return None
+        team_id, score = entry.get('team_id'), entry.get('score')
+        if (type(team_id) is not int or team_id not in opponent_ids or team_id in scores
+                or type(score) is not int or score < 0):
+            return None
+        scores[team_id] = score
+    return scores
+
+
+def _provider_schedule(match: dict) -> Optional[str]:
+    """Only the explicitly scheduled time; actual begin_at is a different clock."""
+    return _aware_provider_clock(match.get('scheduled_at'))
+
+
+def _aware_provider_clock(value: object) -> Optional[str]:
+    if not isinstance(value, str) or len(value) > 40:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        return parsed.astimezone(timezone.utc).isoformat() if parsed.utcoffset() is not None else None
+    except (ValueError, OverflowError):
+        return None
+
 
 class EsportsScanner:
     """E-Sports live data provider with strict payload validation."""
@@ -65,11 +125,42 @@ class EsportsScanner:
         if current.tzinfo is None or current.utcoffset() is None:
             raise ValueError("Wettfinder clock must be timezone-aware")
         today = current.astimezone(ZoneInfo("Europe/Zurich")).date()
-        return self._scan(
+        self._wettfinder_fixtures = {}
+        self._wettfinder_conflicts = set()
+        matches = self._scan(
             game, ("upcoming", "upcoming"),
             start_date=today, end_date=today + timedelta(days=1),
             daily_now=current.astimezone(timezone.utc),
         )
+        return [match for match in matches if match['id'] not in self._wettfinder_conflicts]
+
+    @property
+    def wettfinder_fixture_observations(self) -> tuple[dict, ...]:
+        """Validated evidence from the same upcoming pages, not a model pool."""
+        return tuple(getattr(self, '_wettfinder_fixtures', {}).values())
+
+    def _remember_wettfinder_fixtures(self, matches, game, now):
+        for raw in matches:
+            if (not isinstance(raw, dict) or raw.get('status') != 'not_started'
+                    or (identity := _match_identity(raw)) is None):
+                continue
+            match_id, a, b, *_ = identity
+            if match_id in self._wettfinder_conflicts:
+                continue
+            series = raw.get('number_of_games')
+            start = _aware_provider_clock(raw.get('begin_at'))
+            if type(series) is not int or not 0 < series <= 99 or start is None:
+                continue
+            if datetime.fromisoformat(start) <= now:
+                continue
+            a, b = sorted((a, b))
+            fixture = {'id': match_id, 'status': 'upcoming', 'game': game, 'begin_at': start,
+                       'team1_id': a, 'team2_id': b, 'series_type': series}
+            previous = self._wettfinder_fixtures.setdefault(match_id, fixture)
+            if previous != fixture:
+                self._wettfinder_fixtures.pop(match_id)
+                self._wettfinder_conflicts.add(match_id)
+                self.errors[f'fixture:{match_id}'] = 'Conflicting upcoming fixture records'
 
     def get_matches(
         self,
@@ -255,6 +346,9 @@ class EsportsScanner:
         matching_index = 0
         by_day: Dict[date, int] = {}
         scoped_matches = matches if window is not None and daily_now is None else matches[:limit]
+        if daily_now is not None:
+            self._remember_wettfinder_fixtures(scoped_matches, game_label, daily_now)
+        seen_daily = set()
         for match in scoped_matches:
             if status == "upcoming" and not self._match_in_window(match, window):
                 continue
@@ -264,8 +358,13 @@ class EsportsScanner:
                 if kickoff.tzinfo is None or kickoff <= daily_now:
                     continue
                 if (str(match.get('status') or '').lower() != 'not_started'
-                        or not self._supported_series_length(match.get('number_of_games'))):
+                        or not self._supported_series_length(match.get('number_of_games'))
+                        or _match_identity(match) is None):
                     continue
+                match_id = match['id']
+                if match_id in self._wettfinder_conflicts or match_id in seen_daily:
+                    continue
+                seen_daily.add(match_id)
                 day = kickoff.astimezone(ZoneInfo("Europe/Zurich")).date()
                 # 6 today + 6 tomorrow replaces, rather than adds to,
                 # the previous 6 upcoming + 6 running history slots.
@@ -324,38 +423,10 @@ class EsportsScanner:
         try:
             if not isinstance(match, dict) or status not in {"live", "upcoming"}:
                 return None
-            opponents = match.get('opponents', [])
-            if not isinstance(opponents, list) or len(opponents) != 2:
+            identity = _match_identity(match)
+            if identity is None:
                 return None
-
-            if not all(isinstance(item, dict) for item in opponents):
-                return None
-            team1 = opponents[0].get('opponent', {})
-            team2 = opponents[1].get('opponent', {})
-            if not isinstance(team1, dict) or not isinstance(team2, dict):
-                return None
-
-            team1_id = team1.get('id')
-            team2_id = team2.get('id')
-            team1_name = str(team1.get('name') or '').strip()
-            team2_name = str(team2.get('name') or '').strip()
-            match_id = match.get('id')
-            if (
-                not isinstance(team1_id, int)
-                or isinstance(team1_id, bool)
-                or team1_id <= 0
-                or not isinstance(team2_id, int)
-                or isinstance(team2_id, bool)
-                or team2_id <= 0
-                or team1_id == team2_id
-                or not team1_name
-                or not team2_name
-                or team1_name.casefold() == team2_name.casefold()
-                or not isinstance(match_id, int)
-                or isinstance(match_id, bool)
-                or match_id <= 0
-            ):
-                return None
+            match_id, team1_id, team2_id, team1_name, team2_name = identity
 
             if status == "upcoming":
                 if str(match.get('status') or '').lower() != 'not_started':
@@ -419,7 +490,7 @@ class EsportsScanner:
                 else 'Unknown'
             ) or 'Unknown'
 
-            return {
+            formatted = {
                 'id': match_id,
                 'game': game if game != 'CSGO' else 'CS2',
                 'team1': team1_name,
@@ -439,6 +510,9 @@ class EsportsScanner:
                 'model_context_loaded': bool(can_estimate and enrich_history),
                 'source': 'PandaScore',
             }
+            if (provider_schedule := _provider_schedule(match)) is not None:
+                formatted['provider_scheduled_at'] = provider_schedule
+            return formatted
         except (AttributeError, KeyError, TypeError, ValueError):
             return None
 
@@ -497,38 +571,37 @@ class EsportsScanner:
         # A terminal but unusable payload is a provider/data problem, not an
         # ordinary still-running game. Clear only after every result check.
         self.errors[error_key] = "result_terminal_invalid"
-        opponents = match.get("opponents")
-        if not isinstance(opponents, list) or len(opponents) != 2:
+        teams = _opponent_teams(match)
+        if teams is None:
             return None
-        opponent_ids = []
-        for item in opponents:
-            opponent = item.get("opponent") if isinstance(item, dict) else None
-            team_id = opponent.get("id") if isinstance(opponent, dict) else None
-            if (
-                not isinstance(team_id, int)
-                or isinstance(team_id, bool)
-                or team_id <= 0
-            ):
-                return None
-            opponent_ids.append(team_id)
-        if len(set(opponent_ids)) != 2:
-            return None
+        opponent_ids = (teams[0]['id'], teams[1]['id'])
+        revision = {}
+        if (scheduled_at := _provider_schedule(match)) is not None:
+            revision['scheduled_at'] = scheduled_at
+        if self._supported_series_length(series_type := match.get('number_of_games')):
+            revision['series_type'] = series_type
         winner = match.get("winner")
         winner_id = winner.get("id") if isinstance(winner, dict) else None
+        if winner_id is not None and (type(winner_id) is not int or winner_id not in opponent_ids):
+            return None
+        forfeit = match.get("forfeit")
+        if forfeit is True:
+            if winner_id is None:
+                return None
+            self.errors.pop(error_key, None)
+            return {
+                "void": True,
+                "status": status,
+                "termination": "forfeit",
+                "winner_team_id": winner_id,
+                "team1_id": opponent_ids[0],
+                "team2_id": opponent_ids[1],
+                **revision,
+            }
+        if forfeit is not False:
+            return None
         if status == "canceled":
-            if match.get("forfeit") is True:
-                if winner_id not in opponent_ids:
-                    return None
-                self.errors.pop(error_key, None)
-                return {
-                    "void": True,
-                    "status": status,
-                    "termination": "forfeit",
-                    "winner_team_id": winner_id,
-                    "team1_id": opponent_ids[0],
-                    "team2_id": opponent_ids[1],
-                }
-            if match.get("forfeit") is False and winner_id is None:
+            if winner_id is None:
                 self.errors.pop(error_key, None)
                 return {
                     "void": True,
@@ -536,33 +609,13 @@ class EsportsScanner:
                     "termination": "cancelled",
                     "team1_id": opponent_ids[0],
                     "team2_id": opponent_ids[1],
+                    **revision,
                 }
             return None
-        if status != "finished" or match.get("forfeit") is not False:
+        if winner_id is None:
             return None
-        if winner_id not in opponent_ids:
-            return None
-        raw_results = match.get("results")
-        if not isinstance(raw_results, list) or len(raw_results) != 2:
-            return None
-        scores: Dict[int, int] = {}
-        for item in raw_results:
-            if not isinstance(item, dict):
-                return None
-            team_id = item.get("team_id")
-            score = item.get("score")
-            if (
-                not isinstance(team_id, int)
-                or isinstance(team_id, bool)
-                or team_id not in opponent_ids
-                or team_id in scores
-                or not isinstance(score, int)
-                or isinstance(score, bool)
-                or score < 0
-            ):
-                return None
-            scores[team_id] = score
-        if set(scores) != set(opponent_ids):
+        scores = _result_scores(match.get("results"), opponent_ids)
+        if scores is None:
             return None
         if scores[winner_id] <= scores[next(team for team in opponent_ids if team != winner_id)]:
             return None
@@ -574,6 +627,7 @@ class EsportsScanner:
             "score1": scores[opponent_ids[0]],
             "score2": scores[opponent_ids[1]],
             "termination": "normal",
+            **revision,
         }
 
     def _get_team_history(self, team_id: int, game: str) -> List[Dict]:
@@ -605,30 +659,25 @@ class EsportsScanner:
                     for m in matches:
                         if not isinstance(m, dict):
                             continue
-                        if str(m.get('status') or '').lower() != 'finished':
+                        if (str(m.get('status') or '').lower() != 'finished'
+                                or m.get('forfeit', False) is not False):
                             continue
                         match_id = m.get('id')
-                        opponent_ids = []
-                        for item in (m.get('opponents') or []):
-                            if not isinstance(item, dict):
-                                continue
-                            opponent = item.get('opponent')
-                            if isinstance(opponent, dict) and isinstance(
-                                opponent.get('id'), int
-                            ) and not isinstance(opponent.get('id'), bool):
-                                opponent_ids.append(opponent['id'])
-                        if (
-                            team_id not in opponent_ids
-                            or len(opponent_ids) != 2
-                            or not isinstance(match_id, int)
-                            or isinstance(match_id, bool)
-                            or match_id <= 0
-                        ):
+                        teams = _opponent_teams(m)
+                        if teams is None or type(match_id) is not int or match_id <= 0:
+                            continue
+                        opponent_ids = (teams[0]['id'], teams[1]['id'])
+                        if team_id not in opponent_ids:
                             continue
                         winner = m.get('winner', {})
                         winner_id = winner.get('id') if isinstance(winner, dict) else None
-                        if winner_id not in opponent_ids:
+                        if type(winner_id) is not int or winner_id not in opponent_ids:
                             continue
+                        if 'results' in m:
+                            scores = _result_scores(m['results'], opponent_ids)
+                            loser_id = opponent_ids[1] if winner_id == opponent_ids[0] else opponent_ids[0]
+                            if scores is None or scores[winner_id] <= scores[loser_id]:
+                                continue
                         number_of_games = m.get('number_of_games')
                         if (
                             not isinstance(number_of_games, int)
@@ -643,7 +692,7 @@ class EsportsScanner:
                                 'match_id': match_id,
                                 'begin_at': begin_at if isinstance(begin_at, str) else '',
                                 'end_at': end_at if isinstance(end_at, str) else '',
-                                'opponent_id': [oid for oid in opponent_ids if oid != team_id][0],
+                                'opponent_id': opponent_ids[1] if team_id == opponent_ids[0] else opponent_ids[0],
                                 'won': winner_id == team_id,
                                 'number_of_games': number_of_games,
                             }

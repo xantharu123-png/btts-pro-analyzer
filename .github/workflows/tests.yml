@@ -169,6 +169,11 @@ jobs:
           tests/test_api_hockey_integration.py
           tests/test_esports_prices.py
           tests/test_esports_daily_discovery.py
+          tests/test_esports_shadow.py
+          tests/test_esports_settlement_queue.py
+          tests/test_esports_fixture_revisions.py
+          tests/test_esports_model_audit.py
+          tests/test_esports_pair_capture.py
           tests/test_hockey_publication_clock.py
           tests/test_football_original_publication.py
           tests/test_football_opponent_publication.py

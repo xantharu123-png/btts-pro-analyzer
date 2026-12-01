@@ -637,7 +637,7 @@ def esports_signals(
         current = current.replace(tzinfo=timezone.utc)
     current = current.astimezone(timezone.utc)
     try:
-        from esports_shadow import ESPORTS_MODEL_VERSION
+        from esports_shadow import ESPORTS_MODEL_VERSION, invalidated_esports_matches
     except (ImportError, OSError):
         return []
 
@@ -658,6 +658,7 @@ def esports_signals(
            WHERE status = 'upcoming' AND settled = 0
            ORDER BY logged_at DESC""",
     )
+    superseded = invalidated_esports_matches((row['match_id'] for row in rows), db_path=db_path)
     # Optional same-call display sidecar. Legacy rows stay unchanged; no
     # current provider history is substituted for the frozen observation.
     recent_by_identity = {}
@@ -691,6 +692,8 @@ def esports_signals(
     signals: List[ModelSignal] = []
     for row in rows:
         row = dict(row)
+        if row['match_id'] in superseded:
+            continue
         scheduled = _parse_iso(row["scheduled_at"])
         if scheduled is None or scheduled.tzinfo is None:
             continue
@@ -2028,6 +2031,18 @@ def automated_wettfinder_forecasts(
     rows = document.get("model_candidates")
     if not isinstance(rows, list):
         return []
+    # The snapshot is immutable, but the source may have verified a fixture
+    # change since publication. Do not surface or reprice its superseded row.
+    from esports_shadow import invalidated_esports_matches
+    superseded = {str(ident) for ident in invalidated_esports_matches(
+        (row.get('provider_event_id') for row in rows if isinstance(row, dict)
+         and row.get('source') == 'esports_shadow' and row.get('fixture_source') == 'pandascore'),
+        db_path=ESPORTS_DB,
+    )}
+    if superseded:
+        rows = [row for row in rows if not (isinstance(row, dict)
+                and row.get('source') == 'esports_shadow' and row.get('fixture_source') == 'pandascore'
+                and str(row.get('provider_event_id')) in superseded)]
     # Read-only reuse for the downstream 1.20 display floor, not model ranking.
     # Missing caches are optional; this path never refreshes provider prices.
     from team_sport_prices import attach_cached_team_prices

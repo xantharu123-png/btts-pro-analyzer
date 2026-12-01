@@ -344,6 +344,7 @@ def upcoming_riskobet_candidates(
     view: RiskBetView,
     *,
     now: Optional[datetime] = None,
+    esports_db_path: str | Path | None = None,
 ) -> tuple[RiskCandidate, ...]:
     """Project upcoming suggestions without mutating the published history.
 
@@ -355,7 +356,23 @@ def upcoming_riskobet_candidates(
     if not isinstance(current, datetime) or current.tzinfo is None or current.utcoffset() is None:
         raise RiskBetViewError("upcoming comparison clock must be timezone-aware")
     current = current.astimezone(timezone.utc)
-    return tuple(candidate for candidate in view.candidates if candidate.starts_at > current)
+    upcoming = tuple(candidate for candidate in view.candidates if candidate.starts_at > current)
+    ids_by_snapshot = {
+        candidate.snapshot_id: tuple(factor.factor_key.split(':', 1)[1]
+            for factor in view.snapshots[candidate.snapshot_id].factors
+            if factor.factor_key.startswith('esports_match_id:'))
+        for candidate in upcoming if candidate.sport == 'esports'
+        and candidate.snapshot_id in view.snapshots
+    }
+    if not ids_by_snapshot:
+        return upcoming
+    from esports_shadow import DEFAULT_DB_PATH as esports_default_db, invalidated_esports_matches
+    superseded = {str(ident) for ident in invalidated_esports_matches(
+        (ident for ids in ids_by_snapshot.values() for ident in ids),
+        db_path=esports_default_db if esports_db_path is None else esports_db_path,
+    )}
+    return tuple(candidate for candidate in upcoming
+                 if not superseded.intersection(ids_by_snapshot.get(candidate.snapshot_id, ())))
 
 
 def _widget_suffix(candidate: RiskCandidate) -> str:

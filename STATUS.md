@@ -4,7 +4,19 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 30.11.2026
+## Stand: 01.12.2026
+
+[E-Sport-Audit und technische Reparatur](docs/audits/2026-12-01-esports-audit.md):
+Verifizierte Termin-, Gegner- oder Best-of-Änderungen nehmen die veraltete
+Auswahl aus Wettfinder und RisikoBet, ohne den Erstbeleg umzuschreiben.
+Fehlerhafte historische Serien und Forfaits zählen nicht als gespielte Siege;
+Quotenbudget-Abbrüche täuschen keine frische oder vollständig leere Abdeckung vor.
+Ein vergleichbarer Elo-Ansatz mit Zeitgewichtung wird im bestehenden Tageslauf
+parallel gemessen; Modellwerte, öffentliche Freigaben und API-Takte bleiben
+unverändert. Kader-, Map- und Formeffekte sowie Marktvorteil bleiben bis zu
+passenden, unabhängigen Vergleichsdaten offen.
+
+### Voriger Stand: 30.11.2026
 
 [Wettfinder-Übersicht und Folgetag](docs/audits/2026-11-30-wettfinder-vielfalt.md):
 Sieger-/Doppelchance- und andere Sportauswahlen direkt nach Anpfiff,
