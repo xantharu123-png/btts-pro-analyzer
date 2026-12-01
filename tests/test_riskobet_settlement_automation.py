@@ -814,6 +814,48 @@ def test_default_football_loader_settles_ft_but_not_aet(tmp_path: Path):
     assert "football:regulation_score_unproven" in aet.errors
 
 
+@pytest.mark.parametrize('status', ['AET', 'PEN'])
+def test_native_football_extra_time_explicit_90m_result_ignores_final_winner(tmp_path, status):
+    store = _store(tmp_path)
+    _published_run(store, markets=(('result_90_minutes', 'away'), ('result_90_minutes', 'draw')))
+
+    class Provider:
+        def details_by_fixture(self, ids):
+            assert ids == [77]
+            return {77: {'fixture': {'id': 77, 'status': {'short': status}},
+                         'score': {'fulltime': {'home': 0, 'away': 0}}, 'goals': {'home': 1, 'away': 2}}}
+
+    result = run_riskobet_settlements(store=store, now=NOW, football_provider=Provider())
+    assert result.terminal_settlements == 2
+    assert {state for _, state, _ in _terminal_rows(store)} == {'WON', 'LOST'}
+
+
+@pytest.mark.parametrize('provider', ['ESPN', 'EuroLeague'])
+def test_default_basketball_loader_reads_existing_full_result_only(tmp_path, monkeypatch, provider):
+    from riskobet_settlement_automation import _default_loader
+    from scanners import completed_history
+    path = tmp_path / 'history.db'
+    row = completed_history.result_row(provider=provider, event_id='77', start=START,
+        home='Favorite', away='Underdog', home_id='10', away_id='20', sport='basketball',
+        home_score=101, away_score=104, result_scope='including_overtime')
+    completed_history.CompletedHistoryStore(path, clock=lambda: NOW).record(provider, 'previously-received', [row])
+    monkeypatch.setattr(completed_history, 'DEFAULT_HISTORY_PATH', path)
+    loader = _default_loader('basketball', config=None, football_provider=None, tennis_db_path=None, esports_db_path=None)
+    assert loader is not None
+    request = SettlementRequest('basketball', stable_event_key('basketball', provider, '77'), START,
+        'snapshot', 'Favorite vs Underdog', (), ('candidate',),
+        team_sport_identity=dict(provider=provider, provider_event_id='77', home_id='10', away_id='20',
+                                 home='Favorite', away='Underdog'))
+    saved = path.read_bytes()
+    batch = loader((request,), NOW)
+    result, = batch.results
+    assert (result.result.home_points_final, result.result.away_points_final) == (101, 104)
+    assert result.observed_at == NOW and result.source_result_id == '77'
+    assert loader((replace(request, starts_at=START+timedelta(hours=1)),), NOW).results == ()
+    assert loader((replace(request, team_sport_identity={**request.team_sport_identity, 'away_id':'99'}),), NOW).results == ()
+    assert path.read_bytes() == saved
+
+
 def test_tennis_existing_schema_without_result_clock_fails_open(tmp_path: Path):
     store = _store(tmp_path)
     run = _published_run(

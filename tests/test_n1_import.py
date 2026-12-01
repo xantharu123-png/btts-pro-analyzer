@@ -220,6 +220,48 @@ def test_combined_market_cannot_match_a_plain_total_price():
     assert match_imported_quotes((target,), snapshot, now=NOW) == {}
 
 
+@pytest.mark.parametrize(('market', 'selection'), [
+    ('Resultat & beide Teams treffen', 'W1 und Ja'),
+    ('Doppelte Chance und beide Teams treffen', '1X und Ja'),
+    ('Beide Teams treffen', 'W1 und Ja'),
+    ('1. Halbzeit – Beide Teams treffen', 'Ja'),
+])
+def test_btts_cannot_use_result_and_btts_offer(market, selection):
+    target = N1ImportTarget(key='btts', sport='Fußball', event_name='France vs Spain',
+        market='Beide Teams treffen', selection='Ja', participants=('France', 'Spain'))
+    snapshot = parse_import_snapshot(_payload(_record(market=market, selection=selection,
+        context=f'France vs Spain {market} {selection}', odds=4.50)), now=NOW)
+
+    assert match_imported_quotes((target,), snapshot, now=NOW) == {}
+
+
+def test_result_total_accepts_only_exact_compound_selection_and_decimal_line():
+    target = N1ImportTarget(key='result_total', sport='Fußball', event_name='France vs Spain',
+        market='Resultat & Gesamttore 3,5', selection='1X und Unter 3,5',
+        participants=('France', 'Spain'), line=3.5)
+    examples = [
+        ('Resultat & Gesamttore 3,5', '1X und Unter 3.5', 2.16, True),
+        ('Resultat & Gesamttore 3,5', 'X2 und Unter 3,5', 2.12, False),
+        ('Resultat & Gesamttore 3,5', '1X oder Unter 3,5', 1.23, False),
+        ('Resultat & Gesamttore 3,5', '1X und Unter 2,5', 2.85, False),
+        ('1. Halbzeit: Resultat & Gesamttore 3,5', '1X und Unter 3,5', 2.40, False),
+        ('Resultat & Gesamttore 3,5 inkl. Verlängerung', '1X und Unter 3,5', 2.40, False),
+        ('Erste 15 Min.: Resultat & Gesamttore 3,5', '1X und Unter 3,5', 2.40, False),
+        ('Resultat & Gesamttore 3,5 inklusive Verl.', '1X und Unter 3,5', 2.40, False),
+        ('Resultat & Gesamttore 3', '1X und Unter 3,5', 2.40, False),
+        ('Resultat & Gesamttore 3,5 (Reguläre Spielzeit)', '1X und Unter 3,5', 2.16, True),
+        ('Resultat & Gesamttore (Verlängertes Intervall)', 'W1 und 1–3', 3.55, False),
+        ('Gesamttore', 'Unter 3,5', 1.45, False),
+    ]
+    for market, selection, odds, expected in examples:
+        snapshot = parse_import_snapshot(_payload(_record(market=market, selection=selection,
+            context=f'France vs Spain {market} {selection}', odds=odds)), now=NOW)
+        matches = match_imported_quotes((target,), snapshot, now=NOW)
+        assert bool(matches) is expected, (market, selection)
+        if expected:
+            assert matches[target.key].quote.decimal_odds == odds
+
+
 def test_live_and_stale_prices_do_not_fill_prematch_target():
     target = N1ImportTarget(
         key="prematch",

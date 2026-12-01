@@ -27,11 +27,13 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 import json
+import logging
 import math
 from pathlib import Path
 import sqlite3
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
+from context_models.contracts import ContextContractError
 from tennis.context_consumer import load_tennis_winner_context
 from tennis.surface_evidence import format_surface_evidence
 
@@ -1206,7 +1208,11 @@ def adapt_tennis_shadow(
         player_b = _clean_text(row["player_b"])
         if p_a is None or not player_a or not player_b or player_a.casefold() == player_b.casefold():
             continue
-        shared = load_tennis_winner_context(row)
+        try:
+            shared = load_tennis_winner_context(row)
+        except (ContextContractError, OSError, sqlite3.Error, RecursionError):
+            logging.getLogger(__name__).warning('Tennis shadow row %d context rejected', prediction_id)
+            continue  # No rounded fallback for a broken revision binding.
         if shared is not None:
             p_a = shared["base_probabilities"]["A"]
         p_b = 1.0 - p_a

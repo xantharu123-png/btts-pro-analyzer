@@ -586,6 +586,7 @@ def _line_row(fixture_id, market_key, *, over, under, observed=_LINE_OBSERVED, p
     row = _ledger_row(fixture_id, probability=probability, statistical_release_passed=False,
                       candidate_id=f"{fixture_id}:{market_key}", market_key=market_key,
                       key=f"automatic-model-fussball-{fixture_id}-{market_key.lower()}",
+                      home_id=fixture_id * 10 + 1, away_id=fixture_id * 10 + 2,
                       selection=MARKET_BY_KEY[market_key].selection)
     bet = {"HOME": "Total - Home", "AWAY": "Total - Away", "TOTAL": "Goals Over/Under"}[prefix]
     payload = {"response": [{
@@ -613,6 +614,7 @@ def _range_row(fixture_id, market_key, *, probability):
     from challenge_engine import MARKET_BY_KEY
     return _ledger_row(fixture_id, probability=probability, candidate_id=f"{fixture_id}:{market_key}",
                        market_key=market_key, key=f"automatic-model-fussball-{fixture_id}-{market_key.lower()}",
+                       home_id=fixture_id * 10 + 1, away_id=fixture_id * 10 + 2,
                        selection=MARKET_BY_KEY[market_key].selection)
 
 
@@ -672,7 +674,8 @@ def test_quote_only_team_range_bound_survives_price_only_bridge_revalidation():
     row = _range_row(42, "HOME_RANGE_1_3", probability=.73)
     row["scheduled_start"] = (now + timedelta(hours=30)).isoformat()
     bound = {"market_key": "HOME_RANGE_1_3", "probability": .628322, "basis": "line_difference",
-             "sources": ["HOME_OVER_0_5", "HOME_OVER_3_5"], "observed_at": _LINE_OBSERVED}
+             "sources": ["HOME_OVER_0_5", "HOME_OVER_3_5"], "observed_at": _LINE_OBSERVED,
+             "fixture_binding": {k: row[k] for k in ("fixture_id", "scheduled_start", "home_id", "away_id")}}
     key = mc.football_team_range_price_key(row)
     quotes = {key: bound}
     counts, playable = automation._apply_reference_quotes([row], [dict(row)], {}, now=now,

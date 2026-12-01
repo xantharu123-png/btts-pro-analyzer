@@ -631,6 +631,9 @@ def fetch_results_espn(date: str, tour: str) -> list:
 def auto_settle_completed(today: str | None = None) -> int:
     """Settle old explicit terminals through their exact fixture provider."""
     local_today = today or datetime.now(ZURICH_TZ).date().isoformat()
+    recovered = shadow.recover_open_side_settlements()
+    if recovered:
+        print(f"Abrechnungsabdeckung: {json.dumps({'recovered_set_markets': recovered})}")
     pending = [
         row
         for row in shadow.pending_predictions()
@@ -753,6 +756,7 @@ def auto_settle_completed(today: str | None = None) -> int:
                     player_b_sets=player_b_sets,
                     termination=termination,
                     result_observed_at=result_observed_at,
+                    settle_set_markets=True,
                 )
             except (TypeError, ValueError) as exc:
                 errors.append({"prediction_id": row["id"], "reason": "settlement_rejected", "error_type": type(exc).__name__})
@@ -770,9 +774,6 @@ def auto_settle_completed(today: str | None = None) -> int:
                         "completed_sets_observed": completed_sets is not None,
                         "payout_evaluated": False,
                     }, sort_keys=True))
-            for bet in shadow.side_bets_for([row["id"]]):
-                if not bet["settled"]:
-                    shadow.settle_side_bet(bet["id"], "ret")
             settled += 1
             continue
         if termination != "normal":
@@ -788,7 +789,6 @@ def auto_settle_completed(today: str | None = None) -> int:
             player_b_sets = match["winner_sets"]
         else:
             continue
-        set_result = f"{player_a_sets}:{player_b_sets}"
         try:
             shadow.settle(
                 row["id"],
@@ -798,13 +798,11 @@ def auto_settle_completed(today: str | None = None) -> int:
                 player_a_sets=player_a_sets,
                 player_b_sets=player_b_sets,
                 match_duration_minutes=match.get("duration_minutes"),
+                settle_set_markets=True,
             )
         except (TypeError, ValueError) as exc:
             errors.append({"prediction_id": row["id"], "reason": "settlement_rejected", "error_type": type(exc).__name__})
             continue
-        for bet in shadow.side_bets_for([row["id"]]):
-            if not bet["settled"]:
-                shadow.settle_side_bet(bet["id"], set_result)
         settled += 1
     if errors:
         raise SettlementBatchError(errors, settled=settled)

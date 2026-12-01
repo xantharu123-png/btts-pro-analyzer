@@ -9,10 +9,12 @@ to the instant at which the result was actually observed.
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from enum import Enum
 import hashlib
+import json
 from pathlib import Path
 import re
 import sqlite3
@@ -23,6 +25,7 @@ from config_loader import AppConfig, load_app_config
 from esports_shadow import DEFAULT_DB_PATH as DEFAULT_ESPORTS_DB_PATH
 from riskobet_domain import canonical_json, stable_event_key
 from riskobet_settlement import (
+    BasketballResult,
     CanonicalResult,
     EsportsResult,
     EsportsTermination,
@@ -53,7 +56,9 @@ MAX_SHADOW_ROWS_PER_SOURCE = 500
 SETTLEMENT_ROTATION_SECONDS = 30 * 60
 TERMINAL_STORE_RESULTS = frozenset({"WON", "LOST", "VOID"})
 SETTLEABLE_STAGES = frozenset({"SHADOW", "VALIDATED"})
-SUPPORTED_DEFAULT_SPORTS = frozenset({"football", "tennis", "esports", "ice_hockey"})
+SUPPORTED_DEFAULT_SPORTS = frozenset({"football", "tennis", "esports", "ice_hockey", "basketball"})
+_TEAM_RESULT_PROVIDERS = {"basketball": {"ESPN", "EuroLeague"}, "ice_hockey": {"NHL", "API-Hockey"}}
+_TEAM_RESULT_FIELDS = ("provider", "provider_event_id", "home_id", "away_id", "home", "away")
 _FIXTURE_FACTOR_RE = re.compile(r"^football_fixture_id:([1-9][0-9]*)$")
 _TENNIS_PREDICTION_FACTOR_RE = re.compile(
     r"^tennis_prediction_id:([1-9][0-9]*)$"
@@ -127,6 +132,7 @@ class ObservedResult:
     result: CanonicalResult
     source_result_id: str
     football_identity: FootballFixtureIdentity | None = None
+    team_sport_start: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -391,7 +397,7 @@ def _requests_by_sport(
                 team_sport_identity=(
                     {name: snapshot["team_sport_forecast"].get(name) for name in
                      ("provider", "provider_event_id", "home_id", "away_id", "home", "away")}
-                    if sport == "ice_hockey" and isinstance(snapshot.get("team_sport_forecast"), Mapping)
+                    if sport in _TEAM_RESULT_PROVIDERS and isinstance(snapshot.get("team_sport_forecast"), Mapping)
                     else None
                 ),
             )
@@ -413,6 +419,14 @@ def _compatible_result_snapshots(sport: str, items: Sequence[_DueCandidate]) -> 
     The runner still checks every candidate's own observation/start causality.
     E-sports retains its exact-start rules.
     """
+    if sport in _TEAM_RESULT_PROVIDERS:
+        identities = []
+        for item in items:
+            identity = item.snapshot.get("team_sport_forecast")
+            if not _valid_team_result_identity(sport, item.payload["event_key"], identity):
+                return False
+            identities.append(tuple(identity[key] for key in _TEAM_RESULT_FIELDS))
+        return len(set(identities)) == 1
     patterns = {
         "football": (_FIXTURE_FACTOR_RE,),
         "tennis": (_TENNIS_PREDICTION_FACTOR_RE,),
@@ -573,6 +587,8 @@ def football_result_loader(
             )
             canonical_status = {
                 "FT": EventStatus.FINAL,
+                "AET": EventStatus.FINAL,
+                "PEN": EventStatus.FINAL,
                 "CANC": EventStatus.CANCELLED,
                 "ABD": EventStatus.ABANDONED,
                 "PST": EventStatus.POSTPONED,
@@ -581,19 +597,18 @@ def football_result_loader(
                 "NS": EventStatus.SCHEDULED,
                 "TBD": EventStatus.SCHEDULED,
             }.get(status)
-            if status in {"AET", "PEN", "AWD", "WO"}:
+            if status in {"AWD", "WO"}:
                 issues.append(ResultIssue(event_key, "regulation_score_unproven"))
                 continue
             if canonical_status is None:
                 canonical_status = EventStatus.LIVE
             home_goals = away_goals = None
             if canonical_status is EventStatus.FINAL:
-                goals = item.get("goals")
-                if isinstance(goals, Mapping):
-                    home_goals = _score(goals.get("home"))
-                    away_goals = _score(goals.get("away"))
-                if home_goals is None or away_goals is None:
-                    issues.append(ResultIssue(event_key, "regulation_score_missing"))
+                period = football_regulation_score(item, status)
+                if period is None:
+                    issues.append(ResultIssue(event_key, "regulation_score_unproven"))
+                    continue
+                home_goals, away_goals = period
             results.append(
                 ObservedResult(
                     sport="football",
@@ -611,6 +626,33 @@ def football_result_loader(
         return ResultLoadBatch(tuple(results), tuple(issues))
 
     return load
+
+
+def football_regulation_score(item, status):
+    """Only a played 90-minute score; never treat extra-time totals as FT."""
+    def score_pair(value):
+        if not isinstance(value, Mapping):
+            return None
+        values = value.get('home'), value.get('away')
+        return values if all(type(n) is int and n >= 0 for n in values) else None
+
+    score = item.get('score')
+    if score is not None and not isinstance(score, Mapping):
+        return None
+    fulltime = score.get('fulltime') if score is not None else None
+    if status in {'AET', 'PEN'}:
+        return score_pair(fulltime)
+    if status != 'FT':
+        return None
+    goals = score_pair(item.get('goals'))
+    if goals is None or fulltime is not None and score_pair(fulltime) != goals:
+        return None
+    for phase in ('extratime', 'penalty'):
+        counts = score.get(phase) if score is not None else None
+        if counts is not None and (not isinstance(counts, Mapping)
+                or any(side not in counts or counts[side] is not None for side in ('home', 'away'))):
+            return None
+    return goals
 
 
 def _football_schedule_identity_issue(request, identity):
@@ -1013,6 +1055,91 @@ def esports_result_loader(
     return load
 
 
+def _valid_team_result_identity(sport, event_key, identity):
+    return (isinstance(identity, Mapping)
+            and all(isinstance(identity.get(key), str) and identity[key] for key in _TEAM_RESULT_FIELDS)
+            and identity['provider'] in _TEAM_RESULT_PROVIDERS[sport]
+            and identity['home_id'] != identity['away_id'] and identity['home'] != identity['away']
+            and stable_event_key(sport, identity['provider'], identity['provider_event_id']) == event_key)
+
+
+def _team_result_revision(connection, provider, event_id, now):
+    """Latest bounded revision only; never recover an older rejected final."""
+    found = connection.execute(
+        'SELECT observed_at,digest,typeof(payload),length(CAST(payload AS BLOB)) '
+        'FROM history_result_revisions WHERE provider=? AND event_id=? AND observed_at<=? '
+        'ORDER BY observed_at DESC LIMIT 2', (provider, event_id, now.isoformat())).fetchall()
+    if not found:
+        return None, 'matching_settled_result_missing'
+    if (found[0][2] != 'text' or not 0 < found[0][3] <= 65536
+            or len(found) == 2 and found[0][0] == found[1][0]):
+        return None, 'native_result_unavailable'
+    observed, digest, _, _ = found[0]
+    raw, = connection.execute('SELECT payload FROM history_result_revisions '
+        'WHERE provider=? AND event_id=? AND observed_at=? AND digest=?', (provider, event_id, observed, digest)).fetchone()
+    if hashlib.sha256(raw.encode('utf-8')).hexdigest() != digest:
+        raise ValueError('team result cache digest differs')
+    row = json.loads(raw)
+    if not isinstance(row, dict):
+        return None, 'native_result_unavailable'
+    return (row, _parse_time(observed), digest), None
+
+
+def _team_result_start(row, *, identity, starts, received, now, sport):
+    start = _parse_time(row.get('start_time'))
+    expected = zip(('provider', 'provider_event_id', 'home_team_id', 'away_team_id', 'home_team', 'away_team'),
+                   _TEAM_RESULT_FIELDS)
+    if (start is None or received is None or start not in starts or not start < received <= now
+            or row.get('status') != 'completed' or row.get('sport') != sport
+            or any(row.get(field) != identity[native] for field, native in expected)):
+        return None
+    return start
+
+
+def basketball_result_from_native_row(row):
+    from scanners.completed_history import whole
+    home, away = whole(row.get('home_score')), whole(row.get('away_score'))
+    if (row.get('result_scope') != 'including_overtime' or home is None or away is None or home == away
+            or row.get('winner_side') != ('home' if home > away else 'away')):
+        return None
+    return BasketballResult(EventStatus.FINAL, home_points_final=home, away_points_final=away)
+
+
+def basketball_result_loader(history_path=None) -> ResultLoader:
+    """Read the existing NBA/EuroLeague final without an API request."""
+    from scanners.completed_history import DEFAULT_HISTORY_PATH
+    path = Path(history_path or DEFAULT_HISTORY_PATH)
+
+    def load(requests, now):
+        results, issues = [], []
+        if not path.is_file():
+            return ResultLoadBatch(issues=tuple(ResultIssue(r.event_key, 'result_database_missing') for r in requests))
+        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as connection:
+            connection.execute('PRAGMA query_only=ON')
+            connection.execute('BEGIN')
+            for request in requests:
+                identity = request.team_sport_identity
+                if not _valid_team_result_identity('basketball', request.event_key, identity):
+                    issues.append(ResultIssue(request.event_key, 'native_identity_unproven'))
+                    continue
+                fact, issue = _team_result_revision(connection, identity['provider'], identity['provider_event_id'], now)
+                if fact is None:
+                    issues.append(ResultIssue(request.event_key, issue))
+                    continue
+                row, received, _ = fact
+                start = _team_result_start(row, identity=identity, starts=request.frozen_starts or (request.starts_at,),
+                                           received=received, now=now, sport='basketball')
+                result = basketball_result_from_native_row(row) if start is not None else None
+                if result is None:
+                    issues.append(ResultIssue(request.event_key, 'native_result_unavailable'))
+                    continue
+                results.append(ObservedResult('basketball', request.event_key, received, result,
+                                              identity['provider_event_id'], team_sport_start=start))
+        return ResultLoadBatch(tuple(results), tuple(issues))
+
+    return load
+
+
 def ice_hockey_result_loader(history_path=None) -> ResultLoader:
     """Read already observed results; settlement never starts an API scan.
 
@@ -1021,54 +1148,28 @@ def ice_hockey_result_loader(history_path=None) -> ResultLoader:
     verification. A new daily receipt, not this reader, owns a correction.
     """
     from scanners.completed_history import DEFAULT_HISTORY_PATH
-    import json
     path = Path(history_path or DEFAULT_HISTORY_PATH)
 
     def load(requests, now):
         results, issues = [], []
         if not path.is_file():
             return ResultLoadBatch(issues=tuple(ResultIssue(r.event_key, "result_database_missing") for r in requests))
-        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1) as connection:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as connection:
             connection.execute("PRAGMA query_only=ON")
             connection.execute("BEGIN")
             for request in requests:
                 identity = request.team_sport_identity
-                if (not isinstance(identity, Mapping)
-                        or identity.get("provider") not in {"NHL", "API-Hockey"}
-                        or not all(isinstance(identity.get(k), str) and identity[k] for k in
-                                   ("provider_event_id", "home_id", "away_id", "home", "away"))
-                        or stable_event_key("ice_hockey", identity["provider"], identity["provider_event_id"]) != request.event_key):
+                if not _valid_team_result_identity('ice_hockey', request.event_key, identity):
                     issues.append(ResultIssue(request.event_key, "native_identity_unproven"))
                     continue
-                found = connection.execute(
-                    "SELECT observed_at,digest,typeof(payload),length(CAST(payload AS BLOB)) "
-                    "FROM history_result_revisions "
-                    "WHERE provider=? AND event_id=? AND observed_at<=? ORDER BY observed_at DESC LIMIT 2",
-                    (identity["provider"], identity["provider_event_id"], now.isoformat()),
-                ).fetchall()
-                if not found:
-                    issues.append(ResultIssue(request.event_key, "matching_settled_result_missing"))
+                fact, issue = _team_result_revision(connection, identity['provider'], identity['provider_event_id'], now)
+                if fact is None:
+                    issues.append(ResultIssue(request.event_key, issue))
                     continue
-                if (found[0][2] != 'text' or not 0 < found[0][3] <= 65536
-                        or len(found) == 2 and found[0][0] == found[1][0]):
-                    issues.append(ResultIssue(request.event_key, "native_result_unavailable"))
-                    continue
-                observed, digest, _, _ = found[0]
-                raw, = connection.execute(
-                    "SELECT payload FROM history_result_revisions "
-                    "WHERE provider=? AND event_id=? AND observed_at=? AND digest=?",
-                    (identity['provider'], identity['provider_event_id'], observed, digest),
-                ).fetchone()
-                if hashlib.sha256(raw.encode()).hexdigest() != digest:
-                    raise ValueError("hockey result cache digest differs")
-                row = json.loads(raw)
-                received, start = _parse_time(observed), _parse_time(row.get("start_time"))
-                if (received is None or not request.starts_at < received <= now
-                        or start != request.starts_at or row.get("status") != "completed"
-                        or any(str(row.get(field)) != identity[native] for field, native in
-                               (("provider", "provider"), ("provider_event_id", "provider_event_id"),
-                                ("home_team_id", "home_id"), ("away_team_id", "away_id"),
-                                ("home_team", "home"), ("away_team", "away")))):
+                row, received, _ = fact
+                start = _team_result_start(row, identity=identity, starts=request.frozen_starts or (request.starts_at,),
+                                           received=received, now=now, sport='ice_hockey')
+                if start is None:
                     issues.append(ResultIssue(request.event_key, "native_identity_unproven"))
                     continue
                 if identity["provider"] == "API-Hockey":
@@ -1115,7 +1216,7 @@ def ice_hockey_result_loader(history_path=None) -> ResultLoader:
                     continue
                 results.append(ObservedResult("ice_hockey", request.event_key, received,
                     IceHockeyResult(EventStatus.FINAL, regulation_home, regulation_away, home, away, winner),
-                    identity["provider_event_id"]))
+                    identity["provider_event_id"], team_sport_start=start))
         return ResultLoadBatch(tuple(results), tuple(issues))
     return load
 
@@ -1152,6 +1253,8 @@ def _default_loader(
         return esports_result_loader(esports_db_path)
     if sport == "ice_hockey":
         return ice_hockey_result_loader()
+    if sport == 'basketball':
+        return basketball_result_loader()
     return None
 
 
@@ -1305,6 +1408,11 @@ def run_riskobet_settlements(
                     unresolved += len(event_candidates)
                     continue
             for candidate in event_candidates:
+                if sport in _TEAM_RESULT_PROVIDERS and (observation.team_sport_start != candidate.starts_at
+                        or not _valid_team_result_identity(sport, event_key, request.team_sport_identity)
+                        or observation.source_result_id != request.team_sport_identity['provider_event_id']):
+                    unresolved += 1
+                    continue
                 if sport == "football" and request.requires_native_identity:
                     modeled_at = _parse_time(candidate.snapshot.get("modeled_at"))
                     input_cutoff = _parse_time(candidate.snapshot.get("input_cutoff_at"))

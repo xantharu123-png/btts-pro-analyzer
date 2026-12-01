@@ -11,24 +11,22 @@ from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import hashlib
-import json
 import logging
 import sqlite3
 from typing import Mapping
 
 from challenge_15k import count_stats_from_response
-from challenge_engine import COUNT_MARKET_KINDS, MARKET_BY_KEY, _fixture_market_outcome, _fixture_score
+from challenge_engine import COUNT_MARKET_KINDS, MARKET_BY_KEY, _fixture_market_outcome
 from challenge_store import SETTLEMENT_RULE_VERSION as FOOTBALL_RULE_VERSION
 import forecast_evidence as evidence
 from riskobet_domain import stable_event_key
-from riskobet_settlement import (BasketballMarket, BasketballResult, EsportsMarket, EventStatus,
+from riskobet_settlement import (BasketballMarket, EsportsMarket,
     IceHockeyMarket, Selection, SettlementStatus, Sport, TennisMarket, settle_market)
 from riskobet_settlement_automation import (
     DEFAULT_ESPORTS_DB_PATH, DEFAULT_TENNIS_DB_PATH, SettlementRequest,
     _first_observation, _parse_time, _positive_int, esports_result_loader, tennis_result_loader,
-    count_settlement_operational_errors,
-    ice_hockey_result_loader,
+    _team_result_revision, _team_result_start, basketball_result_from_native_row,
+    count_settlement_operational_errors, football_regulation_score, ice_hockey_result_loader,
 )
 
 
@@ -109,30 +107,6 @@ def _football_ids_agree(row: Mapping) -> bool:
     except ValueError:
         return False
     return None not in parsed and len(parsed) <= 1
-
-
-def _consistent_football_regulation_score(fixture: dict) -> bool:
-    goals = _fixture_score(fixture)
-    if goals is None:
-        return False
-    score = fixture.get("score")
-    if score is None:
-        return True
-    if not isinstance(score, Mapping):
-        return False
-    fulltime = score.get("fulltime")
-    if fulltime is not None:
-        if not isinstance(fulltime, Mapping):
-            return False
-        pairs = (fulltime.get("home"), fulltime.get("away"))
-        if not all(type(value) is int for value in pairs) or pairs != goals:
-            return False
-    for phase in ("extratime", "penalty"):
-        counts = score.get(phase)
-        if counts is not None and (not isinstance(counts, Mapping)
-                                   or any(side not in counts or counts[side] is not None for side in ("home", "away"))):
-            return False
-    return True
 
 
 def _supported_selection(row: Mapping) -> bool:
@@ -245,36 +219,27 @@ def _cached_team_result(identity, rows, path, now):
         return None
     sport, provider, provider_id, start, a, b, aid, bid = identity
     provider_name = {'espn': 'ESPN', 'euroleague': 'EuroLeague', 'nhl': 'NHL', 'api-hockey': 'API-Hockey'}[provider]
+    native_identity = dict(provider=provider_name, provider_event_id=provider_id,
+                           home_id=aid, away_id=bid, home=a, away=b)
+    starts = {start, *(_parse_time(row.get('starts_at')) for row in rows)}
     with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True, timeout=1)) as conn:
         conn.execute('PRAGMA query_only=ON')
         conn.execute('BEGIN')
-        found = conn.execute('SELECT observed_at,digest,typeof(payload),length(CAST(payload AS BLOB)) '
-            'FROM history_result_revisions '
-            'WHERE provider=? AND event_id=? AND observed_at<=? ORDER BY observed_at DESC LIMIT 2',
-            (provider_name, provider_id, now.isoformat())).fetchall()
-        if (not found or found[0][2] != 'text' or not 0 < found[0][3] <= 65536
-                or len(found) == 2 and found[0][0] == found[1][0]):
+        fact, _ = _team_result_revision(conn, provider_name, provider_id, now)
+        if fact is None:
             return None
-        observed, digest, _, _ = found[0]
-        raw, = conn.execute('SELECT payload FROM history_result_revisions '
-            'WHERE provider=? AND event_id=? AND observed_at=? AND digest=?',
-            (provider_name, provider_id, observed, digest)).fetchone()
-        if hashlib.sha256(raw.encode('utf-8')).hexdigest() != digest:
-            raise ValueError('cached team result digest differs')
-        value = json.loads(raw)
-        if (not isinstance(value, dict) or not start < evidence._utc(observed) <= now
-                or evidence._utc(value.get('start_time')) != start or value.get('status') != 'completed'
-                or any(value.get(field) != expected for field, expected in (
-                    ('provider', provider_name), ('provider_event_id', provider_id),
-                    ('home_team', a), ('away_team', b), ('home_team_id', aid), ('away_team_id', bid)))):
+        value, observed, digest = fact
+        native_start = _team_result_start(value, identity=native_identity, starts=starts,
+                                          received=observed, now=now, sport=sport)
+        if native_start is None:
             return None
         if sport == 'ice_hockey':
-            request = SettlementRequest(sport, stable_event_key(sport, provider_name, provider_id), start,
+            request = SettlementRequest(sport, stable_event_key(sport, provider_name, provider_id), native_start,
                 rows[0]['forecast_id'], f'{a} vs {b}', (), tuple(row['candidate_id'] for row in rows),
-                team_sport_identity=dict(provider=provider_name, provider_event_id=provider_id,
-                    home_id=aid, away_id=bid, home=a, away=b))
+                team_sport_identity=native_identity)
             batch = ice_hockey_result_loader(path)((request,), now)
-            if len(batch.results) != 1 or batch.results[0].observed_at != evidence._utc(observed):
+            if (len(batch.results) != 1 or batch.results[0].observed_at != observed
+                    or batch.results[0].team_sport_start != native_start):
                 return None
             canonical = batch.results[0].result
             # The existing hockey owner opens its own read snapshot. Detect a
@@ -283,17 +248,13 @@ def _cached_team_result(identity, rows, path, now):
                 current = check.execute('SELECT observed_at,digest FROM history_result_revisions '
                     'WHERE provider=? AND event_id=? AND observed_at<=? ORDER BY observed_at DESC LIMIT 1',
                     (provider_name, provider_id, now.isoformat())).fetchone()
-            if current != (observed, digest):
+            if current is None or (_parse_time(current[0]), current[1]) != (observed, digest):
                 return None
         else:
-            from scanners.completed_history import whole
-            home, away = whole(value.get('home_score')), whole(value.get('away_score'))
-            if (value.get('sport') != 'basketball' or value.get('result_scope') != 'including_overtime'
-                    or home is None or away is None or home == away
-                    or value.get('winner_side') != ('home' if home > away else 'away')):
+            canonical = basketball_result_from_native_row(value)
+            if canonical is None:
                 return None
-            canonical = BasketballResult(EventStatus.FINAL, home_points_final=home, away_points_final=away)
-        return canonical, evidence._utc(observed), digest
+        return canonical, observed, digest, native_start
 
 
 def run_forecast_evidence_settlements(
@@ -349,7 +310,7 @@ def run_forecast_evidence_settlements(
             # Reconcile date-only revisions against the *same* official fixture
             # below. Preserve the original decisions; never choose a convenient
             # participant revision or overwrite a frozen forecast clock.
-            schedule_only = sport == "football" and len({
+            schedule_only = sport in {'football', 'basketball', 'ice_hockey'} and len({
                 identity[:3] + identity[4:] for identity in identities
             }) == 1
             if not schedule_only:
@@ -419,16 +380,17 @@ def run_forecast_evidence_settlements(
             if provider_start > details_observed and status["short"] not in {"NS", "PST", "TBD"}:
                 errors.append("football:result_payload_invalid")
                 continue
-            if provider_start != start:
-                if status['short'] != 'FT':
-                    errors.append("football:schedule_revision_unresolved")
-                    continue
-            if status.get("short") != "FT":
+            status_code = status['short']
+            if status_code not in {'FT', 'AET', 'PEN'}:
+                if provider_start != start:
+                    errors.append('football:schedule_revision_unresolved')
                 continue
-            if not _consistent_football_regulation_score(item):
-                errors.append("football:regulation_score_invalid")
+            regulation = football_regulation_score(item, status_code)
+            if regulation is None:
+                errors.append('football:regulation_score_invalid' if status_code == 'FT' else
+                              'football:regulation_score_unproven')
                 continue
-            if form_comparison_path is not None:
+            if form_comparison_path is not None and status_code == 'FT':
                 # Consume the verified native result already pulled for ordinary
                 # forecasts. Study-only rows never enter the provider request queue.
                 try:
@@ -440,8 +402,11 @@ def run_forecast_evidence_settlements(
                     form_comparison_path = None  # Do not retry a failed optional store this run.
             statistics = None
             observed = details_observed
-            canonical = {**item, "challenge_stats": {}}
-            if any(MARKET_BY_KEY[row["market_key"]].kind in COUNT_MARKET_KINDS for row in rows):
+            # Only this derived evaluation view is normalized. Hash the
+            # unchanged provider payload with its real terminal status below.
+            canonical = {**item, 'fixture': {**fixture, 'status': {**status, 'short': 'FT'}},
+                         'goals': dict(zip(('home', 'away'), regulation)), 'challenge_stats': {}}
+            if status_code == 'FT' and any(MARKET_BY_KEY[row["market_key"]].kind in COUNT_MARKET_KINDS for row in rows):
                 if provider_id not in stats_cache:
                     try:
                         statistics = football_provider.statistics_by_fixture(int(provider_id))
@@ -460,12 +425,14 @@ def run_forecast_evidence_settlements(
                 continue
             for row in rows:
                 spec = MARKET_BY_KEY[row["market_key"]]
+                if status_code != 'FT' and spec.kind in COUNT_MARKET_KINDS:
+                    continue  # Cumulative corners/cards are not scoped to 90 minutes.
                 outcome = _fixture_market_outcome(spec, canonical)
                 if outcome is None and spec.kind not in COUNT_MARKET_KINDS:
                     errors.append("football:regulation_score_invalid")
                 if outcome is not None:
                     append(row, outcome, observed, provider, provider_id,
-                           f"api-football:fixture:{provider_id}:FT", digest,
+                           f"api-football:fixture:{provider_id}:{status_code}", digest,
                            f"football-market-specs-v{FOOTBALL_RULE_VERSION}",
                            actual_start=provider_start)
 
@@ -505,16 +472,18 @@ def run_forecast_evidence_settlements(
                 errors.append(f'{sport}:native_result_read_failed')
             if loaded is None:
                 continue
-            canonical, observed, digest = loaded
+            canonical, observed, digest, native_start = loaded
             _, provider, provider_id, _, a, *_ = identity
             for row in rows:
+                if _parse_time(row['starts_at']) != native_start:
+                    continue
                 result = settle_market(sport=Sport(sport), selection=Selection.HOME
                     if row['quote_identity']['selected_competitor'] == a else Selection.AWAY,
                     market=BasketballMarket.MATCH_WINNER_INCLUDING_OT if sport == 'basketball'
                         else IceHockeyMarket.MATCH_WINNER_INCLUDING_OT, result=canonical)
                 if result.status in {SettlementStatus.WIN, SettlementStatus.LOSS}:
                     append(row, result.status.value, observed, provider, provider_id,
-                        f'{provider}:event:{provider_id}:final', digest, result.rule_version)
+                        f'{provider}:event:{provider_id}:final', digest, result.rule_version, actual_start=native_start)
     summary["errors"] = list(dict.fromkeys(errors))
     summary["operational_error_count"] = count_settlement_operational_errors(summary["errors"])
     return summary

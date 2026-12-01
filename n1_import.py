@@ -324,8 +324,11 @@ def _market_family(text: str) -> Optional[str]:
             "doppelte chance und gesamttore",
         )
     ):
-        return "result_total"
+        return "result_range" if "intervall" in normalized or "interval" in normalized else "result_total"
     if any(token in normalized for token in ("beide teams treffen", "both teams to score", "btts")):
+        if (re.search(r"\b(?:resultat|result|endergebnis|1x2)\b", normalized)
+                or "doppelte chance" in normalized or "double chance" in normalized):
+            return "result_btts"
         return "btts"
     if any(token in normalized for token in ("doppelte chance", "double chance")):
         return "double_chance"
@@ -373,6 +376,24 @@ def _contains_token(text: str, token: str) -> bool:
     return re.search(rf"(?:^| ){re.escape(token)}(?: |$)", text) is not None
 
 
+def _result_total_selection(value: str) -> Optional[tuple[str, str, float]]:
+    text = unicodedata.normalize("NFKC", value).casefold().replace("ü", "u")
+    match = re.fullmatch(r"\s*(1x|x2|12)\s*(?:und|and|&)\s*"
+                         r"(uber|ueber|over|unter|under)\s*(\d{1,2}[.,]5)\s*", text)
+    if match is None:
+        return None
+    side, direction, threshold = match.groups()
+    return side, "under" if direction in {"unter", "under"} else "over", float(threshold.replace(",", "."))
+
+
+_RESULT_TOTAL_REGULATION = re.compile(
+    r"(?:resultat|result|doppelte chance|double chance)(?:\s+|\s*(?:und|and|&)\s*)"
+    r"(?:gesamttore|total(?: goals)?)(?:\s+(\d{1,2}(?:[.,]\d+)?))?"
+    r"(?:\s*\((?:reguläre spielzeit|regular time|full time|90 minuten|90 minutes)\))?",
+    re.IGNORECASE,
+)
+
+
 def _selection_matches(target: N1ImportTarget, quote: N1ImportedQuote) -> bool:
     target_selection = normalize_text(target.selection)
     quote_selection = normalize_text(quote.selection)
@@ -382,19 +403,15 @@ def _selection_matches(target: N1ImportTarget, quote: N1ImportedQuote) -> bool:
     family = _target_family(target)
 
     if family == "result_total":
-        compact = raw.replace(" ", "")
-        connector_ok = " und " in f" {raw} " or " and " in f" {raw} " or "&" in quote.selection
-        target_numbers = _extract_numbers(target.selection)
-        number_ok = bool(target_numbers) and any(
-            math.isclose(target_numbers[0], actual, abs_tol=0.001)
-            for actual in _extract_numbers(raw)
-        )
-        side = next((token for token in ("1x", "x2", "12") if token in target_selection.replace(" ", "")), None)
-        direction_ok = (
-            ("uber" in target_selection and ("uber" in raw or "over" in raw))
-            or ("unter" in target_selection and ("unter" in raw or "under" in raw))
-        )
-        return bool(connector_ok and number_ok and side and side in compact and direction_ok)
+        expected = _result_total_selection(target.selection)
+        offered = _result_total_selection(quote.selection)
+        if expected is None or offered != expected:
+            return False
+        heading = _RESULT_TOTAL_REGULATION.fullmatch(unicodedata.normalize("NFKC", quote.market).strip())
+        return heading is not None and (heading[1] is None or float(heading[1].replace(",", ".")) == expected[2])
+
+    if family in {"result_btts", "result_range"}:
+        return False  # Neither compound family is mapped to a supported tip yet.
 
     if family == "mixed":
         connector_ok = " oder " in f" {raw} " or " or " in f" {raw} "
@@ -421,9 +438,9 @@ def _selection_matches(target: N1ImportTarget, quote: N1ImportedQuote) -> bool:
         return bool(connector_ok and number_ok and over_ok and first_leg_ok)
 
     if target_selection in {"ja", "yes"}:
-        return _contains_token(raw, "ja") or _contains_token(raw, "yes")
+        return quote_selection in {"ja", "yes"}
     if target_selection in {"nein", "no"}:
-        return _contains_token(raw, "nein") or _contains_token(raw, "no")
+        return quote_selection in {"nein", "no"}
     if target_selection in {"unentschieden", "draw", "x"}:
         return raw in {"x", "draw", "unentschieden"} or any(
             _contains_token(raw, token) for token in ("draw", "unentschieden")
@@ -488,7 +505,16 @@ def _market_matches(target: N1ImportTarget, quote: N1ImportedQuote) -> bool:
         return False
 
     target_family = _target_family(target)
-    quote_family = _market_family(f"{quote.market} {quote.context}")
+    # A neighbouring heading in the scraped event context must not supply
+    # the family of a compound quote or turn a single market into one.
+    quote_family = _market_family(quote.market)
+    if quote_family is None and target_family not in {"result_total", "result_btts", "result_range"}:
+        quote_family = _market_family(quote.context)
+    if target_family == "btts" and not re.fullmatch(
+        r"(?:beide teams treffen|both teams to score|btts)"
+        r"(?: (?:regulare spielzeit|regular time|full time|90 minuten|90 minutes))?", quote_market,
+    ):
+        return False
     if target_family is None or quote_family is None:
         return bool(target_market and quote_market and target_market == quote_market)
     if target_family == quote_family:

@@ -120,3 +120,12 @@ def test_unvalidated_raw_row_cannot_supply_its_own_derived_price_proof(tmp_path)
     forecasts, cards = _read_cards(tmp_path / "wettfinder_latest.json", _document(raw_only=True))
     assert forecasts[APPROVED_MARKET].reference_price_bound is None
     assert cards[APPROVED_MARKET].quote_floor_excluded
+
+
+def test_old_unbound_price_proof_is_ignored_without_rejecting_catalog(tmp_path):
+    document = _document()
+    bound = document["model_candidates"][0]["reference_price_bound"]
+    assert bound.pop("fixture_binding")
+    forecasts, cards = _read_cards(tmp_path / "wettfinder_latest.json", document)
+    assert forecasts[APPROVED_MARKET].reference_price_bound is None
+    assert cards[APPROVED_MARKET].quote_floor_excluded

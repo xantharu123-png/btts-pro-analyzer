@@ -6,6 +6,18 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 01.12.2026
 
+[Abrechnung und Marktbindung](docs/audits/2026-12-01-sportabrechnung.md):
+Torbereichspreise bleiben an Termin und Teamrollen gebunden; der N1-Import
+verwechselt Einzelmärkte nicht mit Resultat-Kombis. Defekte Tenniszeilen
+werden einzeln ausgeschlossen, Satzabrechnungen validiert und geschützt.
+Separater Hinweis auf unvollständige Basketball-/Hockey-Daten im jeweiligen
+Sportfilter. Verifizierte Endstände und Spielrevisionen werden nur dem
+zutreffenden Modellbeleg zugeordnet. Keine neuen Sportabrufe oder Programme
+zur Ergebnisbeschaffung, keine Änderung an Modellen, Quotenuntergrenze oder
+Freigaben.
+
+### E-Sport-Release vom 01.12.2026
+
 [E-Sport-Audit und technische Reparatur](docs/audits/2026-12-01-esports-audit.md):
 Verifizierte Termin-, Gegner- oder Best-of-Änderungen nehmen die veraltete
 Auswahl aus Wettfinder und RisikoBet, ohne den Erstbeleg umzuschreiben.

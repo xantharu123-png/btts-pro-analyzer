@@ -312,6 +312,8 @@ def wettfinder_quote_binding_candidate(
         "selection": signal.selection,
         "home_team": signal.home_team,
         "away_team": signal.away_team,
+        "home_id": signal.home_team_id,
+        "away_id": signal.away_team_id,
         "quote_provider_event_id": signal.quote_provider_event_id,
         "competitor_a": signal.competitor_a,
         "competitor_b": signal.competitor_b,

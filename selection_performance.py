@@ -32,7 +32,7 @@ _MAX_ROWS = 100_000
 _SPORT_PROVIDERS = {
     "football": {"api-football"}, "tennis": {"espn", "sofascore"},
     "esports": {"pandascore"}, "basketball": {"euroleague", "espn"},
-    "ice_hockey": {"nhl"}, "cricket": {"cricbuzz", "cricketdata"},
+    "ice_hockey": {"nhl", "api-hockey"}, "cricket": {"cricbuzz", "cricketdata"},
 }
 
 
@@ -150,7 +150,7 @@ def _result(row: dict, forecast: dict, cutoff: datetime) -> dict:
     proof = value.get("provenance")
     if not isinstance(proof, dict):
         raise ValueError("missing terminal provenance")
-    _, provider, provider_id = forecast["native_event"]
+    sport, provider, provider_id = forecast["native_event"]
     if str(proof.get("provider", "")).casefold() != provider or str(proof.get("provider_event_id", "")) != provider_id:
         raise ValueError("result belongs to another provider event")
     if not re.fullmatch(r"[0-9a-f]{64}", str(proof.get("payload_sha256", ""))) or not proof.get("source_record_id") or not proof.get("settlement_rule"):
@@ -160,9 +160,13 @@ def _result(row: dict, forecast: dict, cutoff: datetime) -> dict:
     observed = _utc(value["observed_at"])
     start = _utc(forecast["starts_at"])
     if proof.get("actual_starts_at") is not None:
-        if provider != "api-football":
-            raise ValueError("actual kickoff override is not from football adapter")
-        start = _utc(proof["actual_starts_at"])
+        actual = _utc(proof['actual_starts_at'])
+        if sport in {'basketball', 'ice_hockey'} and provider in _SPORT_PROVIDERS[sport] and actual == start:
+            pass  # Exact team date only. This is not a kickoff override.
+        elif sport == 'football' and provider == 'api-football':
+            start = actual
+        else:
+            raise ValueError('actual kickoff does not match the owning adapter or forecast')
     if observed > cutoff or (value["outcome"] != "VOID" and observed < start):
         raise ValueError("invalid terminal observation clock")
     value["effective_start"] = start
@@ -479,9 +483,23 @@ def build_selection_performance_report(
             error("result", anchor["event_key"], "conflicting actual kickoffs across event markets")
         result_anchor = dict(anchor, starts_at=event_start.isoformat()) if event_start else anchor
         result_invalid = identity_conflict or len(clocks) > 1
+        exact_team_starts = set()
         for row in result_index[(revisions[0]["event_key"], revisions[0]["market_key"], revisions[0]["selection"])]:
             try:
-                terminal.append(_result(row, result_anchor, cutoff))
+                bound = result_anchor
+                if sport in {'basketball', 'ice_hockey'}:
+                    value = _payload(row, 'result_id')
+                    proof = value.get('provenance')
+                    if isinstance(proof, dict) and proof.get('actual_starts_at') is not None:
+                        actual = _utc(proof['actual_starts_at'])
+                        bound = dict(result_anchor, starts_at=actual.isoformat())
+                        verified = _result(row, bound, cutoff)
+                        if not any(_utc(f['starts_at']) == actual for f in revisions):
+                            continue  # Valid result for a revision outside this explicit/day cohort.
+                        exact_team_starts.add(actual)
+                        terminal.append(verified)
+                        continue
+                terminal.append(_result(row, bound, cutoff))
             except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
                 result_invalid = True
                 error("result", row["result_id"], str(exc))
@@ -495,10 +513,13 @@ def build_selection_performance_report(
             continue
         causal = []
         for forecast in revisions:
+            if exact_team_starts and _utc(forecast['starts_at']) not in exact_team_starts:
+                continue
             reason = _causal(forecast, start)
             if reason is None and not identity_conflict:
                 causal.append(forecast)
-        chosen = causal[0] if causal else revisions[0]
+        chosen = causal[0] if causal else next(
+            (f for f in revisions if _utc(f['starts_at']) in exact_team_starts), revisions[0])
         reason = "native_identity_conflict" if identity_conflict else _causal(chosen, start)
         if reason:
             exclusions[reason] += 1

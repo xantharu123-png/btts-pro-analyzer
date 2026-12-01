@@ -30,9 +30,9 @@ from forecast_selection import validated_selection_rank
 from challenge_engine import MARKET_SPECS
 from team_sport_forecasts import SOURCE as TEAM_RESEARCH_SOURCE, POLICY as TEAM_RESEARCH_POLICY, valid_research_row, research_signal_row, freeze_research_snapshot
 from market_consensus import (
-    FLOOR_PRICE_MAX_AGE,
     MarketConsensus,
     quote_matches_candidate,
+    valid_football_range_price_bound,
     valid_price_bound,
     wettfinder_reference_price_status,
 )
@@ -40,6 +40,7 @@ from scan_jobs import JOBS_DIR, load_persisted
 from tennis.predict import WINNER_PROBABILITY_HAIRCUT
 from tennis.context_consumer import load_tennis_winner_context
 from tennis.shadow import TENNIS_MODEL_VERSION, TENNIS_POLICY_VERSION, latest_predictions
+from context_models.contracts import ContextContractError
 
 TENNIS_DB = Path(__file__).resolve().parent / "tennis" / "data" / "tennis_shadow.db"
 # Owner question 05.11.2026 (docs/audits/2026-11-05-tennis-tipps-ab-60.md): below a 60 % winner
@@ -304,6 +305,8 @@ class AutomatedWettfinderStatus:
     football_operational_error_count: int = 0
     # Rows withheld by the loader for an inconsistent price status (25.10.2026).
     price_inconsistent_rows: int = 0
+    # Team-sport research coverage does not control the core worker exit code.
+    partial_team_sport_days: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -409,15 +412,13 @@ def _latest_tennis_rows(db_path, today, current):
     return current_native_forecasts(eligible, as_of=current)
 
 
-def _tennis_context_summary(row):
-    try:
-        data = json.loads(row.get("context_json") or "{}")
-    except (TypeError, ValueError):
-        data = {}
+def _tennis_context_summary(row, data):
+    players = data.get("players")
     facts = []
     for side, name in (("a", row.get("player_a")), ("b", row.get("player_b"))):
-        player = data.get("players", {}).get(side, {}) if isinstance(data, dict) else {}
-        for fact in player.get("facts", ()) if isinstance(player, dict) else ():
+        player = players.get(side) if isinstance(players, dict) else None
+        player_facts = player.get("facts") if isinstance(player, dict) else None
+        for fact in player_facts if isinstance(player_facts, list) else ():
             if isinstance(fact, str):
                 facts.append(f"{name}: {fact}")
     return " · ".join([*facts[:2], "Belag modelliert; akute Fitness-/Belastungseffekte noch nicht numerisch validiert."])
@@ -454,7 +455,11 @@ def tennis_signals(
             continue
         if not _valid_probability(row["p_cal"]):
             continue
-        shared = load_tennis_winner_context(row)
+        try:
+            shared = load_tennis_winner_context(row)
+            context_evidence = json.loads(row.get("context_json") or "{}")
+        except (ContextContractError, OSError, sqlite3.Error, RecursionError):
+            continue  # A broken reference cannot fall back to the rounded model.
         p_a = shared["probabilities"]["A"] if shared is not None else float(row["p_cal"])
         detail = (
             f"Tennis-Shadow · {row['tour']} · {row['tournament']} · "
@@ -487,11 +492,11 @@ def tennis_signals(
                 source="tennis_shadow",
                 fixture_source=row.get("fixture_source"),
                 provider_event_id=row.get("provider_event_id"),
-                context_evidence=json.loads(row.get("context_json") or "{}"),
+                context_evidence=context_evidence,
                 modeled_at=_tennis_model_clock(row),
                 input_cutoff_at=_tennis_model_clock(row),
                 model_version=TENNIS_MODEL_VERSION,
-                context_summary=shared["summaries"][side] if shared is not None else _tennis_context_summary(row),
+                context_summary=shared["summaries"][side] if shared is not None else _tennis_context_summary(row, context_evidence),
                 context_ref=shared["context_ref"] if shared is not None else None,
                 sport="Tennis",
                 event_label=f"{row['player_a']} vs {row['player_b']}",
@@ -558,7 +563,13 @@ def tennis_model_signals(
             known = {'WTA-Freigabe', 'Belag', 'Erfahrung', 'Aufschlag-Daten', 'Spieler-Zuordnung'}
             failed_checks.update({name if name in known else 'Andere Modellprüfung' for name in rejected})
             continue
-        shared = load_tennis_winner_context(row)
+        try:
+            shared = load_tennis_winner_context(row)
+            context_evidence = json.loads(row.get("context_json") or "{}")
+        except (ContextContractError, OSError, sqlite3.Error, RecursionError):
+            counts['invalid_context_rows'] += 1
+            counts['invalid_model_rows'] += 1
+            continue  # Quarantine only this row and preserve the other games.
         p_a = shared["probabilities"]["A"] if shared is not None else float(row["p_cal"])
         side = "A" if p_a > 0.5 else "B" if p_a < 0.5 else None
         if side is None:
@@ -597,11 +608,11 @@ def tennis_model_signals(
                 source="tennis_model",
                 fixture_source=row.get("fixture_source"),
                 provider_event_id=row.get("provider_event_id"),
-                context_evidence=json.loads(row.get("context_json") or "{}"),
+                context_evidence=context_evidence,
                 modeled_at=_tennis_model_clock(row),
                 input_cutoff_at=_tennis_model_clock(row),
                 model_version=TENNIS_MODEL_VERSION,
-                context_summary=shared["summaries"][side] if shared is not None else _tennis_context_summary(row),
+                context_summary=shared["summaries"][side] if shared is not None else _tennis_context_summary(row, context_evidence),
                 context_ref=shared["context_ref"] if shared is not None else None,
                 sport="Tennis",
                 event_label=f"{row['player_a']} vs {row['player_b']}",
@@ -616,7 +627,7 @@ def tennis_model_signals(
         )
     if diagnostics is not None:
         diagnostics.update({name: counts[name] for name in (
-            'saved_model_rows', 'already_started', 'invalid_model_rows', 'blocked_model_checks',
+            'saved_model_rows', 'already_started', 'invalid_model_rows', 'invalid_context_rows', 'blocked_model_checks',
             'below_minimum_probability')}, failed_model_checks=dict(sorted(failed_checks.items())))
     return signals
 
@@ -1725,6 +1736,20 @@ def automated_wettfinder_status(
         if isinstance(context_scope_value, bool)
         else base_candidates == 0
     )
+    partial_team_sport_days = []
+    if isinstance(sources, dict):
+        for sport, label in (("basketball", "Basketball"), ("ice_hockey", "Eishockey")):
+            source = sources.get(sport)
+            if not isinstance(source, dict):
+                continue
+            next_day = source.get("next_day")
+            current_partial = _non_negative_int(source.get("operational_error_count")) > 0
+            preview_partial = (isinstance(next_day, dict)
+                               and _non_negative_int(next_day.get("partial_errors")) > 0)
+            if current_partial or preview_partial:
+                scope = ("Tageslauf und Vorschau" if current_partial and preview_partial
+                         else "Tageslauf" if current_partial else "Vorschau")
+                partial_team_sport_days.append((label, scope))
     return AutomatedWettfinderStatus(
         generated_at=generated,
         target_search_date=(
@@ -1785,6 +1810,7 @@ def automated_wettfinder_status(
         price_inconsistent_rows=_non_negative_int(
             document.get("price_inconsistent_rows")
         ),
+        partial_team_sport_days=tuple(partial_team_sport_days),
     )
 
 
@@ -1881,11 +1907,8 @@ def _automated_analysis_fields(row: dict, *, now: datetime) -> dict:
 
 def _saved_football_price_bound(row: dict, published: dict, *, now: datetime) -> Optional[dict]:
     """Retain the ledger's price proof only on its original candidate revision."""
-    bound = valid_price_bound(published.get('reference_price_bound'), row['market_key'])
+    bound = valid_football_range_price_bound(published.get('reference_price_bound'), row, now=now)
     if bound is None:
-        return None
-    observed = datetime.fromisoformat(bound['observed_at'])
-    if not timedelta(0) <= now - observed <= FLOOR_PRICE_MAX_AGE:
         return None
     if any(type(published.get(field)) is not int for field in ('fixture_id', 'home_id', 'away_id')):
         return None
