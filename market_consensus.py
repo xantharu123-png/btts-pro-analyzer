@@ -19,6 +19,7 @@ import json
 import math
 import re
 from statistics import median
+import sys
 from time import monotonic
 from typing import Any, Iterable, Mapping, MutableMapping, Optional
 import unicodedata
@@ -3069,6 +3070,19 @@ _COMPOUND_BET_NAMES = {
                      "result & total over/under"), "TOTAL"),
     **dict.fromkeys(("result & total goals range", "result & total goals by range"), "RANGE"),
 }
+_COMPOUND_NATIVE_BETS = {
+    (24, "results/both teams score"): "BTTS",
+    (25, "result/total goals"): "TOTAL",
+}
+
+
+def _compound_native_family(bet: Mapping) -> Optional[str]:
+    """Exact regulation contracts documented for API-Football's pre-match /odds."""
+    bet_id = bet.get("id")
+    if type(bet_id) is not int:
+        return None
+    label = re.sub(r"\s*/\s*", "/", _normalize(bet.get("name")))
+    return _COMPOUND_NATIVE_BETS.get((bet_id, label))
 
 
 def _compound_family(name: object) -> Optional[str]:
@@ -3087,8 +3101,16 @@ def _compound_family(name: object) -> Optional[str]:
     return _COMPOUND_BET_NAMES.get(label.removeprefix("match "))
 
 
-def _compound_selection_key(family: str, value: object) -> Optional[str]:
-    parts = re.split(r"\s*&\s*|\s+(?:and|\+)\s+", _normalize(value), maxsplit=1)
+def _compound_selection_key(family: str, value: object, *, native: bool = False) -> Optional[str]:
+    label = _normalize(value)
+    if native:
+        # The slash is a conjunction only under the exact native ID + heading.
+        # Native 24 and 25 explicitly name single result sides, not double chance.
+        parts = re.split(r"\s*/\s*", label)
+        if len(parts) != 2 or parts[0] not in {"home", "draw", "away"}:
+            return None
+    else:
+        parts = re.split(r"\s*&\s*|\s+(?:and|\+)\s+", label, maxsplit=1)
     if len(parts) != 2 or (side := _COMPOUND_SIDES.get(re.sub(r"\s*/\s*", "/", parts[0]))) is None:
         return None
     selection = parts[1]
@@ -3218,11 +3240,12 @@ def _football_compound_prices(entries, receipts, candidates, targets, *, fetched
             if type(book_id) is not int or book_id <= 0 or _normalize(book.get("name")) in EXCLUDED_BOOKMAKERS:
                 continue
             for bet in book["bets"]:
-                family = _compound_family(bet.get("name"))
+                native_family = _compound_native_family(bet)
+                family = native_family or _compound_family(bet.get("name"))
                 if family is None:
                     continue
                 for value in bet["values"]:
-                    key = _compound_selection_key(family, value.get("value"))
+                    key = _compound_selection_key(family, value.get("value"), native=native_family is not None)
                     if key not in targets_by_key:
                         continue
                     odd = None
@@ -3290,6 +3313,9 @@ def fetch_football_consensus(
             fixture_id = _candidate_value(target, "fixture_id")
             if type(fixture_id) is int and fixture_id in grouped:
                 compound_by_fixture.setdefault(fixture_id, []).append(target)
+    compound_audit = dict(diagnostic="football_compound_quotes", targeted_fixtures=len(compound_by_fixture),
+                          complete_fixtures=0, fixtures_with_native_24=0, fixtures_with_native_25=0,
+                          matched_fixtures=0, matched_quotes=0)
     quotes: dict[str, MarketConsensus] = {}
     errors: list[str] = []
     headers = {"x-apisports-key": str(api_key or "").strip()}
@@ -3407,8 +3433,17 @@ def fetch_football_consensus(
                 entries, entry_receipts, fixture_candidates, fetched_at=fetched_at))
         if (compound_quotes is not None and fetched_at is not None and failure is None
                 and (targets := compound_by_fixture.get(fixture_id))):
-            compound_quotes.update(_football_compound_prices(
-                entries, entry_receipts, fixture_candidates, targets, fetched_at=fetched_at))
+            compound_audit["complete_fixtures"] += 1
+            families = {_compound_native_family(bet) for entry in entries
+                        if entry["fixture"]["id"] == fixture_id
+                        for book in entry["bookmakers"] for bet in book["bets"]}
+            compound_audit["fixtures_with_native_24"] += "BTTS" in families
+            compound_audit["fixtures_with_native_25"] += "TOTAL" in families
+            matched = _football_compound_prices(
+                entries, entry_receipts, fixture_candidates, targets, fetched_at=fetched_at)
+            compound_quotes.update(matched)
+            compound_audit["matched_fixtures"] += bool(matched)
+            compound_audit["matched_quotes"] += len(matched)
         if failure is not None:
             deferred = failure == "DEADLINE"
             if not deferred:
@@ -3435,6 +3470,11 @@ def fetch_football_consensus(
                         )
                         if total_pages is not None:
                             diagnostics[candidate_id]["pagination_total_pages"] = total_pages
+    if compound_by_fixture:
+        try:
+            print(json.dumps(compound_audit), file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass
     return quotes, errors
 
 
