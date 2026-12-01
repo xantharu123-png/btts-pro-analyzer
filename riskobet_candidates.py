@@ -23,6 +23,7 @@ RESEARCH with ``model_probability=None`` and exact missing-data messages.
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 import json
@@ -1101,7 +1102,7 @@ def adapt_football_candidates(
 
 def _connect_read_only(db_path: Path) -> sqlite3.Connection:
     resolved = db_path.resolve()
-    connection = sqlite3.connect(f"file:{resolved.as_posix()}?mode=ro", uri=True)
+    connection = sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
     return connection
 
@@ -1468,7 +1469,7 @@ def adapt_esports_shadow(
     path = Path(db_path)
     if not path.is_file():
         return ()
-    with _connect_read_only(path) as connection:
+    with closing(_connect_read_only(path)) as connection:
         columns = {
             str(row[1])
             for row in connection.execute(
@@ -1516,6 +1517,8 @@ def adapt_esports_shadow(
                     "WHERE p.settled = 0 AND p.status = 'upcoming'"
                 )
             }
+    from esports_shadow import invalidated_esports_matches
+    superseded = invalidated_esports_matches((row['match_id'] for row in rows), db_path=path)
     outputs: list[RiskAdapterResult] = []
     for row in rows:
         match_id = row["match_id"]
@@ -1523,6 +1526,7 @@ def adapt_esports_shadow(
             not isinstance(match_id, int)
             or isinstance(match_id, bool)
             or match_id <= 0
+            or match_id in superseded
         ):
             continue
         starts_at = _parse_datetime(row["scheduled_at"])

@@ -410,6 +410,32 @@ def test_failed_budget_keeps_old_observation_without_new_timestamp(tmp_path):
     assert saved['fetched_at']==NOW.isoformat() and len(c.calls)==3
 
 
+@pytest.mark.parametrize('one_book_replies_empty', [False, True])
+def test_budget_spent_after_discovery_never_erases_or_refreshes_old_prices(tmp_path, one_book_replies_empty):
+    class MidRefreshBudget(Client):
+        def get(self, endpoint, params):
+            if endpoint == 'fixtures':
+                return super().get(endpoint, params)
+            self.calls.append((endpoint, params))
+            if one_book_replies_empty and params['bookmaker'] == 'pinnacle':
+                return []
+            raise APIBudgetExceeded('test: lost budget after discovery')
+
+    p = tmp_path / 'quotes.json'
+    e = event()
+    e['startTime'] = (NOW + timedelta(hours=22)).isoformat()
+    prices.refresh_esports_prices(api_key=KEY, now=NOW, path=p, client=Client(e))
+    original = json.loads(p.read_text())
+    c = MidRefreshBudget(e)
+    result = prices.refresh_esports_prices(api_key=KEY, now=NOW+timedelta(hours=12), path=p, client=c)
+    saved = json.loads(p.read_text())
+
+    assert result['status'] == 'budget_deferred' and result['errors'] == []
+    assert result['events'] == 1 and len(c.calls) == 3
+    assert saved['fetched_at'] == original['fetched_at']
+    assert saved['events'] == original['events']
+
+
 def test_duplicate_response_and_schedule_changes_remove_prices(tmp_path):
     p=tmp_path/'esports_quotes.json'; c=Client()
     c.e['startTime']=(NOW+timedelta(hours=22)).isoformat()

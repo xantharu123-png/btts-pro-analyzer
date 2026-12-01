@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from config_loader import load_app_config
 from esports_elo import subgraph_ratings
+from esports_pair_capture import PAIR_SCHEMA, record_pair
 from multi_sport_recommendations import (
     ESPORTS_MODEL_VERSION,
     esports_history_window,
@@ -109,6 +110,104 @@ CREATE TABLE IF NOT EXISTS esports_shadow_customer_facts (
 """
 
 
+_INVALIDATION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS esports_shadow_fixture_invalidations (
+    match_id INTEGER PRIMARY KEY,
+    observed_at TEXT NOT NULL,
+    reason TEXT NOT NULL CHECK (reason IN ('kickoff', 'participants', 'series_format'))
+)
+"""
+_ANNOUNCED_KICKOFF_SCHEMA = """
+CREATE TABLE IF NOT EXISTS esports_shadow_announced_kickoffs (
+    match_id INTEGER PRIMARY KEY,
+    provider_scheduled_at TEXT NOT NULL
+)
+"""
+_NOT_SUPERSEDED = """NOT EXISTS (
+    SELECT 1 FROM esports_shadow_fixture_invalidations i
+    WHERE i.match_id = esports_shadow_predictions.match_id
+)"""
+
+
+def _pandascore_id(value):
+    if isinstance(value, str) and 0 < len(value) <= 19 and value.isascii() and value.isdecimal():
+        value = int(value)
+    return value if type(value) is int and 0 < value < 2**63 else None
+
+
+def invalidated_esports_matches(match_ids, *, db_path=DEFAULT_DB_PATH):
+    """Read the verified contradictions for just the requested PandaScore IDs."""
+    ids = {ident for value in match_ids if (ident := _pandascore_id(value)) is not None}
+    path = Path(db_path)
+    if not ids or not path.is_file():
+        return set()
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as connection:
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                  "AND name='esports_shadow_fixture_invalidations'").fetchone() is None:
+                return set()  # pre-migration observation ledger
+            found = set()
+            requested = sorted(ids)
+            for offset in range(0, len(requested), 500):
+                chunk = requested[offset:offset + 500]
+                placeholders = ','.join('?' for _ in chunk)
+                found.update(row[0] for row in connection.execute(
+                    'SELECT match_id FROM esports_shadow_fixture_invalidations '
+                    f'WHERE match_id IN ({placeholders})', chunk))
+            return found
+    except (OSError, sqlite3.Error):
+        return ids  # don't display these rows if their active truth cannot be checked
+
+
+def _aware_start(value):
+    if not isinstance(value, str) or len(value) > 40:
+        return None
+    try:
+        clock = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        return clock.astimezone(timezone.utc) if clock.utcoffset() is not None else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def _fixture_revision_reason(frozen, observed, *, settlement=False):
+    current_teams = {_pandascore_id(observed.get(k)) for k in ('team1_id', 'team2_id')}
+    previous_teams = {_pandascore_id(frozen[k]) for k in ('team1_id', 'team2_id')}
+    if None in current_teams or None in previous_teams or len(current_teams) != 2 or len(previous_teams) != 2:
+        return None
+    if current_teams != previous_teams:
+        return 'participants'
+    series = observed.get('series_type')
+    if type(series) is int and 0 < series <= 99 and series != frozen['series_type']:
+        return 'series_format'
+    # The announced kickoff and evolving begin_at are distinct. Compare each
+    # only against its own frozen field, never against the actual start.
+    prior = _aware_start(frozen['provider_scheduled_at' if settlement else 'scheduled_at'])
+    next_ = _aware_start(observed.get('scheduled_at' if settlement else 'begin_at'))
+    if prior is not None and next_ is not None and next_ != prior:
+        return 'kickoff'
+    return None
+
+
+def _record_fixture_invalidation(connection, match_id, observed_at, reason):
+    changed = connection.execute(
+        'INSERT OR IGNORE INTO esports_shadow_fixture_invalidations '
+        '(match_id, observed_at, reason) SELECT match_id, ?, ? FROM esports_shadow_predictions '
+        'WHERE match_id = ? AND settled = 0', (observed_at.isoformat(), reason, match_id))
+    return changed.rowcount
+
+
+def _check_existing_fixture(connection, match, match_id, observed_at):
+    existing = connection.execute(
+        'SELECT team1_id, team2_id, series_type, scheduled_at, settled '
+        'FROM esports_shadow_predictions WHERE match_id = ?', (match_id,),
+    ).fetchone()
+    if existing is None:
+        return False
+    if not existing['settled'] and (reason := _fixture_revision_reason(existing, match)):
+        _record_fixture_invalidation(connection, match_id, observed_at, reason)
+    return True
+
+
 def _last_five_from_original(match: Dict[str, Any], original: dict) -> Optional[tuple[int, int, str]]:
     """Use the exact raw history positions consumed by this same model call."""
     consumed = original.get("consumed")
@@ -171,7 +270,7 @@ class EsportsShadowLog:
         connection.row_factory = sqlite3.Row
         return connection
 
-    def log_predictions(self, matches: List[Dict[str, Any]]) -> int:
+    def log_predictions(self, matches: List[Dict[str, Any]], *, fixture_observations=()) -> int:
         """Log model candidates for matches; first observation per match wins.
 
         Pre-match discipline: only matches the provider reports as
@@ -185,6 +284,13 @@ class EsportsShadowLog:
         with closing(self._connect()) as connection:
             connection.execute(_FORM_SCHEMA)
             connection.execute(_CUSTOMER_FACTS_SCHEMA)
+            connection.execute(PAIR_SCHEMA)
+            connection.execute(_INVALIDATION_SCHEMA)
+            connection.execute(_ANNOUNCED_KICKOFF_SCHEMA)
+            for fixture in fixture_observations:
+                if (isinstance(fixture, dict) and fixture.get('status') == 'upcoming'
+                        and (match_id := _pandascore_id(fixture.get('id'))) is not None):
+                    _check_existing_fixture(connection, fixture, match_id, observed_at)
             for match in matches or []:
                 if not isinstance(match, dict):
                     continue
@@ -205,8 +311,10 @@ class EsportsShadowLog:
                 if (
                     not isinstance(match_id, int)
                     or isinstance(match_id, bool)
-                    or match_id <= 0
+                    or not 0 < match_id < 2**63
                 ):
+                    continue
+                if _check_existing_fixture(connection, match, match_id, observed_at):
                     continue
                 captured = esports_match_winner_candidate(match, now=observed_at, capture_original=True)
                 candidate = captured["candidate"]
@@ -270,11 +378,16 @@ class EsportsShadowLog:
                         ESPORTS_MODEL_VERSION,
                     ),
                 )
+                if cursor.rowcount == 1 and (clock := _aware_start(match.get('provider_scheduled_at'))) is not None:
+                    connection.execute('INSERT INTO esports_shadow_announced_kickoffs VALUES (?, ?)',
+                                       (match_id, clock.isoformat()))
                 if cursor.rowcount == 1 and last_five is not None:
                     connection.execute(
                         "INSERT INTO esports_shadow_form VALUES (?, ?, ?, ?, ?)",
                         (match_id, now, last_five[2], last_five[0], last_five[1]),
                     )
+                    record_pair(connection, match_id=match_id, logged_at=now,
+                                source_input_hash=last_five[2], original=captured["original"])
                     recent = esports_recent_facts(match, original)
                     if recent is not None:
                         connection.execute(
@@ -310,6 +423,8 @@ class EsportsShadowLog:
         now = now.astimezone(timezone.utc)
         self.settlement_diagnostics = {"checked": 0, "fetch_errors": 0, "pending": 0}
         with closing(self._connect()) as connection:
+            connection.execute(_INVALIDATION_SCHEMA)
+            connection.execute(_ANNOUNCED_KICKOFF_SCHEMA)
             self.settlement_diagnostics['identity_unverifiable'] = connection.execute(
                 f'SELECT COUNT(*) FROM esports_shadow_predictions WHERE settled=0 AND NOT ({_SETTLEMENT_IDENTITY_SQL})'
             ).fetchone()[0]
@@ -317,11 +432,13 @@ class EsportsShadowLog:
                 f"""
                 SELECT match_id, selected_team_id, series_type, score1, score2,
                        team1_id, team2_id, logged_at, last_checked_at,
-                       check_attempts
+                       check_attempts, (SELECT k.provider_scheduled_at FROM esports_shadow_announced_kickoffs k
+                           WHERE k.match_id=esports_shadow_predictions.match_id) AS provider_scheduled_at
                 FROM esports_shadow_predictions
                 WHERE settled = 0
                     AND julianday(scheduled_at) <= julianday(?)
                     AND ({_SETTLEMENT_IDENTITY_SQL})
+                    AND {_NOT_SUPERSEDED}
                 ORDER BY
                     julianday(COALESCE(last_checked_at, logged_at)) ASC,
                     match_id ASC
@@ -344,6 +461,14 @@ class EsportsShadowLog:
                     result = {}
                 winner_id = result.get("winner_team_id")
                 termination = str(result.get("termination") or "").strip().casefold()
+                if termination in {'normal', 'cancelled', 'forfeit'} and (
+                    reason := _fixture_revision_reason(row, result, settlement=True)
+                ):
+                    self.settlement_diagnostics['superseded'] = (
+                        self.settlement_diagnostics.get('superseded', 0)
+                        + _record_fixture_invalidation(connection, row['match_id'], observed_at, reason))
+                    connection.commit()
+                    continue
                 result_team1_id = result.get("team1_id")
                 result_team2_id = result.get("team2_id")
                 frozen_team1_id = row["team1_id"]
@@ -373,12 +498,12 @@ class EsportsShadowLog:
                         )
                     if valid_void:
                         cursor = connection.execute(
-                            """
+                            f"""
                             UPDATE esports_shadow_predictions
                             SET settled = 1, winner_team_id = ?, hit = NULL,
                                 settled_at = ?, termination = ?,
                                 final_score1 = NULL, final_score2 = NULL
-                            WHERE match_id = ? AND settled = 0
+                            WHERE match_id = ? AND settled = 0 AND {_NOT_SUPERSEDED}
                             """,
                             (
                                 winner_id if termination == "forfeit" else None,
@@ -436,11 +561,11 @@ class EsportsShadowLog:
                 if not valid_scores:
                     self.settlement_diagnostics["pending"] += 1
                     connection.execute(
-                        """
+                        f"""
                         UPDATE esports_shadow_predictions
                         SET last_checked_at = ?,
                             check_attempts = check_attempts + 1
-                        WHERE match_id = ? AND settled = 0
+                        WHERE match_id = ? AND settled = 0 AND {_NOT_SUPERSEDED}
                         """,
                         (observed_at.isoformat(), int(row["match_id"])),
                     )
@@ -448,11 +573,11 @@ class EsportsShadowLog:
                     continue
                 hit = 1 if winner_id == int(row["selected_team_id"]) else 0
                 cursor = connection.execute(
-                    """
+                    f"""
                     UPDATE esports_shadow_predictions
                     SET settled = 1, winner_team_id = ?, hit = ?, settled_at = ?,
                         termination = 'normal', final_score1 = ?, final_score2 = ?
-                    WHERE match_id = ? AND settled = 0
+                    WHERE match_id = ? AND settled = 0 AND {_NOT_SUPERSEDED}
                     """,
                     (
                         winner_id,
@@ -547,6 +672,18 @@ class EsportsShadowLog:
             "model_version": version,
         }
 
+    def superseded_fixture_count(self, model_version=ESPORTS_MODEL_VERSION):
+        """Operational count, separate from frozen prediction/calibration rows."""
+        with closing(self._connect()) as connection:
+            if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                      "AND name='esports_shadow_fixture_invalidations'").fetchone():
+                return 0
+            return connection.execute(
+                'SELECT COUNT(*) FROM esports_shadow_fixture_invalidations i '
+                'JOIN esports_shadow_predictions p ON p.match_id=i.match_id '
+                "WHERE p.status='upcoming' AND p.settled=0 AND p.model_version=?", (model_version,)
+            ).fetchone()[0]
+
     def release_status(self) -> Dict[str, Any]:
         summary = self.summary()
         settled = int(summary["settled"])
@@ -604,18 +741,21 @@ def run_shadow_scan(
     # Live results are ineligible for this pre-match calibration log. Use the
     # regular discovery budget for upcoming fixtures on both Wettfinder days.
     matches = scanner.get_wettfinder_matches("all") if scanner.api_key else []
-    logged = log.log_predictions(matches)
+    logged = log.log_predictions(matches, fixture_observations=getattr(scanner, 'wettfinder_fixture_observations', ()))
     settled = log.settle_open(
         _pandascore_result_fetcher(scanner),
         max_calls=max_settle_calls,
     )
     summary = log.summary()
+    superseded = log.superseded_fixture_count()
     summary.update(
         {
             "run_at": datetime.now(timezone.utc).isoformat(),
             "scanned_matches": len(matches),
             "logged_new": logged,
             "settled_new": settled,
+            "superseded": superseded,
+            "open_eligible": max(0, summary['open'] - superseded),
             "settlement": dict(log.settlement_diagnostics),
             "errors": dict(scanner.errors),
         }
