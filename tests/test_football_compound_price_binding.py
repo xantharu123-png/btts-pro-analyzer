@@ -1,0 +1,184 @@
+from datetime import timedelta
+
+import pytest
+
+import market_consensus as prices
+from riskobet_domain import stable_event_key
+from tests.test_football_quote_pagination import NOW, START, candidate, entry, page, serve
+
+
+def compound(key, **changes):
+    return dict(candidate_id=f'compound:42:{key}', fixture_id=42, home_id=421, away_id=422,
+                scheduled_start=START, market_key=key) | changes
+
+
+def with_combo(name, value, *, odd='2.40', extra_value=None, **kwargs):
+    payload = entry(market='btts', **kwargs)
+    values = [{'value': value, 'odd': odd} | (extra_value or {})]
+    # The parser must not assign semantics to this synthetic provider ID.
+    payload['bookmakers'][0]['bets'].append(dict(id=908, name=name, values=values))
+    return payload
+
+
+BTTS = 'Match Result & Both Teams To Score (90 Minutes)'
+TOTAL = 'Result and Goals Over/Under (Full Time)'
+RANGE = 'Full Time Result & Total Goals Range'
+
+
+@pytest.mark.parametrize('market,name,value', [
+    ('RESULT_BTTS_1_YES', BTTS, 'Home & Yes'),
+    ('RESULT_BTTS_X_NO', BTTS, 'Draw and No'),
+    ('RESULT_BTTS_2_YES', BTTS, 'Away + Yes'),
+    ('RESULT_TOTAL_1X_UNDER_3_5', TOTAL, 'Home/Draw and Under 3,5'),
+    ('RESULT_TOTAL_X2_UNDER_3_5', TOTAL, 'Draw/Away & Under 3.5'),
+    ('RESULT_TOTAL_12_OVER_1_5', TOTAL, 'Home/Away & Over 1.5'),
+    ('RESULT_RANGE_X_2_2', RANGE, 'Draw and Exactly 2 Goals'),
+    ('RESULT_RANGE_1_2_4', RANGE, 'Home & 2–4 Goals'),
+    ('RESULT_RANGE_2_7_PLUS', RANGE, 'Away & 7+ Goals'),
+])
+def test_exact_full_time_combination_reuses_complete_native_pages(monkeypatch, market, name, value):
+    target = compound(market)
+    restore = compound(market, candidate_id='coverage-only-different-fixture', fixture_id=55)
+    older = NOW-timedelta(hours=3)
+    calls = serve(monkeypatch, {
+        1: page(1, 2, with_combo(name, value, book=1, odd='1.60', updated=older)),
+        2: page(2, 2, with_combo(name, value, book=2, odd='2.40')),
+    })
+    supplemental = {}
+    quotes, errors = prices.fetch_football_consensus('secret', [candidate('BTTS_YES')], now=NOW,
+        compound_targets=[target, restore], compound_quotes=supplemental)
+    assert calls == [{'fixture': 42}, {'fixture': 42, 'page': 2}]
+    assert not errors and len(quotes) == 1
+    assert supplemental == {target['candidate_id']: {
+        'fixture_id': 42, 'home_id': 421, 'away_id': 422, 'scheduled_start': START,
+        'market_key': market, 'odds': 2.0, 'observed_at': older.isoformat(), 'fetched_at': NOW.isoformat()}}
+
+
+@pytest.mark.parametrize('name,value', [
+    ('Match Result & Both Teams To Score', 'Home & Yes'), # No scope proof
+    ('First Half Result & Both Teams To Score (90 Minutes)', 'Home & Yes'),
+    ('Match Result & Both Teams To Score (including penalties)', 'Home & Yes'),
+    ('Result or Both Teams To Score (90 Minutes)', 'Home & Yes'),
+    ('Both Teams Score', 'Yes'),
+    (BTTS, 'Home or Yes'), (BTTS, 'Home/Yes'), (BTTS, 'Home & No'),
+    (BTTS, 'Away & Yes'), (BTTS, 'Other'), (BTTS, 'Home & Yes (First Half)'),
+    (TOTAL, 'Home & Over 2.5'), (RANGE, 'Home & 2–4 Goals'),
+])
+def test_inexact_family_side_boolean_or_period_is_never_a_price(monkeypatch, name, value):
+    calls = serve(monkeypatch, {1: page(1, 1, with_combo(name, value))})
+    supplemental = {}
+    quotes, errors = prices.fetch_football_consensus('secret', [candidate('BTTS_YES')], now=NOW,
+        compound_targets=[compound('RESULT_BTTS_1_YES')], compound_quotes=supplemental)
+    assert len(calls) == 1 and len(quotes) == 1 and not errors and not supplemental
+
+
+@pytest.mark.parametrize('mutate', ['period', 'push', 'line', 'range', 'tail', 'other', 'teams', 'start',
+                                    'candidate_roles', 'body_role_conflict', 'book_state', 'ambiguous_odds'])
+def test_compound_prices_cannot_cross_clocks_roles_or_line_rules(monkeypatch, mutate):
+    row = compound('RESULT_TOTAL_1_OVER_2_5')
+    name, value = TOTAL, 'Home & Over 2.5'
+    if mutate == 'period': name = 'Result & Team Goals Over/Under (Full Time)'
+    if mutate == 'push': value = 'Home & Over 2'
+    if mutate == 'line': value = 'Home & Over 3.5'
+    if mutate == 'range': name, value = RANGE, 'Home & 1-3 Goals'
+    if mutate == 'tail': name, value = RANGE, 'Home & 7+'
+    if mutate == 'other': value = 'Home & Other'
+    native = with_combo(name, value)
+    if mutate == 'teams':
+        native['teams'] = {'home': {'id': 422}, 'away': {'id': 421}}
+    if mutate == 'start': native['fixture']['date'] = '2030-01-01T16:02:00+00:00'
+    if mutate == 'candidate_roles': row.update(home_id=422, away_id=421)
+    if mutate == 'book_state': native['bookmakers'][0]['suspended'] = True
+    if mutate == 'ambiguous_odds':
+        native['bookmakers'][0]['bets'][1]['values'].append(dict(value=value, odd='3.14'))
+    ordinary = [candidate('BTTS_YES')]
+    if mutate == 'body_role_conflict':
+        ordinary.append({**ordinary[0], 'candidate_id': 'conflicting-legacy-role', 'home_id': 999})
+    serve(monkeypatch, {1: page(1, 1, native)})
+    supplemental = {}
+    prices.fetch_football_consensus('secret', ordinary, now=NOW,
+        compound_targets=[row], compound_quotes=supplemental)
+    assert not supplemental
+
+
+def test_only_existing_complete_fixture_fetches_may_fill_compound_sidecar(monkeypatch):
+    first_page = page(1, 2, with_combo(BTTS, 'Home & Yes'))
+    broken = page(2, 2)
+    broken['errors'] = {'paused': 'synthetic'}
+    calls = serve(monkeypatch, {1: first_page, 2: broken})
+    supplemental = {}
+    row = compound('RESULT_BTTS_1_YES')
+    prices.fetch_football_consensus('secret', [], now=NOW,
+        compound_targets=[row], compound_quotes=supplemental)
+    assert not calls and not supplemental
+    quotes, errors = prices.fetch_football_consensus('secret', [candidate('BTTS_YES')], now=NOW,
+        compound_targets=[row], compound_quotes=supplemental)
+    assert len(calls) == 2 and quotes and errors and not supplemental
+
+
+@pytest.mark.parametrize("defect", ["future_update", "stale_update", "timestamp_conflict", "not_regulation"])
+def test_prices_require_real_compatible_native_receipt_clocks(monkeypatch, defect):
+    native = with_combo(BTTS, "Home & Yes")
+    if defect == "future_update":
+        native["update"] = (NOW + timedelta(seconds=1)).isoformat()
+    elif defect == "stale_update":
+        native["update"] = (NOW - timedelta(hours=24, seconds=1)).isoformat()
+    elif defect == "timestamp_conflict":
+        native["fixture"]["timestamp"] = 10
+    elif defect == "not_regulation":
+        native["bookmakers"][0]["bets"][1]["period"] = "first half"
+    serve(monkeypatch, {1: page(1, 1, native)})
+    supplemental = {}
+    prices.fetch_football_consensus("secret", [candidate("BTTS_YES")], now=NOW,
+        compound_targets=[compound("RESULT_BTTS_1_YES")], compound_quotes=supplemental)
+    assert not supplemental
+
+
+def test_recent_suspension_does_not_resurrect_earlier_offer_from_same_book(monkeypatch):
+    old = with_combo(BTTS, "Home & Yes", updated=NOW - timedelta(hours=1))
+    suspended = with_combo(BTTS, "Home & Yes", extra_value={"suspended": True})
+    actual = with_combo(BTTS, "Home & Yes", odd="1.19", book=2)
+    serve(monkeypatch, {1: page(1, 2, old, actual), 2: page(2, 2, suspended)})
+    supplemental = {}
+    row = compound("RESULT_BTTS_1_YES")
+    prices.fetch_football_consensus("secret", [candidate("BTTS_YES")], now=NOW,
+        compound_targets=[row], compound_quotes=supplemental)
+    assert supplemental[row["candidate_id"]]["odds"] == pytest.approx(1.19)
+    assert supplemental[row["candidate_id"]]["observed_at"] == NOW.isoformat()
+
+
+@pytest.mark.parametrize("defect", [None, "wrong_start", "wrong_teams", "wrong_event", "ambiguous_roles",
+                                    "missing_anchor", "fake_price_target", "fake_model_target"])
+def test_joining_scheduled_risk_price_only_rows_cannot_erase_or_fake_a_model_binding(monkeypatch, defect):
+    anchor = candidate("BTTS_YES") | dict(home_team="Malmö", away_team="New Town FC")
+    identifier = "price:candidate_" + 64 * "a"
+    extra = dict(source="football_challenge", sport="Fussball", fixture_id=42, scheduled_start=START,
+                 home_team="Malmo", away_team="New  Town FC", key=identifier, candidate_id=identifier,
+                 event_identity=stable_event_key("football", "api-football", "42"), market_key="RESULT_AWAY",
+                 status="PRICE_REQUIRED")
+    rows = [anchor, extra]
+    if defect == "wrong_start":
+        extra["scheduled_start"] = "2030-01-01T16:02:00+00:00"
+    elif defect == "wrong_teams":
+        extra["home_team"], extra["away_team"] = extra["away_team"], extra["home_team"]
+    elif defect == "wrong_event":
+        extra["event_identity"] = stable_event_key("football", "api-football", "43")
+    elif defect == "ambiguous_roles":
+        extra["home_team_id"] = 999
+    elif defect == "missing_anchor":
+        rows.pop(0)
+    elif defect == "fake_price_target":
+        extra.update(key="arbitrary", candidate_id="arbitrary")
+    elif defect == "fake_model_target":
+        extra["probability"] = 0.8
+    calls = serve(monkeypatch, {1: page(1, 1, with_combo(BTTS, "Home & Yes"))})
+    supplemental = {}
+    row = compound("RESULT_BTTS_1_YES")
+    prices.fetch_football_consensus("secret", rows, now=NOW,
+        compound_targets=[row], compound_quotes=supplemental)
+    assert len(calls) == 1 and bool(supplemental) == (defect is None)
+
+
+def test_combination_mapping_does_not_change_legacy_price_targets():
+    assert prices.exact_market_target('RESULT_TOTAL_1X_UNDER_3_5') is None
+    assert prices.exact_market_target('RESULT_BTTS_1_YES') is None

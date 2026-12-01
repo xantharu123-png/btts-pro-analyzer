@@ -3053,6 +3053,202 @@ def _team_range_price_bounds(entries, receipts, candidates, *, fetched_at):
     return result
 
 
+_COMPOUND_MARKET_KEY = re.compile(
+    r"RESULT_(?:BTTS_(?:1|X|2|1X|12|X2)_(?:YES|NO)"
+    r"|TOTAL_(?:1|X|2|1X|12|X2)_(?:OVER|UNDER)_(?:0|[1-9][0-9]?)_5"
+    r"|RANGE_(?:[1X2]_(?:0|[1-9][0-9]?)_(?:0|[1-9][0-9]?)|[12]_7_PLUS))"
+)
+_COMPOUND_FULL_TIME = frozenset({"full time", "full-time", "90 minutes", "regulation time"})
+_COMPOUND_SIDES = {
+    "home": "1", "w1": "1", "1": "1", "draw": "X", "x": "X", "away": "2", "w2": "2", "2": "2",
+    "home/draw": "1X", "1x": "1X", "home/away": "12", "12": "12", "draw/away": "X2", "x2": "X2",
+}
+_COMPOUND_BET_NAMES = {
+    **dict.fromkeys(("result & both teams to score", "result & both teams score"), "BTTS"),
+    **dict.fromkeys(("result & goals over/under", "result & total goals over/under",
+                     "result & total over/under"), "TOTAL"),
+    **dict.fromkeys(("result & total goals range", "result & total goals by range"), "RANGE"),
+}
+
+
+def _compound_family(name: object) -> Optional[str]:
+    """Only explicit 90-minute scope and literal conjunction, never a guessed bet ID."""
+    label = _normalize(name)
+    for period in _COMPOUND_FULL_TIME:
+        if label.startswith(f"{period} "):
+            label = label[len(period) + 1:]
+            break
+        if label.endswith(f" ({period})"):
+            label = label[:-(len(period) + 3)]
+            break
+    else:
+        return None
+    label = re.sub(r"\s*(?:&)\s*|\s+and\s+", " & ", label)
+    return _COMPOUND_BET_NAMES.get(label.removeprefix("match "))
+
+
+def _compound_selection_key(family: str, value: object) -> Optional[str]:
+    parts = re.split(r"\s*&\s*|\s+(?:and|\+)\s+", _normalize(value), maxsplit=1)
+    if len(parts) != 2 or (side := _COMPOUND_SIDES.get(re.sub(r"\s*/\s*", "/", parts[0]))) is None:
+        return None
+    selection = parts[1]
+    if family == "BTTS" and selection in {"yes", "no"}:
+        return f"RESULT_BTTS_{side}_{selection.upper()}"
+    if family == "TOTAL":
+        line = re.fullmatch(r"(over|under) (0|[1-9][0-9]?)[.,]5(?: goals?)?", selection)
+        if line:
+            return f"RESULT_TOTAL_{side}_{line[1].upper()}_{line[2]}_5"
+    if family == "RANGE" and side in {"1", "X", "2"}:
+        interval = re.fullmatch(r"(0|[1-9][0-9]?)\s*[-–—]\s*(0|[1-9][0-9]?)(?: goals?)?", selection)
+        if interval and int(interval[1]) <= int(interval[2]):
+            return f"RESULT_RANGE_{side}_{interval[1]}_{interval[2]}"
+        exact = re.fullmatch(r"exactly (0|[1-9][0-9]?)(?: goals?)?", selection)
+        if exact:
+            return f"RESULT_RANGE_{side}_{exact[1]}_{exact[1]}"
+        if side != "X" and re.fullmatch(r"7\+(?: goals?)?", selection):
+            return f"RESULT_RANGE_{side}_7_PLUS"
+    return None
+
+
+def _compound_available(item: Mapping) -> bool:
+    return (all(flag not in item or item[flag] is False for flag in ("suspended", "blocked", "stopped"))
+            and ("active" not in item or item["active"] is True)
+            and ("period" not in item or _normalize(item["period"]) in _COMPOUND_FULL_TIME))
+
+
+def _compound_native_binding(entry: Mapping, binding: tuple[int, str, int, int]) -> bool:
+    fixture = entry["fixture"]
+    start = _parse_utc(binding[1])
+    if (_provider_fixture_start(fixture) != start
+            or ("date" in fixture and _parse_utc(fixture["date"]) != start)
+            or ("timestamp" in fixture and (
+                type(fixture["timestamp"]) is not int or fixture["timestamp"] != start.timestamp()
+            ))):
+        return False
+    # Native /odds normally omits team headers. When supplied they may never
+    # override the exact fixture ID and ordered same-provider candidate teams.
+    for record in (entry, fixture):
+        if "teams" not in record:
+            continue
+        roles = record["teams"]
+        if not isinstance(roles, Mapping):
+            return False
+        for side, team_id in zip(("home", "away"), binding[2:]):
+            team = roles.get(side)
+            if not isinstance(team, Mapping) or type(team.get("id")) is not int or team["id"] != team_id:
+                return False
+    return True
+
+
+def _compound_candidate_binding(candidates) -> Optional[tuple[int, str, int, int]]:
+    """One model-anchored binding; matching native RisikoBet price rows carry no roles."""
+    def names(row):
+        return tuple(_identity_name(_candidate_value(row, f"{side}_team")) for side in ("home", "away"))
+
+    anchors, extras = [], []
+    for row in candidates:
+        if _candidate_value(row, "source") != "football_challenge":
+            return None
+        if any(str(_candidate_value(row, field) or "").startswith("price:") for field in ("candidate_id", "key")):
+            extras.append(row)
+        else:
+            anchors.append(row)
+    bindings = {football_range_fixture_binding(row) for row in anchors}
+    if len(bindings) != 1 or None in bindings:
+        return None
+    binding = bindings.pop()
+    if not extras:
+        return binding
+    from riskobet_domain import stable_event_key
+
+    fixture, start, _, _ = binding
+    expected_event = stable_event_key("football", "api-football", str(fixture))
+    anchor_names = {names(row) for row in anchors}
+    risk_markets = {"RESULT_HOME", "RESULT_AWAY", "RESULT_DRAW", "DC_1X", "DC_X2",
+                    "HOME_OVER_0_5", "HOME_OVER_1_5", "AWAY_OVER_0_5", "AWAY_OVER_1_5"}
+    for row in extras:
+        identifier = _candidate_value(row, "candidate_id")
+        home, away = names(row)
+        if (not isinstance(identifier, str) or re.fullmatch(r"price:candidate_[0-9a-f]{64}", identifier) is None
+                or identifier != _candidate_value(row, "key")
+                or _candidate_value(row, "status") != "PRICE_REQUIRED"
+                or _normalize(_candidate_value(row, "sport")) not in {"football", "fussball", "fußball"}
+                or _candidate_value(row, "event_identity") != expected_event
+                or _candidate_value(row, "market_key") not in risk_markets
+                or _candidate_value(row, "fixture_id") != fixture
+                or _candidate_start(row) != _parse_utc(start)
+                or not home or not away or home == away or anchor_names != {(home, away)}
+                or any(_candidate_value(row, field) is not None for field in (
+                    "home_id", "away_id", "home_team_id", "away_team_id", "probability", "model_version",
+                ))):
+            return None
+    return binding
+
+
+def _football_compound_prices(entries, receipts, candidates, targets, *, fetched_at):
+    """Read exact actual offers from the existing complete pre-match fixture pages only."""
+    binding = _compound_candidate_binding(candidates)
+    if binding is None:
+        return {}
+    targets_by_key: dict[str, list[str]] = {}
+    for candidate in targets:
+        candidate_id = _candidate_value(candidate, "candidate_id")
+        market_key = _candidate_value(candidate, "market_key")
+        if (isinstance(candidate_id, str) and candidate_id.strip() == candidate_id and candidate_id
+                and isinstance(market_key, str) and _COMPOUND_MARKET_KEY.fullmatch(market_key)
+                and football_range_fixture_binding(candidate) == binding):
+            targets_by_key.setdefault(market_key, []).append(candidate_id)
+    if not targets_by_key:
+        return {}
+    kickoff = _parse_utc(binding[1])
+    # Keep only the latest provider snapshot per bookmaker and market. Same-
+    # clock contradictory duplicates or missing offers do not resurrect odds.
+    latest: dict[tuple[str, int], tuple[datetime, datetime, Optional[float]]] = {}
+    for entry, receipt in zip(entries, receipts):
+        if entry["fixture"]["id"] != binding[0]:
+            continue
+        if not _compound_native_binding(entry, binding):
+            return {}
+        observed = _parse_utc(entry.get("update"))
+        if (observed is None or not observed <= receipt <= fetched_at < kickoff
+                or fetched_at - observed > QUOTE_DISPLAY_MAX_AGE):
+            continue
+        for book in entry["bookmakers"]:
+            book_id = book.get("id")
+            if type(book_id) is not int or book_id <= 0 or _normalize(book.get("name")) in EXCLUDED_BOOKMAKERS:
+                continue
+            for bet in book["bets"]:
+                family = _compound_family(bet.get("name"))
+                if family is None:
+                    continue
+                for value in bet["values"]:
+                    key = _compound_selection_key(family, value.get("value"))
+                    if key not in targets_by_key:
+                        continue
+                    odd = None
+                    if all(_compound_available(item) for item in (entry, book, bet, value)):
+                        try:
+                            odd = validate_decimal_odds(value.get("odd"))
+                        except BettingMathError:
+                            pass
+                    previous = latest.get((key, book_id))
+                    if previous is None or observed > previous[0]:
+                        latest[(key, book_id)] = observed, receipt, odd
+                    elif observed == previous[0]:
+                        latest[(key, book_id)] = (
+                            observed, max(receipt, previous[1]), odd if odd == previous[2] else None)
+    result = {}
+    for key, identifiers in targets_by_key.items():
+        points = [point for (market, _), point in latest.items() if market == key and point[2] is not None]
+        if points:
+            offer = dict(fixture_id=binding[0], scheduled_start=binding[1], home_id=binding[2],
+                         away_id=binding[3], market_key=key, odds=median(point[2] for point in points),
+                         observed_at=min(point[0] for point in points).isoformat(),
+                         fetched_at=max(point[1] for point in points).isoformat())
+            result.update((identifier, offer.copy()) for identifier in identifiers)
+    return result
+
+
 def fetch_football_consensus(
     api_key: str,
     candidates: Iterable[object],
@@ -3062,13 +3258,16 @@ def fetch_football_consensus(
     diagnostics: Optional[MutableMapping[str, dict[str, Any]]] = None,
     deadline: Optional[float] = None,
     range_price_bounds: Optional[MutableMapping[tuple[int, str, str], dict]] = None,
+    compound_targets: Iterable[object] = (),
+    compound_quotes: Optional[MutableMapping[str, dict]] = None,
 ) -> tuple[dict[str, MarketConsensus], list[str]]:
     """Fetch and merge bounded native pages before calculating exact prices.
 
     A deadline defers only requests not yet started; the existing per-request
     timeout still bounds any in-flight call. Entirely deferred fixtures have no receipt clock.
     Partial pages can prove received offers, never an absent market/selection.
-    Optional team-range bounds are separate price evidence from complete pages only.
+    Optional team-range bounds and compound quotes use complete pages only.
+    Compound targets never add fixtures or any other provider calls.
     """
     current = _as_utc(now or datetime.now(timezone.utc))
     candidate_list = list(candidates)
@@ -3085,6 +3284,12 @@ def fetch_football_consensus(
         ):
             grouped.setdefault(fixture_id, []).append(candidate)
             _quote_diagnostic(diagnostics, [candidate], "UNKNOWN_NOT_RECEIVED")
+    compound_by_fixture = {}
+    if compound_quotes is not None:
+        for target in compound_targets:
+            fixture_id = _candidate_value(target, "fixture_id")
+            if type(fixture_id) is int and fixture_id in grouped:
+                compound_by_fixture.setdefault(fixture_id, []).append(target)
     quotes: dict[str, MarketConsensus] = {}
     errors: list[str] = []
     headers = {"x-apisports-key": str(api_key or "").strip()}
@@ -3200,6 +3405,10 @@ def fetch_football_consensus(
         if range_price_bounds is not None and fetched_at is not None and failure is None:
             range_price_bounds.update(_team_range_price_bounds(
                 entries, entry_receipts, fixture_candidates, fetched_at=fetched_at))
+        if (compound_quotes is not None and fetched_at is not None and failure is None
+                and (targets := compound_by_fixture.get(fixture_id))):
+            compound_quotes.update(_football_compound_prices(
+                entries, entry_receipts, fixture_candidates, targets, fetched_at=fetched_at))
         if failure is not None:
             deferred = failure == "DEADLINE"
             if not deferred:

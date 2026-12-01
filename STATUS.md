@@ -6,6 +6,14 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 01.12.2026
 
+[Fußball-Kombimärkte](docs/audits/2026-12-01-fussball-kombimaerkte.md):
+98 definierte Resultat-Kombis werden im regulären Wettfinder-Lauf aus der
+vorhandenen Torverteilung berechnet und getrennt je Spiel als Modellübersicht
+angezeigt. Echte Preise nur bei exakter Bindung und ab 1,20; keine zusätzlichen
+Abrufe und keine Aufwertung zu Tipps ohne getrennten Qualitätsnachweis.
+
+### Abrechnung und Marktbindung vom 01.12.2026
+
 [Abrechnung und Marktbindung](docs/audits/2026-12-01-sportabrechnung.md):
 Torbereichspreise bleiben an Termin und Teamrollen gebunden; der N1-Import
 verwechselt Einzelmärkte nicht mit Resultat-Kombis. Defekte Tenniszeilen

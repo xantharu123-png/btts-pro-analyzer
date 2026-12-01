@@ -617,6 +617,50 @@ COUNT_MARKET_KINDS = {"corner_total", "team_corners", "yellow_total", "team_yell
 GOAL_MARKET_SPECS = tuple(spec for spec in LEGACY_MARKET_SPECS if spec.kind not in COUNT_MARKET_KINDS)
 GOAL_PROJECTION_MARKET_SPECS = tuple(spec for spec in MARKET_SPECS if spec.kind not in COUNT_MARKET_KINDS)
 
+def _supplemental_market_specs() -> tuple[MarketSpec, ...]:
+    """Only the named 90-minute combos, separate from fitting and ticket selection."""
+    side_labels = {"1": "W1", "X": "X", "2": "W2", "1X": "1X", "12": "12", "X2": "X2"}
+    specs = []
+    for side, label in side_labels.items():
+        for outcome, german in (("yes", "Ja"), ("no", "Nein")):
+            specs.append(MarketSpec(f"RESULT_BTTS_{side}_{outcome.upper()}", "Resultat & Beide Teams treffen",
+                                    f"{label} und {german}", "result_btts", side=f"{side}_{outcome}"))
+        for whole_line in (1, 2, 3, 4):
+            for direction, german in (("over", "Über"), ("under", "Unter")):
+                key = f"RESULT_TOTAL_{side}_{direction.upper()}_{whole_line}_5"
+                if key not in MARKET_BY_KEY:
+                    specs.append(MarketSpec(key, f"Resultat & Gesamttore {whole_line},5",
+                                            f"{label} und {german} {whole_line},5", "result_total",
+                                            side=f"{side}_{direction}", threshold=whole_line + .5))
+    interval = "Resultat & Gesamttore (Verlängertes Intervall)"
+    for side in ("1", "X", "2"):
+        label = side_labels[side]
+        ranges = (((2, 2), (2, 4), (2, 6), (4, 4), (4, 6), (6, 6)) if side == "X" else
+                  ((low, high) for low in range(1, 6) for high in range(low + 1, 7)))
+        for low, high in ranges:
+            selection = f"genau {low}" if low == high else f"{low}–{high}"
+            specs.append(MarketSpec(f"RESULT_RANGE_{side}_{low}_{high}", interval,
+                                    f"{label} und {selection} Tore", "result_range",
+                                    side=side, low=low, high=high))
+        if side != "X":
+            specs.append(MarketSpec(f"RESULT_RANGE_{side}_7_PLUS", interval, f"{label} und 7+ Tore",
+                                    "result_range", side=side, low=7))
+    return tuple(specs)
+
+
+SUPPLEMENTAL_MARKET_SPECS = _supplemental_market_specs()
+SUPPLEMENTAL_MARKET_BY_KEY = {spec.key: spec for spec in SUPPLEMENTAL_MARKET_SPECS}
+COMPOUND_GOAL_MARKET_SPECS = tuple(spec for spec in MARKET_SPECS if spec.kind == "result_total") + SUPPLEMENTAL_MARKET_SPECS
+_COMPOUND_GOAL_BY_KEY = {spec.key: spec for spec in COMPOUND_GOAL_MARKET_SPECS}
+
+
+def market_spec_for_projection(key: object) -> Optional[MarketSpec]:
+    """The exact outcome definition; legacy fitting/admission still uses MARKET_BY_KEY."""
+    if not isinstance(key, str):
+        return None
+    return MARKET_BY_KEY.get(key) or SUPPLEMENTAL_MARKET_BY_KEY.get(key)
+
+
 # Broad safety lines are useful calibration outputs and often weak featured
 # cards.  In the normal Wettfinder this classification is presentation metadata
 # only; ``select_wettfinder_catalog`` never uses it as an eligibility gate.  The
@@ -889,6 +933,17 @@ def score_matrix(home_lambda: float, away_lambda: float, max_goals: int = 25,
     return {score: probability / mass for score, probability in matrix.items()}
 
 
+def _compound_result_matches(side: str, home: int, away: int) -> bool:
+    return {
+        "1": home > away,
+        "X": home == away,
+        "2": home < away,
+        "1X": home >= away,
+        "12": home != away,
+        "X2": home <= away,
+    }[side]
+
+
 def market_outcome(spec: MarketSpec, home_count: int, away_count: int) -> bool:
     """Settle a supported market on its two full-time count values."""
     if not isinstance(spec, MarketSpec):
@@ -927,13 +982,17 @@ def market_outcome(spec: MarketSpec, home_count: int, away_count: int) -> bool:
         goals = home_goals if spec.side == "home" else away_goals
         return int(spec.low) <= goals <= int(spec.high)
     if spec.kind == "result_total":
-        under = total < float(spec.threshold)
-        over = total > float(spec.threshold)
-        return {
-            "1X_under": home_goals >= away_goals and under,
-            "X2_under": home_goals <= away_goals and under,
-            "12_over": home_goals != away_goals and over,
-        }[str(spec.side)]
+        side, direction = str(spec.side).split("_", 1)
+        line_satisfied = {"under": total < float(spec.threshold), "over": total > float(spec.threshold)}[direction]
+        return line_satisfied and _compound_result_matches(side, home_goals, away_goals)
+    if spec.kind == "result_btts":
+        side, selection = str(spec.side).split("_", 1)
+        both_scored = home_goals > 0 and away_goals > 0
+        return (both_scored == {"yes": True, "no": False}[selection]
+                and _compound_result_matches(side, home_goals, away_goals))
+    if spec.kind == "result_range":
+        return (int(spec.low) <= total and (spec.high is None or total <= spec.high)
+                and _compound_result_matches(str(spec.side), home_goals, away_goals))
     if spec.kind == "mixed_or":
         over = total > float(spec.threshold)
         return {
@@ -957,8 +1016,8 @@ def markets_mutually_exclusive(left_key: str, right_key: str) -> bool:
     The grid extends beyond both definitions' thresholds, so the existing
     settlement rules decide conflicts instead of market-name heuristics.
     """
-    left = MARKET_BY_KEY.get(left_key)
-    right = MARKET_BY_KEY.get(right_key)
+    left = market_spec_for_projection(left_key)
+    right = market_spec_for_projection(right_key)
     if left is None or right is None or left_key == right_key:
         return False
 
@@ -975,6 +1034,7 @@ def markets_mutually_exclusive(left_key: str, right_key: str) -> bool:
         2,
         math.ceil(max(
             float(left.threshold or 0), float(right.threshold or 0),
+            float(left.low or 0), float(right.low or 0),
             float(left.high or 0), float(right.high or 0),
         )) + 2,
     )
@@ -1021,6 +1081,36 @@ def _market_probabilities(
         spec.key: sum(matrix[score] for score in mask)
         for spec, mask in zip(ordered_specs, masks)
     }
+
+
+def supplemental_goal_probabilities(model: object, *, keys: Iterable[str] | None = None) -> dict[str, float]:
+    """Project the successful active goal law onto these joint events; do not refit."""
+    value = model
+    for key in ("distribution_capture", "families", "goals", "active"):
+        if not isinstance(value, dict):
+            return {}
+        value = value.get(key)
+    if not isinstance(value, dict) or not isinstance(value.get("diagnostics"), dict):
+        return {}
+    cells = value.get("effective_cells")
+    if value["diagnostics"].get("success") is not True or not isinstance(cells, (tuple, list)) or not cells:
+        return {}
+    matrix = {}
+    for cell in cells:
+        if not isinstance(cell, (tuple, list)) or len(cell) != 3:
+            return {}
+        home, away, mass = cell
+        if (type(home) is not int or type(away) is not int or min(home, away) < 0
+                or type(mass) not in (int, float) or not 0.0 <= mass <= 1.0 or (home, away) in matrix):
+            return {}
+        matrix[home, away] = mass
+    if not math.isclose(math.fsum(matrix.values()), 1.0, rel_tol=0.0, abs_tol=1e-10):
+        return {}
+    specs = COMPOUND_GOAL_MARKET_SPECS if keys is None else tuple(
+        _COMPOUND_GOAL_BY_KEY[key] for key in dict.fromkeys(keys) if key in _COMPOUND_GOAL_BY_KEY)
+    projected = _market_probabilities(matrix, specs)
+    # The verified input may sum very slightly above one after normalization.
+    return {key: min(probability, 1.0) for key, probability in projected.items()}
 
 
 def _fixture_market_counts(
@@ -2945,6 +3035,38 @@ def _capture_form_comparison(callback, fixture, identity, model, *, model_scope,
               "with_form": with_form, "without_form": without_form})
 
 
+def _capture_supplemental_goals(callback, fixture, identity, model, *, model_scope, basis_version):
+    """A prematch projection of the very same law, never an admitted candidate."""
+    if basis_version != CHALLENGE_PREDICTION_VERSION or model.get("goal_model") != PRODUCTION_GOAL_MODEL:
+        return
+    native = fixture["fixture"]
+    status, goals = native.get("status"), fixture.get("goals", {})
+    if (not isinstance(status, dict) or status.get("short") != "NS" or status.get("elapsed") is not None
+            or not isinstance(goals, dict) or any(goals.get(side) is not None for side in ("home", "away"))):
+        return
+    raw_start = native.get("date")
+    if not isinstance(raw_start, str):
+        return
+    try:
+        kickoff = datetime.fromisoformat(raw_start.replace("Z", "+00:00"))
+        if kickoff.utcoffset() is None or kickoff != datetime.fromisoformat(identity["kickoff"]):
+            return
+        if "timestamp" in native and (type(native["timestamp"]) is not int or native["timestamp"] != kickoff.timestamp()):
+            return
+    except (ValueError, OverflowError, OSError):
+        return
+    modeled_at = datetime.now(timezone.utc)
+    if modeled_at >= kickoff:
+        return
+    probabilities = supplemental_goal_probabilities(model)
+    if not probabilities:
+        return
+    callback({"fixture_id": identity["fixture_id"], "league_id": identity["league_id"],
+              "home_id": identity["home_team_id"], "away_id": identity["away_team_id"],
+              "scheduled_start": identity["kickoff"], "modeled_at": modeled_at.isoformat(),
+              "model_version": basis_version, "model_scope": model_scope, "probabilities": probabilities})
+
+
 def build_fixture_candidates(
     fixture: dict[str, Any],
     league_history: Iterable[dict[str, Any]],
@@ -2961,6 +3083,7 @@ def build_fixture_candidates(
     goal_model: str = GOAL_MODEL_LEGACY,
     live_goal_prior_capture=None,
     form_comparison_capture=None,
+    supplemental_capture=None,
 ) -> list[ChallengeCandidate]:
     """Build price-independent candidates for one fixture.
 
@@ -3005,6 +3128,14 @@ def build_fixture_candidates(
         )
     if identity is None or model is None:
         return []
+
+    if (supplemental_capture is not None and candidate_profile == CANDIDATE_PROFILE_WETTFINDER
+            and goal_model == PRODUCTION_GOAL_MODEL):
+        try:
+            _capture_supplemental_goals(supplemental_capture, fixture, identity, model,
+                                        model_scope=model_scope, basis_version=basis_version)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Football supplemental projection failed (%s)", type(exc).__name__)
 
     if form_comparison_capture is not None and goal_model == PRODUCTION_GOAL_MODEL:
         try:
@@ -5019,6 +5150,7 @@ __all__ = [
     "CANDIDATE_PROFILE_CHALLENGE",
     "CANDIDATE_PROFILE_WETTFINDER",
     "ChallengeCandidate",
+    "COMPOUND_GOAL_MARKET_SPECS",
     "CROSS_LEG_MODEL_FACTOR",
     "DEFAULT_CHALLENGE_STAKE_FRACTION",
     "KELLY_REFERENCE_CAP",
@@ -5034,6 +5166,8 @@ __all__ = [
     "MODEL_SCOPE_SAME_COMPETITION",
     "QuotedTicket",
     "SAME_LEAGUE_MODEL_FACTOR",
+    "SUPPLEMENTAL_MARKET_BY_KEY",
+    "SUPPLEMENTAL_MARKET_SPECS",
     "TARGET_BALANCE",
     "TARGET_ODDS_MAX",
     "TARGET_ODDS_MIN",
@@ -5061,6 +5195,7 @@ __all__ = [
     "markets_mutually_exclusive",
     "market_is_basic_forecast",
     "market_probability",
+    "market_spec_for_projection",
     "score_matrix",
     "select_model_ticket",
     "select_quoted_ticket",
@@ -5070,6 +5205,7 @@ __all__ = [
     "select_forecast_shortlist",
     "select_basis_forecasts",
     "select_wettfinder_catalog",
+    "supplemental_goal_probabilities",
     "ticket_stake",
     "ticket_stake_passes_log_growth_gate",
     "ticket_stress_probability",

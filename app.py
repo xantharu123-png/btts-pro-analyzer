@@ -4821,7 +4821,7 @@ def _wettfinder_game_key(group) -> str:
     return 'wettfinder_v2_game_' + identity
 
 
-def _render_wettfinder_game(group, row_by_key, featured_keys) -> None:
+def _render_wettfinder_game(group, row_by_key, featured_keys, *, compound_records=None) -> None:
     """One game as an open RisikoBet-style card (owner 15.11.2026: Wettfinder „ganz wie RisikoBet“).
 
     Every shown market of the game is one flat row, the most probable first (owner decision 23.10.2026). The
@@ -4851,6 +4851,13 @@ def _render_wettfinder_game(group, row_by_key, featured_keys) -> None:
                 details_card = card
         if details_card is not None:
             _render_wettfinder_game_details(details_card, suffix)
+        if compound_records and display_lead is not None and display_lead.sport == 'Fußball':
+            from football_compound_publication import compound_fixture_identity, render_football_compound_html
+            packet = compound_records.get(compound_fixture_identity(vars(display_lead)))
+            if packet is not None and packet['model_version'] == display_lead.model_version:
+                html = render_football_compound_html(packet)
+                if html:
+                    st.markdown(html, unsafe_allow_html=True)
 
 
 def _render_wettfinder_game_details(card, suffix: str) -> None:
@@ -4878,7 +4885,8 @@ def _render_wettfinder_game_details(card, suffix: str) -> None:
                 st.markdown('\n\n'.join(plain_markdown(line) for line in lines))
 
 
-def _render_wettfinder_games(catalog, row_by_key, *, sport_filter: str, sort_mode=START_TIME, page_view=None):
+def _render_wettfinder_games(catalog, row_by_key, *, sport_filter: str, sort_mode=START_TIME, page_view=None,
+                            compound_records=None):
     featured_keys = {card.key for card in catalog.featured}
     groups = ordered_wettfinder_games(catalog, sort_mode)
     # Highlight membership is independent of chronological game order.
@@ -4912,7 +4920,8 @@ def _render_wettfinder_games(catalog, row_by_key, *, sport_filter: str, sort_mod
                     columns = st.columns(2)
                     for position, group in enumerate(visible[row_start:row_start + 2]):
                         with columns[position]:
-                            _render_wettfinder_game(group, row_by_key, featured_keys)
+                            _render_wettfinder_game(group, row_by_key, featured_keys,
+                                **({'compound_records': compound_records} if compound_records else {}))
             return page_event_lead_keys(visible)
     return ()
 
@@ -5085,8 +5094,15 @@ def _render_automated_daily_selection() -> None:
                 row_by_key = {card.key: (signal, card) for signal, card in rows}
                 row_by_key.update((card.key, (None, card)) for card in handball)
                 page_view = market_family if market_view else view if high_view else None
+                compound_records = {}
+                if status is not None and sport_filter in {'Alle', 'Fußball'}:
+                    from ev_signal_sources import AUTOMATED_WETTFINDER_PATH
+                    from football_compound_publication import FILENAME, load_football_compounds
+                    compound_records = load_football_compounds(AUTOMATED_WETTFINDER_PATH.with_name(FILENAME),
+                                                               status.generated_at, now=evaluation_now)
                 shown_leads = _render_wettfinder_games(catalog, row_by_key, sport_filter=sport_filter, sort_mode=sort_mode,
-                                                      **({'page_view': page_view} if page_view is not None else {}))
+                    **({'page_view': page_view} if page_view is not None else {}),
+                    **({'compound_records': compound_records} if compound_records else {}))
             if status is not None and not clock_only and not market_view and not handball_view:
                 from tip_publication import record_signal_catalog
                 selected_signals = {card.key: signal for signal, card in rows if not card.display_only}
