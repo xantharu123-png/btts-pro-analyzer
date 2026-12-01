@@ -11,6 +11,9 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 vorhandenen Torverteilung berechnet und getrennt je Spiel als Modellübersicht
 angezeigt. Echte Preise nur bei exakter Bindung und ab 1,20; keine zusätzlichen
 Abrufe und keine Aufwertung zu Tipps ohne getrennten Qualitätsnachweis.
+Ein ausdrücklich gestarteter erster Wettfinder-Lauf erzeugt die neue
+Kombimarkt-Datei auch dann, wenn Fußball für den Tag vor dem Release
+schon abgeschlossen war; Timer und Fehler-Wartezeit bleiben unverändert.
 
 ### Abrechnung und Marktbindung vom 01.12.2026
 

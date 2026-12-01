@@ -132,3 +132,33 @@ def test_wettfinder_card_uses_only_matching_model_revision(tmp_path, monkeypatch
                                      sport_filter='Alle', compound_records=records)
         count = sum('Kombimärkte – Modellübersicht' in html for html, _, _ in recording.markdown_calls)
         assert count == int(shows_compound)
+
+
+def test_completed_day_bootstraps_once_for_missing_compound_catalogue(tmp_path):
+    from challenge_engine import CHALLENGE_MARKET_CATALOG_SIGNATURE, CHALLENGE_PREDICTION_VERSION
+    from football_compound_publication import FILENAME
+    from wettfinder_automation import ALTERNATIVE_MARKET_LEAGUES, _publish_football_compounds, football_due
+
+    state = tmp_path / 'wettfinder_latest.json'
+    sidecar = state.with_name(FILENAME)
+    previous = dict(
+        search_date=NOW.date().isoformat(), status='completed',
+        last_attempt_at=(NOW - timedelta(hours=4)).isoformat(),
+        discovery_league_ids=sorted(ALTERNATIVE_MARKET_LEAGUES),
+        discovery_model_version=CHALLENGE_PREDICTION_VERSION,
+        discovery_market_catalog_signature=CHALLENGE_MARKET_CATALOG_SIGNATURE,
+    )
+    assert not football_due(previous, now=NOW).due
+    first = football_due(previous, now=NOW, initial_compound_publication=not sidecar.is_file())
+    assert first.due and first.reason == 'initial_compound_publication'
+    _publish_football_compounds(state, NOW, [], {}, now=NOW, allow_empty=True)
+    assert sidecar.is_file()  # Even zero modelled matches is a completed first publication.
+    assert not football_due(previous, now=NOW, initial_compound_publication=not sidecar.is_file()).due
+
+
+def test_compound_bootstrap_does_not_bypass_existing_retry_backoff():
+    from wettfinder_automation import football_due
+
+    previous = dict(search_date=NOW.date().isoformat(), status='degraded', last_attempt_at=NOW.isoformat())
+    due = football_due(previous, now=NOW, initial_compound_publication=True)
+    assert not due.due and due.reason == 'degraded_backoff'

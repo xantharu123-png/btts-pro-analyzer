@@ -285,6 +285,7 @@ def football_due(
     *,
     now: Optional[datetime] = None,
     search_date: Optional[date] = None,
+    initial_compound_publication: bool = False,
 ) -> FootballDueDecision:
     """Decide whether the once-per-target-date league discovery is due."""
     current = _utc(now)
@@ -327,6 +328,8 @@ def football_due(
         return FootballDueDecision(True, "model_version_changed")
     if previous.get("discovery_market_catalog_signature") != CHALLENGE_MARKET_CATALOG_SIGNATURE:
         return FootballDueDecision(True, "market_catalog_changed")
+    if initial_compound_publication:
+        return FootballDueDecision(True, "initial_compound_publication")
 
     return FootballDueDecision(
         False,
@@ -2688,8 +2691,8 @@ def _compound_quote_options(packets, rows, quotes, *, now):
     return {'compound_targets': targets, 'compound_quotes': quotes} if targets else {}
 
 
-def _publish_football_compounds(state_path, publication, packets, quotes, *, now):
-    if not packets:
+def _publish_football_compounds(state_path, publication, packets, quotes, *, now, allow_empty=False):
+    if not packets and not allow_empty:
         return
     from football_compound_publication import FILENAME, write_football_compounds
     try:
@@ -4329,7 +4332,20 @@ def run_wettfinder(
     prior_price_checks = previous.get("price_check_attempts", {})
     prior_price_checks = prior_price_checks if isinstance(prior_price_checks, dict) else {}
     previous_football = previous.get("football")
-    due = football_due(previous_football, now=current, search_date=target)
+    compound_capture_enabled = production_state and not force_football and football_scanner is None
+    compound_path = None
+    if compound_capture_enabled:
+        from football_compound_publication import FILENAME
+        compound_path = Path(state_path).with_name(FILENAME)
+    # A manual start after the first deployment must not reuse a football pool
+    # from before the separate compound catalogue existed. Existing timers and
+    # degraded-discovery retry rules are unchanged.
+    initial_compound_publication = (
+        compound_path is not None and _parse_iso(previous.get('generated_at')) is not None
+        and not compound_path.is_file()
+    )
+    due = football_due(previous_football, now=current, search_date=target,
+                       initial_compound_publication=initial_compound_publication)
     if previous and (
         previous.get("version") != AUTOMATION_VERSION
         or previous.get("betting_policy_version") != BETTING_POLICY_VERSION
@@ -4355,11 +4371,11 @@ def run_wettfinder(
     form_comparison_pairs = []
     compound_packets, compound_quotes = [], {}
     compound_options = ({'supplemental_capture': compound_packets.append}
-                        if production_state and not force_football and football_scanner is None else {})
+                        if compound_capture_enabled else {})
     if compound_options and previous.get('generated_at'):
-        from football_compound_publication import FILENAME, load_football_compounds
+        from football_compound_publication import load_football_compounds
         compound_packets.extend(load_football_compounds(
-            Path(state_path).with_name(FILENAME), previous['generated_at'], now=current
+            compound_path, previous['generated_at'], now=current
         ).values())
     form_comparison_options = (
         {"form_comparison_capture": form_comparison_pairs.append}
@@ -5623,7 +5639,9 @@ def run_wettfinder(
         stage('forecast_publication_next_day', write_state, document, state_path)
         if production_state:
             _publish_football_compounds(state_path, document['generated_at'], compound_packets, compound_quotes,
-                                        now=current if fixed_now else _utc(runtime_clock()))
+                                        now=current if fixed_now else _utc(runtime_clock()),
+                                        allow_empty=compound_capture_enabled and
+                                        document['sources']['football']['status'] == 'completed')
             # Tomorrow can move today's cards across a page boundary. The final
             # appearance report below only changes diagnostics, not the list.
             _record_visible_default_leads(state_path, now=current if fixed_now else None)

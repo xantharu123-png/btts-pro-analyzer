@@ -28,5 +28,8 @@
   und den Transport vom bestehenden Quotenlauf zur Spielkarte. Neue Kategorien
   haben damit noch keinen historischen Nachweis mit echten, zeitgleich passenden
   Preisen: Die Zusatzübersicht ist keine Rendite- oder Tippfreigabe.
-- Erste echte Einträge entstehen im regulären Wettfinder-Lauf. Keine rückwirkende
+- Erste echte Einträge entstehen im bestehenden Wettfinder-Dienst: Im normalen
+  Tageslauf oder nach einem manuell gestarteten Lauf, der ein noch fehlendes
+  Kombimarkt-Artefakt einmalig aufbaut, ohne ältere Tagesdaten zu manipulieren.
+  Keine rückwirkende
   Ergänzung mit heutigen Preisen, kein zusätzlicher Scan und kein Backup.
