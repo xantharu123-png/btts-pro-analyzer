@@ -262,6 +262,99 @@ def test_result_total_accepts_only_exact_compound_selection_and_decimal_line():
             assert matches[target.key].quote.decimal_odds == odds
 
 
+_KICKOFF = (NOW + timedelta(hours=2)).isoformat()
+
+
+def _compound_matches(market, selection, *, offer_market=None, offer_selection=None,
+                      event='France vs Spain', context=None, start=_KICKOFF, line=None, offer_line=None):
+    target = N1ImportTarget(key='compound', sport='Fußball', event_name='France vs Spain',
+        market=market, selection=selection, participants=('France', 'Spain'),
+        scheduled_start=start, line=line)
+    heading, label = offer_market or market, offer_selection or selection
+    snapshot = parse_import_snapshot(_payload(_record(event=event, market=heading, selection=label,
+        context=context if context is not None else f'{event} {_KICKOFF} {heading} {label}',
+        line=offer_line, odds=2.82)), now=NOW)
+    return match_imported_quotes((target,), snapshot, now=NOW)
+
+
+@pytest.mark.parametrize('market,selection,offer_market,offer_selection', [
+    ('Resultat & Beide Teams treffen', 'W1 und Ja', 'Resultat & beide Teams treffen', '1 und Ja'),
+    ('Resultat & Beide Teams treffen', 'X und Nein', 'Resultat & beide Teams treffen (Reguläre Spielzeit)', 'X und Nein'),
+    ('Resultat & Beide Teams treffen', 'X2 und Ja', 'Doppelte Chance und beide Teams treffen', 'X2 und Ja'),
+    ('Resultat & Beide Teams treffen', '12 und Nein', 'Doppelte Chance und beide Teams treffen', '12 und Nein'),
+    ('Resultat & Gesamttore 4,5', 'W2 und Über 4,5', 'Resultat & Gesamttore 4.5', 'W2 und Über 4.5'),
+    ('Resultat & Gesamttore 2,5', 'X und Unter 2,5', 'Resultat und Gesamttore 2,5', 'X und Unter 2,5'),
+    ('Resultat & Gesamttore 1,5', 'W1 und Über 1,5', 'Resultat & Gesamttore 1,5', 'W1 und Über 1,5'),
+    ('Resultat & Gesamttore 2,5', '1X und Über 2,5', 'Doppelte Chance und Gesamttore 2,5', '1X und Über 2,5'),
+    ('Resultat & Gesamttore (Verlängertes Intervall)', 'W1 und 1–2 Tore', None, 'W1 und 1-2'),
+    ('Resultat & Gesamttore (Verlängertes Intervall)', 'W2 und 2–6 Tore', None, 'W2 und 2-6'),
+    ('Resultat & Gesamttore (Verlängertes Intervall)', 'X und 4–6 Tore', None, 'X und 4-6'),
+    ('Resultat & Gesamttore (Verlängertes Intervall)', 'X und genau 2 Tore', None, 'X und 2'),
+    ('Resultat & Gesamttore (Verlängertes Intervall)', 'X und genau 4 Tore', None, 'X und 4'),
+    ('Resultat & Gesamttore (Verlängertes Intervall)', 'X und genau 6 Tore', None, 'X und 6'),
+    ('Resultat & Gesamttore (Verlängertes Intervall)', 'W1 und 7+ Tore', None, 'W1 und Jede andere Anzahl (7+ Tore)'),
+    ('Resultat & Gesamttore (Verlängertes Intervall)', 'W2 und 7+ Tore', None, 'W2 und Jede andere Anzahl (7+ Tore)'),
+])
+def test_n1_compound_exact_heading_outcome_and_range(market, selection, offer_market, offer_selection):
+    found = _compound_matches(market, selection, offer_market=offer_market, offer_selection=offer_selection)
+    assert found['compound'].quote.decimal_odds == 2.82
+
+
+@pytest.mark.parametrize('override', [
+    {'offer_selection': 'W1 oder Ja'}, {'offer_selection': 'W1 und Nein'}, {'offer_selection': 'X und Ja'},
+    {'offer_selection': 'W1 und Ja oder X'}, {'offer_market': 'Beide Teams treffen'},
+    {'offer_market': 'Doppelte Chance und beide Teams treffen'},
+    {'offer_market': 'Erste Halbzeit: Resultat & beide Teams treffen'},
+    {'offer_market': 'Resultat & beide Teams treffen inkl. Verlängerung'},
+    {'event': 'Spain vs France'}, {'event': 'France Women vs Spain Women'}, {'event': ''}, {'start': None},
+    {'context': 'France vs Spain Resultat & beide Teams treffen W1 und Ja'},
+    {'context': 'France vs Spain 2026-08-06T20:31:00+00:00'},
+    {'context': 'France vs Spain 2026-08-06T20:30:00'},
+    {'context': f'France vs Spain {_KICKOFF} and another 2026-08-06T20:31:00+00:00'},
+])
+def test_new_compound_requires_exact_fixture_scope_connector_and_selection(override):
+    assert _compound_matches('Resultat & beide Teams treffen', 'W1 und Ja', **override) == {}
+
+
+def test_compound_accepts_equal_kickoff_in_different_timezone_and_explicit_team_separator():
+    matches = _compound_matches('Resultat & beide Teams treffen', 'W1 und Ja',
+        event='France – Spain', context='France – Spain 2026-08-06T22:30:00+02:00')
+    assert matches['compound'].quote.decimal_odds == 2.82
+
+
+def test_bound_legacy_result_total_cannot_match_reversed_teams_or_missing_clock():
+    market, selection = 'Resultat & Gesamttore 3,5', '1X und Unter 3,5'
+    assert _compound_matches(market, selection, event='Spain vs France') == {}
+    assert _compound_matches(market, selection, context='France vs Spain') == {}
+    assert _compound_matches(market, selection)['compound'].quote.decimal_odds == 2.82
+
+
+@pytest.mark.parametrize('offer_market,offer_selection,offer_line', [
+    ('Resultat & Gesamttore 3,5', 'W2 und Über 4,5', None),
+    ('Resultat & Gesamttore 4,5', 'W2 und Über 3,5', None),
+    ('Resultat & Gesamttore 4,5', 'W2 und Über 4,5', 3.5),
+    ('Resultat & Gesamttore 4,5', 'W2 oder Über 4,5', None),
+    ('Gesamttore 4,5', 'Über 4,5', None),
+])
+def test_n1_result_total_rejects_mismatched_scope_and_line(offer_market, offer_selection, offer_line):
+    assert _compound_matches('Resultat & Gesamttore 4,5', 'W2 und Über 4,5',
+        offer_market=offer_market, offer_selection=offer_selection, line=4.5, offer_line=offer_line) == {}
+
+
+@pytest.mark.parametrize('selection,offer_selection', [
+    ('X und genau 2 Tore', 'X und Jede andere Anzahl'),
+    ('X und genau 2 Tore', 'X und 2–4'), ('X und 2–4 Tore', 'X und 2'),
+    ('X und genau 4 Tore', 'X und 4-6'),
+    ('W1 und 7+ Tore', 'W1 und Jede andere Anzahl'),
+    ('W2 und 7+ Tore', 'W2 und Jede andere Anzahl (6+ Tore)'),
+    ('W1 und 1–2 Tore', 'W1 und 1:2'),
+    ('W1 und 1–2 Tore', 'W2 und 1-2'),
+])
+def test_n1_result_range_rejects_ambiguous_bucket_or_other_score_rule(selection, offer_selection):
+    assert _compound_matches('Resultat & Gesamttore (Verlängertes Intervall)', selection,
+        offer_selection=offer_selection) == {}
+
+
 def test_live_and_stale_prices_do_not_fill_prematch_target():
     target = N1ImportTarget(
         key="prematch",

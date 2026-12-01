@@ -2646,6 +2646,7 @@ def _default_football_scan(
     original_capture_limits=None,
     original_capture_budget=None,
     form_comparison_capture=None,
+    supplemental_capture=None,
 ) -> dict[str, Any]:
     if not config.api_football_key:
         raise RuntimeError("API_FOOTBALL_KEY is not configured")
@@ -2668,6 +2669,7 @@ def _default_football_scan(
             candidate_profile="wettfinder",
             **({"original_publication": publication} if publication is not None else {}),
             **({"form_comparison_capture": form_comparison_capture} if form_comparison_capture is not None else {}),
+            **({"supplemental_capture": supplemental_capture} if supplemental_capture is not None else {}),
         )
     if capture is not None:
         snapshot["context_capture"] = capture.report()
@@ -2676,6 +2678,24 @@ def _default_football_scan(
 
 
 _FORM_COMPARISON_DB = "football_form_comparison.db"
+
+
+def _compound_quote_options(packets, rows, quotes, *, now):
+    if not packets or quotes is None:
+        return {}
+    from football_compound_publication import compound_price_targets
+    targets = compound_price_targets(packets, rows, now=now)
+    return {'compound_targets': targets, 'compound_quotes': quotes} if targets else {}
+
+
+def _publish_football_compounds(state_path, publication, packets, quotes, *, now):
+    if not packets:
+        return
+    from football_compound_publication import FILENAME, write_football_compounds
+    try:
+        write_football_compounds(Path(state_path).with_name(FILENAME), publication, packets, quotes, now=now)
+    except (OSError, TypeError, ValueError) as exc:
+        logging.getLogger(__name__).warning('Compound-market publication failed (%s)', type(exc).__name__)
 
 
 def _publish_football_form_comparison(state_path, pairs, *, recorded_at):
@@ -4333,6 +4353,14 @@ def run_wettfinder(
         dict(previous_football) if isinstance(previous_football, dict) else {}
     )
     form_comparison_pairs = []
+    compound_packets, compound_quotes = [], {}
+    compound_options = ({'supplemental_capture': compound_packets.append}
+                        if production_state and not force_football and football_scanner is None else {})
+    if compound_options and previous.get('generated_at'):
+        from football_compound_publication import FILENAME, load_football_compounds
+        compound_packets.extend(load_football_compounds(
+            Path(state_path).with_name(FILENAME), previous['generated_at'], now=current
+        ).values())
     form_comparison_options = (
         {"form_comparison_capture": form_comparison_pairs.append}
         if production_state and not force_football and football_scanner is None else {}
@@ -4343,7 +4371,7 @@ def run_wettfinder(
             app_config = config or load_app_config()
             scanner = football_scanner or (
                 lambda scan_date: _default_football_scan(scan_date, app_config,
-                    **original_capture_options(app_config), **form_comparison_options)
+                    **original_capture_options(app_config), **form_comparison_options, **compound_options)
             )
             snapshot = stage('football_discovery', scanner, target)
             if not isinstance(snapshot, dict):
@@ -4674,6 +4702,7 @@ def run_wettfinder(
                 price_config.api_football_key, rows,
                 now=current if fixed_now else None, timeout=10,
                 diagnostics=football_quote_diagnostics,
+                **_compound_quote_options(compound_packets, rows, compound_quotes, now=current),
                 **({"range_price_bounds": football_range_price_bounds}
                    if football_range_price_bounds is not None else {}),
             )
@@ -5422,6 +5451,8 @@ def run_wettfinder(
                 document["football_next_day"] = carried
         stage('forecast_publication', write_state, document, state_path)
         if production_state:
+            _publish_football_compounds(state_path, document['generated_at'], compound_packets, compound_quotes,
+                                        now=current if fixed_now else _utc(runtime_clock()))
             # The receipts used to be the very last statement of the run. An error they do
             # not handle themselves must not cost tomorrow, the night-game evidence or the
             # background batch: it is kept and raised after the last write, so the exit
@@ -5455,7 +5486,7 @@ def run_wettfinder(
             next_target,
             rescan=force_football or due.due,
             scanner=football_scanner or (
-                lambda scan_date: _default_football_scan(scan_date, app_config)
+                lambda scan_date: _default_football_scan(scan_date, app_config, **compound_options)
             ),
             refresher=football_context_refresher or (
                 lambda pool, scan_date, checked_at: _default_football_context_refresh(
@@ -5591,6 +5622,8 @@ def run_wettfinder(
                 document["football_next_day"] = _live_only_football_state(next_day_state)
         stage('forecast_publication_next_day', write_state, document, state_path)
         if production_state:
+            _publish_football_compounds(state_path, document['generated_at'], compound_packets, compound_quotes,
+                                        now=current if fixed_now else _utc(runtime_clock()))
             # Tomorrow can move today's cards across a page boundary. The final
             # appearance report below only changes diagnostics, not the list.
             _record_visible_default_leads(state_path, now=current if fixed_now else None)
@@ -5842,7 +5875,7 @@ def _republish_floor_candidates(document: dict[str, Any], *, now: Optional[datet
 
 
 def _refresh_price_document(document, *, quote_sport, config, now, quote_loader=None,
-                            scheduled=False, extra_rows=()):
+                            scheduled=False, extra_rows=(), compound_packets=(), compound_quotes=None):
     """Mutate only price overlays in one unpublished snapshot."""
     from copy import deepcopy
     previous = deepcopy(document.get('model_candidates') or [])
@@ -5927,6 +5960,7 @@ def _refresh_price_document(document, *, quote_sport, config, now, quote_loader=
                 quotes, errors = fetch_football_consensus(
                     cfg.api_football_key or '', selected,
                     now=current if now is not None else None, timeout=10, diagnostics=diagnostics,
+                    **_compound_quote_options(compound_packets, selected, compound_quotes, now=current),
                     **({'range_price_bounds': football_range_price_bounds}
                        if football_range_price_bounds is not None else {}),
                     **({'deadline': monotonic()+240} if scheduled else {}))
@@ -6008,7 +6042,7 @@ def _refresh_price_document(document, *, quote_sport, config, now, quote_loader=
     return summary
 
 
-def _refresh_scheduled_prices(document, *, path, config, now):
+def _refresh_scheduled_prices(document, *, path, config, now, compound_packets=(), compound_quotes=None):
     """Observe the existing stored universe; no discovery, training or settlement."""
     current = _utc(now or datetime.now(timezone.utc))
     cfg = config or load_app_config()
@@ -6038,7 +6072,9 @@ def _refresh_scheduled_prices(document, *, path, config, now):
     for sport in ('football', 'tennis'):
         summaries[sport] = _refresh_price_document(document, quote_sport=sport, config=cfg,
             now=now, scheduled=True, extra_rows=[r for r in extras
-                if r['source'] == ('football_challenge' if sport == 'football' else 'tennis_shadow')])
+                if r['source'] == ('football_challenge' if sport == 'football' else 'tennis_shadow')],
+            **({'compound_packets': compound_packets, 'compound_quotes': compound_quotes}
+               if sport == 'football' and compound_packets else {}))
     document['candidates'] = []
     document['challenge_release_candidates'] = []
     document['riskobet_price_observations'] = extras
@@ -6207,11 +6243,19 @@ def refresh_prices_only(*, state_path=STATE_PATH, config=None, now=None, quote_l
             _require_price_worker_idle()
         original = path.read_bytes()
         document = json.loads(original)
+        compound_packets, compound_quotes = (), {}
+        if canonical and quote_sport in {'all', 'football'} and quote_loader is None:
+            from football_compound_publication import FILENAME, load_football_compounds
+            compound_packets = tuple(load_football_compounds(
+                path.with_name(FILENAME), document.get('generated_at'), now=_utc(now or datetime.now(timezone.utc))
+            ).values())
+        compound_options = ({'compound_packets': compound_packets, 'compound_quotes': compound_quotes}
+                            if compound_packets else {})
         if quote_sport == 'all':
-            summary = _refresh_scheduled_prices(document, path=path, config=config, now=now)
+            summary = _refresh_scheduled_prices(document, path=path, config=config, now=now, **compound_options)
         else:
             summary = _refresh_price_document(document, quote_sport=quote_sport, config=config,
-                now=now, quote_loader=quote_loader)
+                now=now, quote_loader=quote_loader, **compound_options)
         if canonical:
             _require_price_worker_idle()
         if path.read_bytes() != original:
@@ -6226,6 +6270,9 @@ def refresh_prices_only(*, state_path=STATE_PATH, config=None, now=None, quote_l
                 summary['closing_evidence'] = {'status': 'failed', 'error_type': type(exc).__name__}
                 summary['operational_errors'] = int(summary.get('operational_errors', summary.get('errors', 0))) + 1
         write_state(document, path)
+        if compound_quotes:
+            _publish_football_compounds(path, document['generated_at'], compound_packets, compound_quotes,
+                                        now=_utc(now or datetime.now(timezone.utc)))
         # Still under the publication lock, so the nightly run cannot overlap.
         if canonical:
             summary['lead_receipt'] = _record_visible_default_leads(path, now=now)

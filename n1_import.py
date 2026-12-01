@@ -306,6 +306,9 @@ def _participant_present(participant: str, haystack: str) -> bool:
 
 
 def _market_family(text: str) -> Optional[str]:
+    compound = _compound_heading(text)
+    if compound is not None:
+        return compound[0]
     normalized = normalize_text(text)
     if not normalized:
         return None
@@ -357,7 +360,8 @@ def _market_family(text: str) -> Optional[str]:
 
 
 def _target_family(target: N1ImportTarget) -> Optional[str]:
-    return _market_family(f"{target.market} {target.selection}")
+    heading = _compound_heading(target.market)
+    return heading[0] if heading is not None else _market_family(f"{target.market} {target.selection}")
 
 
 def _extract_numbers(value: str) -> tuple[float, ...]:
@@ -376,22 +380,107 @@ def _contains_token(text: str, token: str) -> bool:
     return re.search(rf"(?:^| ){re.escape(token)}(?: |$)", text) is not None
 
 
-def _result_total_selection(value: str) -> Optional[tuple[str, str, float]]:
-    text = unicodedata.normalize("NFKC", value).casefold().replace("ü", "u")
-    match = re.fullmatch(r"\s*(1x|x2|12)\s*(?:und|and|&)\s*"
-                         r"(uber|ueber|over|unter|under)\s*(\d{1,2}[.,]5)\s*", text)
-    if match is None:
-        return None
-    side, direction, threshold = match.groups()
-    return side, "under" if direction in {"unter", "under"} else "over", float(threshold.replace(",", "."))
-
-
-_RESULT_TOTAL_REGULATION = re.compile(
-    r"(?:resultat|result|doppelte chance|double chance)(?:\s+|\s*(?:und|and|&)\s*)"
-    r"(?:gesamttore|total(?: goals)?)(?:\s+(\d{1,2}(?:[.,]\d+)?))?"
-    r"(?:\s*\((?:reguläre spielzeit|regular time|full time|90 minuten|90 minutes)\))?",
-    re.IGNORECASE,
+_COMPOUND_FAMILIES = {"result_btts", "result_total", "result_range"}
+_RESULT_HEADER = r"(?P<base>resultat|result|endergebnis|1x2|doppelte chance|double chance)"
+_AND = r"(?:und|and|&)"
+_REGULATION_ONLY = r"(?:\s*\((?:reguläre spielzeit|regular time|full time|90 minuten|90 minutes)\))?"
+_TOTAL_LABEL = r"(?:gesamttore|total(?: goals)?)"
+_COMPOUND_HEADERS = (
+    ("result_btts", re.compile(_RESULT_HEADER + rf"\s*{_AND}\s*(?:beide teams treffen|both teams to score|btts)"
+                               + _REGULATION_ONLY)),
+    ("result_range", re.compile(_RESULT_HEADER + rf"\s*{_AND}\s*{_TOTAL_LABEL}"
+                                r"\s*\((?:verlängertes intervall|extended interval)\)" + _REGULATION_ONLY)),
+    ("result_total", re.compile(_RESULT_HEADER + rf"(?:\s+|\s*{_AND}\s*){_TOTAL_LABEL}"
+                                r"(?:\s+(?P<line>\d{1,2}(?:[.,]\d+)?))?" + _REGULATION_ONLY)),
 )
+_COMPOUND_SIDES = re.compile(rf"(w1|w2|1x|x2|12|1|2|x)\s*{_AND}\s*(.+)")
+_COMPOUND_DC = {"1x", "x2", "12"}
+_RESULT_TOTAL_LEGACY = {("1x", "under", 3.5), ("x2", "under", 3.5), ("12", "over", 1.5)}
+_LEGACY_TOTAL_HEADING = re.compile(
+    r"^(?:resultat gesamttore|result total|result and total|double chance and total|doppelte chance und gesamttore)\b"
+)
+_EXACT_EVENT_SPLIT = re.compile(r"\s+(?:vs\.?|v\.?|gegen|@|[-–—])\s+", re.IGNORECASE)
+_AWARE_START = r"20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})"
+
+
+def _compound_heading(value: str) -> Optional[tuple[str, bool, Optional[float]]]:
+    text = unicodedata.normalize("NFKC", value).casefold().strip()
+    for family, pattern in _COMPOUND_HEADERS:
+        if heading := pattern.fullmatch(text):
+            line = heading.groupdict().get("line")
+            dc = heading["base"] in {"doppelte chance", "double chance"}
+            return family, dc, float(line.replace(",", ".")) if line is not None else None
+    return None
+
+
+def _compound_selection(family: str, value: str) -> Optional[tuple]:
+    label = unicodedata.normalize("NFKC", value).casefold().strip()
+    matched = _COMPOUND_SIDES.fullmatch(label)
+    if matched is None:
+        return None  # No OR and no decisions inferred from adjacent market text.
+    side, condition = matched.groups()
+    side = {"w1": "1", "w2": "2"}.get(side, side)
+    if family == "result_btts":
+        if condition in {"ja", "yes", "nein", "no"}:
+            return side, condition in {"ja", "yes"}
+    elif family == "result_total":
+        line = re.fullmatch(r"(über|ueber|uber|over|unter|under)\s*([1-4][.,]50?)(?:\s+(?:tore|goals))?", condition)
+        if line:
+            return side, "under" if line[1] in {"unter", "under"} else "over", float(line[2].replace(",", "."))
+    elif family == "result_range" and side in {"1", "x", "2"}:
+        bounds = re.fullmatch(r"([0-6])\s*[-–—]\s*([0-6])(?:\s+(?:tore|goals))?", condition)
+        if bounds and int(bounds[1]) < int(bounds[2]):
+            return side, int(bounds[1]), int(bounds[2])
+        exact = re.fullmatch(r"(?:(?:genau|exactly)\s+)?([246])(?:\s+(?:tore|goals))?", condition)
+        if exact and side == "x":
+            return side, int(exact[1]), int(exact[1])
+        if side != "x" and re.fullmatch(r"(?:7\+(?:\s+(?:tore|goals))?|jede andere anzahl\s*\(7\+\s+tore\))", condition):
+            return side, 7, None
+    return None
+
+
+def _exact_compound_fixture(target: N1ImportTarget, quote: N1ImportedQuote, *, now: datetime) -> bool:
+    """New compound offers need ordered participants and explicit kickoff evidence."""
+    if target.live or normalize_text(target.sport) not in {"fussball", "football", "soccer"}:
+        return False
+    expected = target.participants or split_event_participants(target.event_name)
+    offered = tuple(_EXACT_EVENT_SPLIT.split(quote.event))
+    if len(expected) != 2 or len(offered) != 2 or tuple(map(normalize_text, expected)) != tuple(map(normalize_text, offered)):
+        return False
+    normalized = tuple(map(normalize_text, expected))
+    if not all(normalized) or normalized[0] == normalized[1]:
+        return False
+    kickoff = target.scheduled_start
+    if not isinstance(kickoff, str) or not re.fullmatch(_AWARE_START, kickoff):
+        return False
+    start = _parse_datetime(kickoff)
+    observed = {_parse_datetime(value) for value in re.findall(rf"\b({_AWARE_START})\b", quote.context)}
+    return bool(start is not None and now < start and quote.captured_at < start and observed == {start})
+
+
+def _compound_matches(target: N1ImportTarget, quote: N1ImportedQuote, family: str, *, now: datetime) -> bool:
+    expected = _compound_selection(family, target.selection)
+    if expected is None or _compound_selection(family, quote.selection) != expected:
+        return False
+    for market in (target.market, quote.market):
+        heading = _compound_heading(market)
+        if heading is None or heading[0] != family or (heading[1] and expected[0] not in _COMPOUND_DC):
+            return False
+        if family == "result_total" and heading[2] not in (None, expected[2]):
+            return False
+    if family == "result_total":
+        if any(line not in (None, expected[2]) for line in (target.line, quote.line)):
+            return False
+        # Preserve only the pre-existing, unclocked canonical compatibility
+        # path. A clock-bound target must prove the exact ordered fixture,
+        # including when it refers to one of the old three combinations.
+        if (target.scheduled_start is None and expected in _RESULT_TOTAL_LEGACY
+                and all(_LEGACY_TOTAL_HEADING.match(normalize_text(market)) for market in (target.market, quote.market))):
+            return _event_matches(target, quote) and _line_matches(target, quote) and _start_matches(target, quote)
+    elif target.line is not None or quote.line is not None:
+        # An extra scalar numeric line is not the supported range or BTTS contract.
+        return False
+    return _exact_compound_fixture(target, quote, now=now)
 
 
 def _selection_matches(target: N1ImportTarget, quote: N1ImportedQuote) -> bool:
@@ -401,17 +490,6 @@ def _selection_matches(target: N1ImportTarget, quote: N1ImportedQuote) -> bool:
     raw = f"{quote_selection} {quote_market}".strip()
     participants = target.participants or split_event_participants(target.event_name)
     family = _target_family(target)
-
-    if family == "result_total":
-        expected = _result_total_selection(target.selection)
-        offered = _result_total_selection(quote.selection)
-        if expected is None or offered != expected:
-            return False
-        heading = _RESULT_TOTAL_REGULATION.fullmatch(unicodedata.normalize("NFKC", quote.market).strip())
-        return heading is not None and (heading[1] is None or float(heading[1].replace(",", ".")) == expected[2])
-
-    if family in {"result_btts", "result_range"}:
-        return False  # Neither compound family is mapped to a supported tip yet.
 
     if family == "mixed":
         connector_ok = " oder " in f" {raw} " or " or " in f" {raw} "
@@ -573,13 +651,13 @@ def _match_score(
         return None
     if not target.live and quote.live:
         return None
-    if not _event_matches(target, quote):
-        return None
-    if not _market_matches(target, quote):
-        return None
-    if not _selection_matches(target, quote):
-        return None
-    if not _line_matches(target, quote) or not _start_matches(target, quote):
+    family = _target_family(target)
+    if family in _COMPOUND_FAMILIES:
+        if not _compound_matches(target, quote, family, now=now):
+            return None
+    elif (not _event_matches(target, quote) or not _market_matches(target, quote)
+            or not _selection_matches(target, quote) or not _line_matches(target, quote)
+            or not _start_matches(target, quote)):
         return None
 
     score = 100
