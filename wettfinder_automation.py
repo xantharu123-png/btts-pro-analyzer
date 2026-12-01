@@ -2683,12 +2683,30 @@ def _default_football_scan(
 _FORM_COMPARISON_DB = "football_form_comparison.db"
 
 
-def _compound_quote_options(packets, rows, quotes, *, now):
+def _compound_quote_options(packets, rows, quotes, *, now, model_anchors=()):
     if not packets or quotes is None:
         return {}
     from football_compound_publication import compound_price_targets
-    targets = compound_price_targets(packets, rows, now=now)
-    return {'compound_targets': targets, 'compound_quotes': quotes} if targets else {}
+    # Use frozen football rows only as identity proof for fixtures already
+    # selected through the role-less RisikoBet price path. Do not append
+    # anything to the ordinary request rows or advance their cooldown.
+    direct, price_only = set(), set()
+    for row in rows:
+        fixture_id = row.get('fixture_id')
+        if type(fixture_id) is not int or fixture_id <= 0:
+            continue
+        is_price_only = str(row.get('candidate_id') or '').startswith('price:')
+        (price_only if is_price_only else direct).add(fixture_id)
+    need_anchor = price_only - direct
+    anchors = [row for row in model_anchors if row.get('source') == 'football_challenge'
+               and row.get('fixture_id') in need_anchor]
+    targets = compound_price_targets(packets, [*rows, *anchors], now=now)
+    if not targets:
+        return {}
+    options = {'compound_targets': targets, 'compound_quotes': quotes}
+    if anchors:
+        options['compound_model_anchors'] = anchors
+    return options
 
 
 def _publish_football_compounds(state_path, publication, packets, quotes, *, now, allow_empty=False):
@@ -5978,7 +5996,8 @@ def _refresh_price_document(document, *, quote_sport, config, now, quote_loader=
                 quotes, errors = fetch_football_consensus(
                     cfg.api_football_key or '', selected,
                     now=current if now is not None else None, timeout=10, diagnostics=diagnostics,
-                    **_compound_quote_options(compound_packets, selected, compound_quotes, now=current),
+                    **_compound_quote_options(compound_packets, selected, compound_quotes, now=current,
+                                              model_anchors=rows if scheduled else ()),
                     **({'range_price_bounds': football_range_price_bounds}
                        if football_range_price_bounds is not None else {}),
                     **({'deadline': monotonic()+240} if scheduled else {}))

@@ -3162,16 +3162,24 @@ def _compound_native_binding(entry: Mapping, binding: tuple[int, str, int, int])
     return True
 
 
-def _compound_candidate_binding(candidates) -> Optional[tuple[int, str, int, int]]:
+def _compound_candidate_binding(candidates, model_anchors=()) -> Optional[tuple[int, str, int, int]]:
     """One model-anchored binding; matching native RisikoBet price rows carry no roles."""
     def names(row):
         return tuple(_identity_name(_candidate_value(row, f"{side}_team")) for side in ("home", "away"))
 
+    def price_only(row):
+        return any(str(_candidate_value(row, field) or "").startswith("price:")
+                   for field in ("candidate_id", "key"))
+
     anchors, extras = [], []
+    for row in model_anchors:
+        if _candidate_value(row, "source") != "football_challenge" or price_only(row):
+            return None
+        anchors.append(row)
     for row in candidates:
         if _candidate_value(row, "source") != "football_challenge":
             return None
-        if any(str(_candidate_value(row, field) or "").startswith("price:") for field in ("candidate_id", "key")):
+        if price_only(row):
             extras.append(row)
         else:
             anchors.append(row)
@@ -3207,9 +3215,9 @@ def _compound_candidate_binding(candidates) -> Optional[tuple[int, str, int, int
     return binding
 
 
-def _football_compound_prices(entries, receipts, candidates, targets, *, fetched_at):
+def _football_compound_prices(entries, receipts, candidates, targets, *, fetched_at, model_anchors=()):
     """Read exact actual offers from the existing complete pre-match fixture pages only."""
-    binding = _compound_candidate_binding(candidates)
+    binding = _compound_candidate_binding(candidates, model_anchors)
     if binding is None:
         return {}
     targets_by_key: dict[str, list[str]] = {}
@@ -3283,6 +3291,7 @@ def fetch_football_consensus(
     range_price_bounds: Optional[MutableMapping[tuple[int, str, str], dict]] = None,
     compound_targets: Iterable[object] = (),
     compound_quotes: Optional[MutableMapping[str, dict]] = None,
+    compound_model_anchors: Iterable[object] = (),
 ) -> tuple[dict[str, MarketConsensus], list[str]]:
     """Fetch and merge bounded native pages before calculating exact prices.
 
@@ -3290,7 +3299,8 @@ def fetch_football_consensus(
     timeout still bounds any in-flight call. Entirely deferred fixtures have no receipt clock.
     Partial pages can prove received offers, never an absent market/selection.
     Optional team-range bounds and compound quotes use complete pages only.
-    Compound targets never add fixtures or any other provider calls.
+    Compound targets never add fixtures or any other provider calls. Frozen
+    model anchors only identify teams for compound parsing, not ordinary quotes.
     """
     current = _as_utc(now or datetime.now(timezone.utc))
     candidate_list = list(candidates)
@@ -3313,6 +3323,12 @@ def fetch_football_consensus(
             fixture_id = _candidate_value(target, "fixture_id")
             if type(fixture_id) is int and fixture_id in grouped:
                 compound_by_fixture.setdefault(fixture_id, []).append(target)
+    anchors_by_fixture = {}
+    if compound_by_fixture:
+        for anchor in compound_model_anchors:
+            fixture_id = _candidate_value(anchor, "fixture_id")
+            if type(fixture_id) is int and fixture_id in compound_by_fixture:
+                anchors_by_fixture.setdefault(fixture_id, []).append(anchor)
     compound_audit = dict(diagnostic="football_compound_quotes", targeted_fixtures=len(compound_by_fixture),
                           complete_fixtures=0, fixtures_with_native_24=0, fixtures_with_native_25=0,
                           matched_fixtures=0, matched_quotes=0)
@@ -3440,7 +3456,8 @@ def fetch_football_consensus(
             compound_audit["fixtures_with_native_24"] += "BTTS" in families
             compound_audit["fixtures_with_native_25"] += "TOTAL" in families
             matched = _football_compound_prices(
-                entries, entry_receipts, fixture_candidates, targets, fetched_at=fetched_at)
+                entries, entry_receipts, fixture_candidates, targets, fetched_at=fetched_at,
+                model_anchors=anchors_by_fixture.get(fixture_id, ()))
             compound_quotes.update(matched)
             compound_audit["matched_fixtures"] += bool(matched)
             compound_audit["matched_quotes"] += len(matched)

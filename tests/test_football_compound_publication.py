@@ -162,3 +162,48 @@ def test_compound_bootstrap_does_not_bypass_existing_retry_backoff():
     previous = dict(search_date=NOW.date().isoformat(), status='degraded', last_attempt_at=NOW.isoformat())
     due = football_due(previous, now=NOW, initial_compound_publication=True)
     assert not due.due and due.reason == 'degraded_backoff'
+
+
+def test_scheduled_riskobet_only_request_reuses_frozen_model_identity(monkeypatch, tmp_path):
+    from config_loader import AppConfig
+    from football_compound_publication import FILENAME
+    from riskobet_domain import stable_event_key
+    from tests.test_football_quote_pagination import NOW as FETCH_AT, START, entry, page, serve
+    from wettfinder_automation import _publish_football_compounds, _refresh_price_document
+
+    forecast = packet(fixture_id=42, home_id=421, away_id=422, scheduled_start=START,
+                      modeled_at=(FETCH_AT - timedelta(minutes=20)).isoformat())
+    model = {k: forecast[k] for k in ('fixture_id', 'home_id', 'away_id', 'scheduled_start', 'model_version')}
+    model.update(key='42:RESULT_HOME', candidate_id='42:RESULT_HOME', source='football_challenge',
+                 home_team='Test Heim', away_team='Test Gast', sport='Fussball', market_key='RESULT_HOME',
+                 status='MODEL_SELECTION', probability=0.52)
+    extra = {k: model[k] for k in ('source', 'fixture_id', 'scheduled_start', 'sport', 'home_team', 'away_team')}
+    extra.update(key='price:candidate_' + '1'*64, candidate_id='price:candidate_' + '1'*64,
+                 status='PRICE_REQUIRED', market_key='RESULT_AWAY',
+                 event_identity=stable_event_key('football', 'api-football', '42'))
+    no_extra_game = model | {'key': '43:RESULT_HOME', 'candidate_id': '43:RESULT_HOME', 'fixture_id': 43}
+    just_checked = (FETCH_AT - timedelta(minutes=30)).isoformat()
+    document = {'model_candidates': [model, no_extra_game], 'generated_at': forecast['modeled_at'],
+                'price_check_attempts': {r['key']: just_checked for r in (model, no_extra_game)}}
+    payload = entry(market='btts')
+    payload['bookmakers'][0]['bets'] = [
+        dict(id=1, name='Match Winner', values=[dict(value='Away', odd='2.50')]),
+        dict(id=24, name='Results/Both Teams Score', values=[dict(value='Home/Yes', odd='4.50')]),
+    ]
+    calls = serve(monkeypatch, {1: page(1, 1, payload)})
+    observed = {}
+    summary = _refresh_price_document(document, quote_sport='football', scheduled=True, now=FETCH_AT,
+        config=AppConfig(api_football_key='offline'), extra_rows=[extra],
+        compound_packets=[forecast], compound_quotes=observed)
+    assert calls == [{'fixture': 42}]
+    assert summary['checked'] == 1
+    assert document['price_check_attempts'][model['key']] == just_checked
+    assert document['price_check_attempts'][no_extra_game['key']] == just_checked
+    assert document['price_check_attempts'][extra['key']] == FETCH_AT.isoformat()
+    assert model['probability'] == 0.52
+    assert {q['market_key']: q['odds'] for q in observed.values()} == {KEY: 4.50}
+    _publish_football_compounds(tmp_path / 'wettfinder_latest.json', document['generated_at'],
+                                [forecast], observed, now=FETCH_AT)
+    record, = load_football_compounds(tmp_path / FILENAME, document['generated_at'], now=FETCH_AT).values()
+    assert record['probabilities'] == {KEY: .27}
+    assert '4,50' in render_football_compound_html(record)

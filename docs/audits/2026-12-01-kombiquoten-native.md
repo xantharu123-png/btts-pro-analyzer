@@ -23,3 +23,20 @@ Spielantworten, gelieferte native Märkte 24/25 und exakt zugeordnete Quoten.
 Kein Rohdatenarchiv, keine zusätzlichen API-Abrufe, keine Änderung an Modell
 oder Preisuntergrenze. Nicht gespeicherte Quoten aus dem alten Durchgang werden
 nicht nachträglich erfunden.
+
+## 15:15-Lauf und Bindung ohne zusätzliche Abfrage
+
+Der Lauf endete mit Exit 0. Alle 23 Fußball-Abfragen erreichten den Anbieter
+mit HTTP 200. Fällig waren 43 RisikoBet-Preiszeilen zu diesen 23 Spielen und
+keine regulären Fußball-Modellzeilen: Der manuelle Durchgang lag noch weniger
+als drei Stunden zurück. Daher wurde keine der 23 ohnehin eingegangenen
+Seiten im Kombipfad ausgewertet. Eine Aussage über die dort tatsächlich
+enthaltenen Kombiquoten ist rückwirkend nicht möglich.
+
+Die reguläre Fußball-Quotensuche verwendet gespeicherte Modellzeilen als
+separaten Identitätsbeleg für bereits ausgewählte RisikoBet-Spiele. Heim-/Gast-
+Reihenfolge und Namen, Fixture-ID, exakter Anstoß und Anbieterrevision müssen
+zusammenpassen; bei widersprüchlichen Modellen wird keine Kombiquote
+übernommen. Die Modellzeilen werden weder erneut angefragt noch als Preisprüfung
+gestempelt. Unverändert: Auswahl der Abfragen, Rate-Limit, Preise und
+Wahrscheinlichkeiten im bisherigen Pfad.
