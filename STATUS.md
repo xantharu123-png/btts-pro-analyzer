@@ -14,6 +14,10 @@ Abrufe und keine Aufwertung zu Tipps ohne getrennten Qualitätsnachweis.
 Ein ausdrücklich gestarteter erster Wettfinder-Lauf erzeugt die neue
 Kombimarkt-Datei auch dann, wenn Fußball für den Tag vor dem Release
 schon abgeschlossen war; Timer und Fehler-Wartezeit bleiben unverändert.
+BetBoy erkennt die nachgewiesenen API-Football-Vorabformate für
+[Resultat & BTTS sowie Resultat & Gesamttore](docs/audits/2026-12-01-kombiquoten-native.md).
+Der reguläre Quotenlauf protokolliert jetzt getrennt, ob diese Markttypen
+geliefert wurden und ob eine exakte Auswahl daraus bepreist werden konnte.
 
 ### Abrechnung und Marktbindung vom 01.12.2026
 

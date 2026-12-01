@@ -12,11 +12,10 @@ def compound(key, **changes):
                 scheduled_start=START, market_key=key) | changes
 
 
-def with_combo(name, value, *, odd='2.40', extra_value=None, **kwargs):
+def with_combo(name, value, *, odd='2.40', extra_value=None, bet_id=908, **kwargs):
     payload = entry(market='btts', **kwargs)
     values = [{'value': value, 'odd': odd} | (extra_value or {})]
-    # The parser must not assign semantics to this synthetic provider ID.
-    payload['bookmakers'][0]['bets'].append(dict(id=908, name=name, values=values))
+    payload['bookmakers'][0]['bets'].append(dict(id=bet_id, name=name, values=values))
     return payload
 
 
@@ -182,3 +181,48 @@ def test_joining_scheduled_risk_price_only_rows_cannot_erase_or_fake_a_model_bin
 def test_combination_mapping_does_not_change_legacy_price_targets():
     assert prices.exact_market_target('RESULT_TOTAL_1X_UNDER_3_5') is None
     assert prices.exact_market_target('RESULT_BTTS_1_YES') is None
+
+
+@pytest.mark.parametrize("bet_id,heading,selection,key,odd", [
+    (24, "Results/Both Teams Score", "Home/Yes", "RESULT_BTTS_1_YES", "3.20"),
+    (24, "Results/Both Teams Score", "Draw/No", "RESULT_BTTS_X_NO", "6.25"),
+    (24, "Results/Both Teams Score", "Away/No", "RESULT_BTTS_2_NO", "4.40"),
+    (25, "Result/Total Goals", "Home/Over 2.5", "RESULT_TOTAL_1_OVER_2_5", "4.60"),
+    (25, "Result/Total Goals", "Away/Under 3.5", "RESULT_TOTAL_2_UNDER_3_5", "3.50"),
+    (25, "Result/Total Goals", "Draw/Under 2.5", "RESULT_TOTAL_X_UNDER_2_5", "4.80"),
+])
+def test_api_football_prematch_native_result_combinations(monkeypatch, bet_id, heading, selection, key, odd):
+    row = compound(key)
+    native = with_combo(heading, selection, odd=odd, bet_id=bet_id)
+    calls = serve(monkeypatch, {1: page(1, 1, native)})
+    supplemental = {}
+    quotes, errors = prices.fetch_football_consensus("offline", [candidate("BTTS_YES")], now=NOW,
+        compound_targets=[row], compound_quotes=supplemental)
+    assert calls == [{"fixture": 42}] and len(quotes) == 1 and not errors
+    assert supplemental[row["candidate_id"]]["odds"] == float(odd)
+
+
+@pytest.mark.parametrize("bet_id,heading,selection,period", [
+    (29, "Result / Both Teams To Score", "Home/Yes", None),
+    (25, "Results/Both Teams Score", "Home/Yes", None),
+    ("24", "Results/Both Teams Score", "Home/Yes", None),
+    (24, "Results/Both Teams Score - First Half", "Home/Yes", None),
+    (24, "Results/Both Teams Score", "Home/Yes", "first half"),
+    (24, "Results/Both Teams Score", "Home/Yes", "extra time"),
+    (24, "Results/Both Teams Score", "Home/Draw/Yes", None),
+    (24, "Results/Both Teams Score", "Home or Yes", None),
+    (24, "Results/Both Teams Score", "Away/Yes", None),
+    (25, "Result/Total Goals", "Home/Over 2", None),
+    (25, "Result/Total Goals", "Home/Over 2.25", None),
+    (25, "Result/Total Goals", "Home/Under 2.5", None),
+])
+def test_native_slash_does_not_weaken_sporting_scope_or_selection(monkeypatch, bet_id, heading, selection, period):
+    native = with_combo(heading, selection, bet_id=bet_id)
+    if period is not None:
+        native["bookmakers"][0]["bets"][1]["period"] = period
+    serve(monkeypatch, {1: page(1, 1, native)})
+    supplemental = {}
+    prices.fetch_football_consensus("offline", [candidate("BTTS_YES")], now=NOW,
+        compound_targets=[compound("RESULT_BTTS_1_YES"), compound("RESULT_TOTAL_1_OVER_2_5")],
+        compound_quotes=supplemental)
+    assert not supplemental

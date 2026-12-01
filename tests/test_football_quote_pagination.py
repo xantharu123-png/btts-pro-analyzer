@@ -1,6 +1,7 @@
 """Offline regression coverage for complete, bounded native football odds pages."""
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -60,6 +61,23 @@ def serve(monkeypatch, responses):
 
     monkeypatch.setattr(mc, "api_football_get", get)
     return calls
+
+
+def test_compound_audit_distinguishes_received_native_market_from_matched_price(monkeypatch, capsys):
+    received = entry(market="btts")
+    received["bookmakers"][0]["bets"].append(
+        dict(id=24, name="Results/Both Teams Score", values=[dict(value="Draw/No", odd="8.00")]))
+    calls = serve(monkeypatch, {1: page(1, 1, received)})
+    ordinary = candidate("BTTS_YES")
+    target = {**ordinary, "candidate_id": "combo", "market_key": "RESULT_BTTS_1_YES"}
+    accepted = {}
+    quotes, errors = mc.fetch_football_consensus("offline", [ordinary], now=NOW,
+        compound_targets=[target], compound_quotes=accepted)
+    assert len(quotes) == 1 and not accepted and not errors and calls == [{"fixture": 42}]
+    audit = json.loads(capsys.readouterr().err)
+    assert audit == {"diagnostic": "football_compound_quotes", "targeted_fixtures": 1,
+        "complete_fixtures": 1, "fixtures_with_native_24": 1, "fixtures_with_native_25": 0,
+        "matched_fixtures": 0, "matched_quotes": 0}
 
 
 def team_line(team, market_id, line, over, under, **kwargs):
