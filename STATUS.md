@@ -6,6 +6,12 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 02.12.2026
 
+[Europapokal-Kombis und europäisches Hockey](docs/audits/2026-12-02-uefa-kombis-hockey-historie.md):
+Neue Tageskombis übernehmen keinen explizit unvalidierten Heimatliga-Transfer.
+Wettfinder-Modelle und Originalscheine unverändert. DEL, National League,
+SHL und Liiga: Saison korrekt, Historie vom API-Hockey-Zugang verweigert;
+kein Ersatz mit alten/anderen Ligadaten. Keine neuen Anbieterabrufe.
+
 [Quotenfreie Kombiprüfung und Treffer je Segment](docs/audits/2026-12-02-quotenfreie-kombis.md):
 Der getrennte Archivvergleich von 18 Originalscheinen (25.11.–01.12.)
 liefert keine Freigabe für den neuen Filter: 7 perfekte Scheine im Ist,
