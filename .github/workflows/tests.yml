@@ -168,6 +168,9 @@ jobs:
           tests/test_daily_accumulator_prices.py
           tests/test_daily_accumulator_receipts.py
           tests/test_daily_accumulator_performance.py
+          tests/test_daily_accumulator_reliability.py
+          tests/test_daily_accumulator_reliability_review.py
+          tests/test_wettfinder_segment_performance.py
           tests/test_daily_accumulator_quality.py
           tests/test_daily_accumulator_workflow.py
           tests/test_tip_display_order.py
