@@ -4886,7 +4886,7 @@ def _render_wettfinder_game_details(card, suffix: str) -> None:
 
 
 def _render_wettfinder_games(catalog, row_by_key, *, sport_filter: str, sort_mode=START_TIME, page_view=None,
-                            compound_records=None):
+                            compound_records=None, shown_card_keys=None):
     featured_keys = {card.key for card in catalog.featured}
     groups = ordered_wettfinder_games(catalog, sort_mode)
     # Highlight membership is independent of chronological game order.
@@ -4922,6 +4922,10 @@ def _render_wettfinder_games(catalog, row_by_key, *, sport_filter: str, sort_mod
                         with columns[position]:
                             _render_wettfinder_game(group, row_by_key, featured_keys,
                                 **({'compound_records': compound_records} if compound_records else {}))
+            if shown_card_keys is not None:
+                # Model-only cards need their own exposure witness, never a
+                # promotion to the separately returned statistical lead.
+                shown_card_keys.extend(card.key for group in visible for card in group.cards)
             return page_event_lead_keys(visible)
     return ()
 
@@ -4970,7 +4974,7 @@ def _schedule_wettfinder_cutoff(deadline, source_run_id) -> None:
 
 
 def _render_automated_daily_selection() -> None:
-    from handball_publication import read_handball_selections
+    from handball_publication import read_handball_model_selections
     from tip_display_order import _clock as event_start
     evaluation_now = datetime.now(timezone.utc)
     snapshot = automated_wettfinder_snapshot(now=evaluation_now)
@@ -5005,13 +5009,15 @@ def _render_automated_daily_selection() -> None:
 
     # Handball is a display-only projection, never a recommendation signal.
     handball = []
+    handball_by_key = {}
     handball_tomorrow = False
-    for selection in read_handball_selections(now=evaluation_now):
-        visibility_end = min(selection.starts_at, selection.expires_at)
-        if visibility_end <= evaluation_now:
+    for selection in read_handball_model_selections(now=evaluation_now):
+        if selection.starts_at <= evaluation_now:
             continue
-        deadline = min(deadline, visibility_end)
-        handball.append(build_handball_wettfinder_card(selection))
+        deadline = min(deadline, selection.starts_at)
+        card = build_handball_wettfinder_card(selection)
+        handball.append(card)
+        handball_by_key[card.key] = selection
         handball_tomorrow |= selection.starts_at.astimezone(ZURICH_TIMEZONE).date() == local_tomorrow.date()
 
     target_label = _automatic_target_label(status.target_search_date) if status else 'Heute'
@@ -5078,6 +5084,7 @@ def _render_automated_daily_selection() -> None:
                 if not high_view:
                     catalog = wettfinder_overview(catalog)
             shown_leads = ()
+            shown_card_keys = []
             if not catalog.featured and not catalog.additional:
                 message = ('Für Handball gibt es aktuell keine Modell-Auswahl.' if handball_view and not handball else
                     'Aktuell ist noch kein automatisches Ergebnis verfügbar.'
@@ -5102,7 +5109,17 @@ def _render_automated_daily_selection() -> None:
                                                                status.generated_at, now=evaluation_now)
                 shown_leads = _render_wettfinder_games(catalog, row_by_key, sport_filter=sport_filter, sort_mode=sort_mode,
                     **({'page_view': page_view} if page_view is not None else {}),
-                    **({'compound_records': compound_records} if compound_records else {}))
+                    **({'compound_records': compound_records} if compound_records else {}),
+                    **({'shown_card_keys': shown_card_keys} if handball_by_key else {}))
+            shown_handball = tuple(handball_by_key[key] for key in shown_card_keys if key in handball_by_key)
+            if shown_handball:
+                from handball_display_history import record_handball_display
+
+                try:
+                    record_handball_display(shown_handball, as_of=datetime.now(timezone.utc))
+                except (OSError, ValueError, sqlite3.Error) as exc:
+                    logging.getLogger(__name__).warning(
+                        'Handball display evidence skipped: %s', type(exc).__name__)
             if status is not None and not clock_only and not market_view and not handball_view:
                 from tip_publication import record_signal_catalog
                 selected_signals = {card.key: signal for signal, card in rows if not card.display_only}

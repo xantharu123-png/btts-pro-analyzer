@@ -6,6 +6,12 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 02.12.2026
 
+[Handball: sichtbare Modellprognosen und Anzeigebelege](docs/audits/2026-12-02-handball-sichtbarkeit.md):
+Die Karten hängen nicht mehr von einem 1X2-Angebot ab und bleiben reine
+Modellprognosen. Die Bilanz zählt neue, tatsächlich ausgegebene Handballkarten,
+nicht den internen Modellpool. Preise, Aufrufbudget und andere Sportarten
+unverändert. Keine Rückdatierung und kein Extrascan.
+
 [Europapokal-Kombis und europäisches Hockey](docs/audits/2026-12-02-uefa-kombis-hockey-historie.md):
 Neue Tageskombis übernehmen keinen explizit unvalidierten Heimatliga-Transfer.
 Wettfinder-Modelle und Originalscheine unverändert. DEL, National League,

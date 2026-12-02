@@ -14,6 +14,7 @@ from scanners.api_handball import HANDBALL_LEAGUES, MAX_PRICE_AGE
 _OUTCOMES = ('home', 'draw', 'away')
 _HORIZON = timedelta(hours=36)
 _STATE_SIZE = 1024 * 1024
+_MAX_MODEL_ROWS = 512
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,8 @@ class HandballSelection:
     side: str
     probability: float
     expires_at: datetime
+    fixture: tuple[int, int, int, int, str] | None = None
+    decided_at: datetime | None = None
 
 
 def _time(value):
@@ -56,6 +59,87 @@ def _modal_side(probability):
     if sum(isclose(p, probability[side], rel_tol=0., abs_tol=1e-12) for p in probability.values()) > 1:
         return None
     return side
+
+
+def _game_id(key):
+    if not isinstance(key, str) or len(key) > 19 or not key.isascii() or not key.isdecimal():
+        return None
+    game_id = int(key)
+    return game_id if _id(game_id) and key == str(game_id) else None
+
+
+def _model_pick(profile, league_id, season, key, forecast, receipt, now=None):
+    if (not isinstance(forecast, dict) or not isinstance(receipt, dict) or 'result' in forecast
+            or (game_id := _game_id(key)) is None):
+        return None
+    fixture = receipt.get('fixture')
+    home, away = receipt.get('home'), receipt.get('away')
+    if (not isinstance(fixture, list) or len(fixture) != 5 or fixture != forecast.get('fixture')
+            or not all(_id(value) for value in fixture[:4]) or fixture[:2] != [league_id, season]
+            or fixture[2] == fixture[3] or (profile.pinned_id is not None and league_id != profile.pinned_id)
+            or not _name(home) or not _name(away) or home.casefold() == away.casefold()):
+        return None
+    observed, decided, start = (_time(receipt.get('observed_at')), _time(forecast.get('decided_at')), _time(fixture[4]))
+    if (None in (observed, decided, start) or not timedelta(0) < start - observed <= _HORIZON
+            or not timedelta(0) < start - decided <= _HORIZON
+            or (now is not None and not max(observed, decided) <= now < start)):
+        return None
+    if 'revision_confirmed_at' in forecast:
+        revised = _time(forecast['revision_confirmed_at'])
+        if revised is None or not revised <= min(observed, decided):
+            return None
+    side = _modal_side(forecast.get('p'))
+    if side is None:
+        return None
+    return HandballSelection(f'{profile.code}:{league_id}:{season}:{game_id}', profile.name, home, away,
+                             start, side, forecast['p'][side], start, tuple(fixture), decided)
+
+
+def build_handball_model_publication(league, *, season, games, forecasts, observed_at):
+    """Bind display names to frozen forecasts using only the already-fetched schedule."""
+    league_ids = {game.league_id for game in games}
+    league_id = next(iter(league_ids)) if len(league_ids) == 1 else None
+    rows = {}
+    envelope = {'version': 1, 'league_code': league.code, 'league_id': league_id, 'season': season, 'rows': rows}
+    profile = next(profile for profile in HANDBALL_LEAGUES if profile.code == league.code)
+    if not _id(league_id) or (profile.pinned_id is not None and league_id != profile.pinned_id):
+        envelope['league_id'] = None
+        return envelope
+    seen, ambiguous = set(), set()
+    for game in games:
+        key = str(game.game_id)
+        if key in seen:
+            ambiguous.add(key)
+            continue
+        seen.add(key)
+        if game.status != 'NS':
+            continue
+        receipt = {'fixture': [game.league_id, game.season, game.home_id, game.away_id, game.starts_at.isoformat()],
+                   'home': game.home, 'away': game.away, 'observed_at': observed_at.isoformat()}
+        if _model_pick(profile, league_id, season, key, forecasts.get(key), receipt) is not None:
+            rows[key] = receipt
+    envelope['rows'] = {key: receipt for key, receipt in rows.items() if key not in ambiguous}
+    if len(envelope['rows']) > _MAX_MODEL_ROWS:
+        envelope['rows'] = {}
+    return envelope
+
+
+def validate_handball_model_publication(publication, forecasts):
+    """Reject a malformed versioned model envelope; do not substitute older state."""
+    if (not isinstance(publication, dict)
+            or set(publication) != {'version', 'league_code', 'league_id', 'season', 'rows'}
+            or type(publication['version']) is not int or publication['version'] != 1):
+        raise ValueError('invalid_handball_model_publication')
+    profile = next((profile for profile in HANDBALL_LEAGUES if profile.code == publication['league_code']), None)
+    league_id, season, rows = publication['league_id'], publication['season'], publication['rows']
+    if (profile is None or not _id(season) or not 1900 <= season <= 2100 or not isinstance(rows, dict)
+            or len(rows) > _MAX_MODEL_ROWS or (league_id is None and rows) or (league_id is not None and
+            (not _id(league_id) or (profile.pinned_id is not None and league_id != profile.pinned_id)))):
+        raise ValueError('invalid_handball_model_publication')
+    if any(not isinstance(receipt, dict) or set(receipt) != {'fixture', 'home', 'away', 'observed_at'}
+           or _model_pick(profile, league_id, season, key, forecasts.get(key), receipt) is None
+           for key, receipt in rows.items()):
+        raise ValueError('invalid_handball_model_schedule_receipt')
 
 
 def _passes_floor(value):
@@ -146,6 +230,19 @@ def _display_row(profile, league_id, season, game_id, forecast, receipt, now):
     )
 
 
+def _league_snapshot(path):
+    try:
+        if not path.is_file() or path.is_symlink():
+            return None
+        with path.open(encoding='utf-8') as handle:
+            raw = handle.read(_STATE_SIZE + 1)
+        if len(raw) <= _STATE_SIZE:
+            return json.loads(raw)
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
 def read_handball_selections(*, now, directory=None) -> tuple[HandballSelection, ...]:
     """Read current league snapshots without modifying files or opening a provider."""
     if os.getenv('BETBOY_HANDBALL_PILOT') != '1' or now.utcoffset() is None:
@@ -155,17 +252,7 @@ def read_handball_selections(*, now, directory=None) -> tuple[HandballSelection,
     picks = []
     season = _season(now)
     for profile in HANDBALL_LEAGUES:
-        path = _path(now, profile.code, directory)
-        try:
-            if not path.is_file() or path.is_symlink():
-                continue
-            with path.open(encoding='utf-8') as handle:
-                raw = handle.read(_STATE_SIZE + 1)
-            if len(raw) > _STATE_SIZE:
-                continue
-            data = json.loads(raw)
-        except (OSError, ValueError, RecursionError):
-            continue
+        data = _league_snapshot(_path(now, profile.code, directory))
         if not isinstance(data, dict) or type(data.get('version')) is not int or data['version'] != 3:
             continue
         forecasts, publication = data.get('forecasts'), data.get('publication')
@@ -174,10 +261,48 @@ def read_handball_selections(*, now, directory=None) -> tuple[HandballSelection,
                 or not _id(league_id := publication.get('league_id'))):
             continue
         for key, receipt in publication['rows'].items():
-            if (len(key) > 19 or not key.isascii() or not key.isdecimal()
-                    or not _id(game_id := int(key)) or key != str(game_id)):
+            if (game_id := _game_id(key)) is None:
                 continue
             pick = _display_row(profile, league_id, season, game_id, forecasts.get(key), receipt, now)
+            if pick is not None:
+                picks.append(pick)
+    return tuple(sorted(picks, key=lambda pick: (pick.starts_at, pick.event_id)))
+
+
+def read_handball_model_selections(*, now, directory=None) -> tuple[HandballSelection, ...]:
+    """Model-only display, independent of current price and closed at kickoff."""
+    if os.getenv('BETBOY_HANDBALL_PILOT') != '1' or now.utcoffset() is None:
+        return ()
+    from handball_pilot import _path, _season
+
+    season, picks = _season(now), []
+    for profile in HANDBALL_LEAGUES:
+        data = _league_snapshot(_path(now, profile.code, directory))
+        if (not isinstance(data, dict) or type(data.get('version')) is not int or data['version'] != 3
+                or not isinstance(forecasts := data.get('forecasts'), dict)):
+            continue
+        legacy = 'model_publication' not in data
+        publication = data.get('publication' if legacy else 'model_publication')
+        if (not isinstance(publication, dict) or publication.get('league_code') != profile.code
+                or not _id(league_id := publication.get('league_id'))
+                or not isinstance(rows := publication.get('rows'), dict) or len(rows) > _MAX_MODEL_ROWS):
+            continue
+        if not legacy:
+            if publication.get('season') != season:
+                continue
+            try:
+                validate_handball_model_publication(publication, forecasts)
+            except ValueError:
+                continue
+        for key, receipt in rows.items():
+            pick = _model_pick(profile, league_id, season, key, forecasts.get(key), receipt, now)
+            if pick is not None and legacy:
+                # Older snapshots can prove names from an exact publication;
+                # its quoted price or freshness is not used by this reader.
+                source, observed = _time(receipt.get('source_at')), _time(receipt.get('observed_at'))
+                if (source is None or not source <= observed or receipt.get('side') != pick.side
+                        or not _price_after_revision(forecasts[key], source, pick.decided_at)):
+                    continue
             if pick is not None:
                 picks.append(pick)
     return tuple(sorted(picks, key=lambda pick: (pick.starts_at, pick.event_id)))
