@@ -279,11 +279,11 @@ def _best(pool, size, prior, confirmed, joint_score=None, *, diversify=False):
     return best
 
 
-def _select(legs, frozen, confirmed, joint_score=None, *, diversify=False):
+def _select(legs, frozen, confirmed, joint_score=None, *, diversify=False, sizes=(3, 4, 5, 6)):
     pool = sorted(legs, key=_rank)
     prior = list(frozen)
     result = []
-    for size in (3,4,5,6):
+    for size in sizes:
         if any(s['size'] == size for s in prior):
             continue
         slip = _best(pool,size,prior,confirmed,joint_score,diversify=diversify)
@@ -298,9 +298,50 @@ def select_combo_set(legs, *, frozen=()):
     return _select(legs, frozen, False)
 
 
+def _public_three_floor(slip):
+    """The frozen three-leg selection is usable only on its own Zurich day."""
+    try:
+        legs = slip["legs"]
+        if len(legs) != 3:
+            return None
+        day = _clock(legs[0]["starts_at"]).astimezone(_ZURICH).date()
+        if slip.get("day", day.isoformat()) != day.isoformat():
+            return None
+        events, people, families, probabilities = set(), set(), Counter(), []
+        for leg in legs:
+            start = _clock(leg["starts_at"])
+            p = leg["probability"]
+            leg_events = _events(leg)
+            leg_people = set(chain(leg["participants"], leg.get("participant_names", ())))
+            family = _public_family(leg)
+            if (start is None or start.astimezone(_ZURICH).date() != day
+                    or type(p) not in (int, float) or not 0 < p < 1
+                    or not leg["event_key"] or events & leg_events
+                    or people & leg_people or families[family] == 2):
+                return None
+            events.update(leg_events)
+            people.update(leg_people)
+            families[family] += 1
+            probabilities.append(p)
+        return day, min(probabilities)
+    except (KeyError, TypeError, AttributeError):
+        return None
+
+
 def select_public_combo_set(legs, *, frozen=()):
-    """Only new public slips diversify; already published plays and odds never change."""
-    return _select(legs, frozen, False, diversify=True)
+    """Prefer three legs; only equally strong or stronger legs can fill longer slips."""
+    pool, prior = list(legs), tuple(frozen)
+    anchors = [slip for slip in prior if slip["size"] == 3]
+    new = [] if anchors else _select(pool, prior, False, diversify=True, sizes=(3,))
+    anchors = anchors or new
+    floor = _public_three_floor(anchors[0]) if len(anchors) == 1 else None
+    if floor is None:
+        return new
+    day, minimum = floor
+    longer_pool = [leg for leg in pool if leg["probability"] >= minimum
+                   and (start := _clock(leg["starts_at"])) is not None
+                   and start.astimezone(_ZURICH).date() == day]
+    return new + _select(longer_pool, (*prior, *new), False, diversify=True, sizes=(4, 5, 6))
 
 
 def select_confirmed_combo_set(legs, *, frozen=()):

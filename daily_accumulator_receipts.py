@@ -181,6 +181,7 @@ def capture_day(path, *, day, as_of, pool, select, policy=DEFAULT_POLICY, arm=DE
         # first becomes evidence when the whole selection is ready to commit.
         proposed = list(select(deepcopy(pool), frozen=existing))
         captured = _now()
+        short = next((row for row in existing if row["size"] == 3), None)
         for slip in proposed:
             try:
                 if slip["size"] in taken:
@@ -189,6 +190,12 @@ def capture_day(path, *, day, as_of, pool, select, policy=DEFAULT_POLICY, arm=DE
                                     decision=decision, captured=captured)
                 if original is None:
                     continue
+                if arm == PUBLIC_ARM and original["size"] > 3:
+                    # Recheck the committed benchmark. The proposed short slip
+                    # can expire while the selector is working.
+                    if short is None or min(leg["probability"] for leg in original["legs"]) < min(
+                            leg["probability"] for leg in short["legs"]):
+                        continue
                 encoded = json.dumps(original, ensure_ascii=False, sort_keys=True,
                                      separators=(",", ":"), allow_nan=False)
             except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
@@ -196,4 +203,6 @@ def capture_day(path, *, day, as_of, pool, select, policy=DEFAULT_POLICY, arm=DE
             conn.execute("INSERT INTO daily_accumulator_receipts VALUES(?,?,?,?,?,?)",
                          (day, policy, arm, original["size"], captured.isoformat(), encoded))
             taken.add(original["size"])
+            if original["size"] == 3:
+                short = original
         return _load(conn, day, policy, arm)

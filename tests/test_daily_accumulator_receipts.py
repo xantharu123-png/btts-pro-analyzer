@@ -103,6 +103,31 @@ def test_capture_also_checks_wall_clock_after_select(ledger, tmp_path, monkeypat
     assert ledger.load_day(db, day=DAY) == []
 
 
+def test_public_long_slip_is_not_saved_when_short_slip_expires_during_selection(ledger, tmp_path, monkeypatch):
+    from datetime import timedelta
+    early = (datetime.fromisoformat(BASE) + timedelta(minutes=1)).isoformat()
+    pool = [leg(i, starts_at=early if i == 0 else START) for i in range(7)]
+
+    def select(rows, *, frozen):
+        monkeypatch.setattr(ledger, "_now", lambda: datetime.fromisoformat(early))
+        return [slip(rows[:3], book=None), slip(rows[3:], book=None)]
+
+    assert ledger.capture_day(tmp_path / "slips", day=DAY, as_of=BASE, arm=ledger.PUBLIC_ARM,
+                              pool=pool, select=select) == []
+
+
+def test_public_writer_cannot_fill_a_long_slip_with_a_weaker_leg(ledger, tmp_path):
+    pool = [leg(i, probability=.79 if i == 6 else .8) for i in range(7)]
+
+    def select(rows, *, frozen):
+        longer = slip(rows[3:], book=None) | {"reference_probability": .79 * .8 ** 3}
+        return [slip(rows[:3], book=None), longer]
+
+    actual = ledger.capture_day(tmp_path / "slips", day=DAY, as_of=BASE,
+                                arm=ledger.PUBLIC_ARM, pool=pool, select=select)
+    assert [s["size"] for s in actual] == [3]
+
+
 @pytest.mark.parametrize(("day","as_of"), [
     ("2026-11-20","2026-11-20T10:00:00+00:00"),
     (DAY,"2026-11-21T09:01:00+00:00"),  # future snapshot

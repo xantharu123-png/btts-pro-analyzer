@@ -90,17 +90,104 @@ def test_public_three_leg_slip_keeps_goal_lines_and_goal_ranges_in_one_family():
 def test_public_four_leg_slip_cannot_reuse_a_frozen_game_via_its_alias():
     import daily_accumulators as combos
 
-    legs = pool(*(model(i, .85 - i / 100) for i in range(1, 8)))
+    legs = pool(*(model(i, p) for i, p in enumerate((.90, .89, .80, .80, .80, .80, .80), 1)))
     for leg, market in zip(legs, ("RESULT_HOME", "TOTAL_OVER_2_5", "DC_X2",
                                  "AWAY_RANGE_1_3", "TOTAL_UNDER_3_5", "RESULT_AWAY", "DC_12")):
         leg["market_key"] = market
     frozen = combos.select_combo_set(legs[:3])
-    alternative_id = dict(legs[0], event_key="football:999", aliases=[legs[0]["event_key"]])
+    alternative_id = dict(legs[0], event_key="football:999", aliases=[legs[0]["event_key"]], probability=.99)
     select = combos.select_public_combo_set
     new, = select([alternative_id, *legs[1:]], frozen=frozen)
     assert new["size"] == 4
     assert [leg["fixture_id"] for leg in new["legs"]] == [4, 5, 6, 7]
     assert select(legs[:-1], frozen=frozen) == []
+
+
+def _public_probability_pool():
+    # We are testing the selector, so markets may be replaced after fixture/price setup.
+    legs = pool(*(model(i, p) for i, p in enumerate((.92, .91, .85, .85, .85, .85, .84999999), 1)))
+    for leg, market in zip(legs, ("RESULT_HOME", "TOTAL_OVER_2_5", "RESULT_AWAY", "TOTAL_UNDER_3_5",
+                                 "AWAY_RANGE_1_3", "RESULT_HOME", "RESULT_AWAY")):
+        leg["market_key"] = market
+    return legs
+
+
+def test_public_long_slip_only_uses_legs_at_or_above_the_three_leg_floor():
+    from daily_accumulators import select_combo_set, select_public_combo_set
+
+    legs = _public_probability_pool()
+    three, = select_public_combo_set(legs)
+    assert [leg["fixture_id"] for leg in three["legs"]] == [1, 2, 3]
+    assert [slip["size"] for slip in select_combo_set(legs)] == [3, 4]  # Research unchanged.
+
+    # Later offers/reorderings do not move the cutoff: it comes from the original 3er.
+    revised = [dict(leg, probability=.85, offers={}) if leg["fixture_id"] == 7 else leg for leg in legs]
+    four, = select_public_combo_set(reversed(revised), frozen=[three])
+    assert [leg["fixture_id"] for leg in four["legs"]] == [4, 5, 6, 7]
+    assert [leg["probability"] for leg in four["legs"]] == [.85] * 4
+    assert [leg["fixture_id"] for leg in three["legs"]] == [1, 2, 3]
+
+
+def test_public_does_not_make_a_larger_slip_when_three_leg_search_cannot_prove_an_optimum(monkeypatch):
+    import daily_accumulators as combos
+
+    legs = _public_probability_pool()
+    actual = combos._best
+    sizes = []
+
+    def omit_three(pool, size, *args, **kwargs):
+        sizes.append(size)
+        return None if size == 3 else actual(pool, size, *args, **kwargs)
+
+    monkeypatch.setattr(combos, "_best", omit_three)
+    assert combos.select_public_combo_set(legs) == []
+    assert sizes == [3]
+
+
+@pytest.mark.parametrize("defect", ["previous_day", "declared_other_day", "duplicate_fixture", "bad_probability"])
+def test_invalid_frozen_three_leg_anchor_never_unlocks_public_long_slips(defect):
+    from daily_accumulators import select_public_combo_set
+
+    legs = [dict(leg, probability=max(.85, leg["probability"])) for leg in _public_probability_pool()]
+    three, four = select_public_combo_set(legs)
+    assert four["size"] == 4
+    from copy import deepcopy
+    from datetime import datetime
+    invalid = deepcopy(three)
+    if defect == "previous_day":
+        for leg in invalid["legs"]:
+            leg["starts_at"] = (datetime.fromisoformat(leg["starts_at"])-timedelta(days=1)).isoformat()
+    elif defect == "declared_other_day":
+        invalid["day"] = (NOW.date()-timedelta(days=1)).isoformat()
+    elif defect == "duplicate_fixture":
+        invalid["legs"][2] = invalid["legs"][1]
+    else:
+        invalid["legs"][2]["probability"] = 0
+    original = deepcopy(invalid)
+    assert select_public_combo_set(legs[3:], frozen=[invalid]) == []
+    assert invalid == original
+
+
+def test_public_equal_strength_can_fill_all_sizes_without_game_overlap_or_quote_ranking():
+    from daily_accumulators import select_public_combo_set
+
+    base, = pool(model(1))
+    families = ("TOTAL_OVER_2_5", "RESULT_HOME", "CORNERS_OVER_8_5")
+    legs = [dict(base, fixture_id=i, event_key=f"football:{i:02d}", aliases=[],
+                 participants=[f"home-{i}", f"away-{i}"], participant_names=[],
+                 probability=.85, market_key=families[i % len(families)])
+            for i in range(1, 19)]
+
+    def choices(data):
+        return {slip["size"]: [leg["fixture_id"] for leg in slip["legs"]]
+                for slip in select_public_combo_set(data)}
+
+    priced = choices(legs)
+    assert list(priced) == [3, 4, 5, 6]
+    assert choices([dict(leg, offers={}) for leg in reversed(legs)]) == priced
+    assert len({fixture for slate in priced.values() for fixture in slate}) == 18
+    weaker = [dict(leg, probability=.84999999) if leg["fixture_id"] == 18 else leg for leg in legs]
+    assert list(choices(weaker)) == [3, 4, 5]
 
 
 def test_public_search_finds_diverse_slips_among_many_top_ranked_goal_markets():

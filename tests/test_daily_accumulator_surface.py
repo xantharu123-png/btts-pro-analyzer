@@ -98,6 +98,24 @@ def example():
                 captured_at=NOW.isoformat(), reference_probability=.7 ** 3)
 
 
+def test_3er_is_primary_and_longer_originals_remain_available_in_optional_section(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    shorter = dict(example(), arm='daily-picks')
+    longer = dict(shorter, size=4, reference_probability=.7 ** 4,
+                  legs=[dict(shorter['legs'][0], event_key=f'football:{n}') for n in range(4,8)])
+    monkeypatch.setattr('daily_accumulator_receipts.load_daily_picks', lambda *a, **k: [longer, shorter])
+    app = AppTest.from_string("""
+import streamlit as st
+from daily_accumulator_surface import render_daily_accumulators
+render_daily_accumulators(st, as_of='2030-01-07T12:00:00+00:00')
+""").run()
+    assert not app.exception
+    drawer, = app.expander
+    assert drawer.label == 'Längere Kombis (1)' and not drawer.proto.expanded
+    assert [m.value for m in drawer.markdown] == ['**4er-Kombi**']
+    assert [m.value for m in app.markdown][:2] == ['**3er-Kombi**', '**4er-Kombi**']
+
+
 @pytest.mark.parametrize(('probabilities', 'fill', 'percent'), [
     ((.880360, .806978, .804176), 83, '83'),
     ((.60, .70, .80, .90), 75, '75'),
@@ -173,7 +191,7 @@ def test_already_started_kept_as_original_not_a_new_suggestion_or_live_chance():
                           None, as_of=NOW + timedelta(hours=2), chance=None) == []
 
 
-def test_only_started_originals_move_into_one_closed_drawer_after_open_slips(monkeypatch):
+def test_started_originals_are_separate_from_optional_upcoming_long_slips(monkeypatch):
     from streamlit.testing.v1 import AppTest
     from copy import deepcopy
 
@@ -191,7 +209,10 @@ render_daily_accumulators(st, as_of='2030-01-07T13:00:00+00:00')
 """).run()
     assert not ui.exception
     assert [row.value for row in ui.markdown] == ['**4er-Kombi**', '**3er-Kombi**']
-    drawer, = ui.expander
+    optional, drawer = ui.expander
+    assert optional.label == 'Längere Kombis (1)' and not optional.proto.expanded
+    assert [row.value for row in optional.markdown] == ['**4er-Kombi**']
+    assert any('Einzeltipps stehen in der Übersicht' in c.value for c in ui.caption)
     assert drawer.label == 'Bereits begonnen (1)' and not drawer.proto.expanded
     assert [row.value for row in drawer.markdown] == ['**3er-Kombi**']
     assert len(drawer.text) == 3 and len(ui.text) == 7 and slips == originals

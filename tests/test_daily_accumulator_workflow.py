@@ -75,12 +75,23 @@ def test_worker_publishes_playing_day_picks_without_a_common_book_or_fit(tmp_pat
     original, = receipts.load_daily_picks(slips_path, day=NOW.date())
     report = record_worker_combos(signals, as_of=NOW, directory=tmp_path)
     assert report["linked_legs"] == 7
+    assert report["sizes"] == {"daily-picks": [3]}
+    assert receipts.load_daily_picks(slips_path, day=NOW.date()) == [original]
+    # An equally strong leg can form the 4er without reusing a fixture or a
+    # weaker filler. No common book or fit is required for the model display.
+    strong = model(10, odds=1.4, key="TOTAL_UNDER_2_5")
+    strong_row = dict(compact_signal_row(strong), event_identity="football:10",
+        home_id=strong.home_team_id, away_id=strong.away_team_id, source="football_challenge")
+    additional = evidence.record_forecast_run(dict(generated_at=NOW.isoformat(),
+        selection_policy_version="test-v1", model_candidates=[strong_row]), db, "test-model-v1")
+    report = record_worker_combos([*signals, strong], as_of=NOW, directory=tmp_path)
     assert report["sizes"] == {"daily-picks": [3,4]}
     saved = receipts.load_daily_picks(slips_path, day=NOW.date())
     assert [s["size"] for s in saved] == [3, 4]
     assert all(s["price_status"] == "unconfirmed" and s["bookmaker_id"] is None for s in saved)
     assert not receipts.load_day(slips_path, day=NOW.date(), arm="model-observation")
     assert not receipts.load_day(slips_path, day=NOW.date(), arm="reference")
-    assert [sorted(leg["fixture_id"] for leg in s["legs"]) for s in saved] == [[1, 2, 3], [4, 6, 7, 8]]
+    assert [sorted(leg["fixture_id"] for leg in s["legs"]) for s in saved] == [[1, 2, 3], [4, 7, 8, 10]]
     assert saved[0] == original
-    assert {leg["forecast_id"] for s in saved for leg in s["legs"]} <= set(stored["forecast_ids"])
+    assert {leg["forecast_id"] for s in saved for leg in s["legs"]} <= set(
+        stored["forecast_ids"] + additional["forecast_ids"])

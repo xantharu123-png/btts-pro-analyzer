@@ -117,8 +117,6 @@ def render_daily_accumulators(st, *, as_of=None, directory=None):
         logging.getLogger(__name__).warning("Daily accumulator rail unavailable")
     with st.container(key="editorial_accumulator_rail"):
         st.subheader("Kombis des Tages")
-        if not cards:
-            st.caption("Heute noch keine passende Tageskombi.")
         def render_card(card):
             st.markdown("**Jackpot 6er**" if card["size"] == 6 else f"**{card['size']}er-Kombi**")
             if card["started"]:
@@ -135,9 +133,17 @@ def render_daily_accumulators(st, *, as_of=None, directory=None):
                 st.caption("Einzelquoten beim selben Buchmacher beobachtet.")
 
         upcoming = [card for card in cards if not card["started"]]
+        shorter = [card for card in upcoming if card["size"] == 3]
+        longer = [card for card in upcoming if card["size"] > 3]
         started = [card for card in cards if card["started"]]
-        for card in upcoming:
+        if not shorter:
+            st.caption("Keine kurze Kombi verfügbar. Einzeltipps stehen in der Übersicht.")
+        for card in shorter:
             render_card(card)
+        if longer:
+            with st.expander(f"Längere Kombis ({len(longer)})", expanded=False):
+                for card in longer:
+                    render_card(card)
         if started:
             with st.expander(f"Bereits begonnen ({len(started)})", expanded=False):
                 for card in started:
