@@ -6,6 +6,9 @@ import logging
 from math import isfinite, prod
 from zoneinfo import ZoneInfo
 
+from challenge_engine import (
+    MODEL_SCOPE_CROSS_COMPETITION_PROVISIONAL_FORECAST, MODEL_SCOPE_CROSS_COMPETITION_UNVALIDATED,
+)
 from daily3_identity import event_guard
 from daily_accumulator_prices import point_fetch
 from forecast_analysis import build_forecast_analysis, forecast_highlight_reason
@@ -112,6 +115,13 @@ def eligible_combo_legs(signals, *, as_of, target_day, public=False):
 
 
 def _eligible_leg(s, now, analysis, *, public):
+    # The home-league basis is valid as a model-only scenario, not as proof
+    # that it transfers to this competition. Check only new public combo legs,
+    # after coherence has fixed the original revision, without a fallback.
+    if (public and _SPORTS.get(_name(s.sport)) == "football"
+            and s.model_scope in (MODEL_SCOPE_CROSS_COMPETITION_PROVISIONAL_FORECAST,
+                                  MODEL_SCOPE_CROSS_COMPETITION_UNVALIDATED)):
+        return None
     if forecast_highlight_reason(s, now=now, analysis=analysis):
         return None
     row = compact_signal_row(s, featured_role="catalogue")

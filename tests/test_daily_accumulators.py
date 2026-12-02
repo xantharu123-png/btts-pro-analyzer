@@ -53,6 +53,41 @@ def test_stale_or_future_offer_does_not_become_an_executable_price(delta,field):
     assert len(legs) == 1 and legs[0]['offers'] == {}
 
 
+def _with_model_identity(signal, **changes):
+    envelope = signal.analysis_evidence
+    return replace(signal, **changes, analysis_evidence={
+        **envelope, "identity": {**envelope["identity"], **changes},
+    })
+
+
+@pytest.mark.parametrize('scope', ['cross_competition_provisional_forecast', 'cross_competition_unvalidated'])
+def test_cross_competition_forecasts_stay_visible_but_cannot_enter_new_public_combos(scope):
+    from daily_accumulators import eligible_combo_legs
+    from forecast_selection import select_consumer_forecasts
+
+    provisional = _with_model_identity(model(1, p=.82, odds=1.4, key="TOTAL_UNDER_2_5"), model_scope=scope)
+    same_competition = model(2, p=.75, odds=1.4)
+    signals = [provisional, same_competition]
+    assert {row.fixture_id for row in select_consumer_forecasts(signals, now=NOW)} == {1, 2}
+    assert [leg["fixture_id"] for leg in pool(*signals)] == [1, 2]
+    assert [leg["fixture_id"] for leg in eligible_combo_legs(
+        signals, as_of=NOW, target_day=NOW.date(), public=True,
+    )] == [2]
+
+
+def test_new_public_combo_does_not_fall_back_to_older_domestic_revision():
+    from daily_accumulators import eligible_combo_legs
+    from forecast_selection import select_consumer_forecasts
+
+    older = _with_model_identity(model(1, p=.8, odds=1.4, key="TOTAL_UNDER_2_5"),
+        modeled_at=(NOW - timedelta(minutes=2)).isoformat(),
+        input_cutoff_at=(NOW - timedelta(minutes=3)).isoformat())
+    current = _with_model_identity(model(1, p=.82, odds=1.4, key="TOTAL_UNDER_2_5"),
+        model_scope="cross_competition_provisional_forecast")
+    assert select_consumer_forecasts([older, current], now=NOW) == [current]
+    assert eligible_combo_legs([older, current], as_of=NOW, target_day=NOW.date(), public=True) == []
+
+
 def test_wrong_fixture_market_and_names_do_not_certify_a_price():
     s = model(1)
     for quote in (model(2).reference_quote, dict(s.reference_quote, value_name="Away"),
