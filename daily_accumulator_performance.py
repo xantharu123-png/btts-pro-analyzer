@@ -108,7 +108,8 @@ def _leg_result(db, leg, decision, captured, cutoff, result_rows):
         except (KeyError, ValueError, TypeError, OverflowError, AttributeError):
             outcome, reason = "UNRESOLVED", "invalid_archived_evidence"
     return {name: leg.get(name) for name in (
-        "forecast_id", "event_key", "sport", "fixture_id", "event_label", "market_key", "selection", "starts_at"
+        "forecast_id", "event_key", "sport", "fixture_id", "event_label", "market_key", "selection", "starts_at",
+        "model_version", "probability"
     )} | dict(outcome=outcome, reason=reason)
 
 

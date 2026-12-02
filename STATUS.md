@@ -6,6 +6,13 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 02.12.2026
 
+[Quotenfreie Kombiprüfung und Treffer je Segment](docs/audits/2026-12-02-quotenfreie-kombis.md):
+Der getrennte Archivvergleich von 18 Originalscheinen (25.11.–01.12.)
+liefert keine Freigabe für den neuen Filter: 7 perfekte Scheine im Ist,
+keine verbleibende Kombi bei der strengen Prüfung. Die Berichte können
+regelkonform erneut auf spätere abgeschlossene Tage angewandt werden.
+Die laufende Auswahl bleibt unverändert, es ist kein Freigabeartefakt aktiv.
+
 [Tageskombis: kurze Scheine zuerst](docs/audits/2026-12-02-tageskombis-kurz.md).
 Neue 4er–6er nur nach einem 3er desselben Tags und ohne schwächeren
 Einzeltipp als dessen schwächster Auswahl; keine Spielwiederholung.
