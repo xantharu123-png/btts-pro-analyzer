@@ -4,7 +4,16 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 01.12.2026
+## Stand: 02.12.2026
+
+[Tageskombis: kurze Scheine zuerst](docs/audits/2026-12-02-tageskombis-kurz.md).
+Neue 4er–6er nur nach einem 3er desselben Tags und ohne schwächeren
+Einzeltipp als dessen schwächster Auswahl; keine Spielwiederholung.
+Der 3er steht vor den optionalen längeren Scheinen. Die Auswertung zählt
+Einzeltreffer, komplett getroffene Scheine und Scheine mit genau einem
+Fehltipp getrennt. Schon veröffentlichte Scheine bleiben unverändert.
+
+### Fußball-Kombimärkte vom 01.12.2026
 
 [Fußball-Kombimärkte](docs/audits/2026-12-01-fussball-kombimaerkte.md):
 98 definierte Resultat-Kombis werden im regulären Wettfinder-Lauf aus der
