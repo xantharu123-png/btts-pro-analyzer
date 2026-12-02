@@ -18,7 +18,8 @@ def _selection(game_id='DE:39:2030:101', *, home='Nordstadt', league='Bundesliga
     )
 
 
-def _render(monkeypatch, selections, *, filters=None, normal=(), previews=(), instant=NOW, status=True):
+def _render(monkeypatch, selections, *, filters=None, normal=(), previews=(), instant=NOW, status=True,
+            archive_error=None):
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -38,14 +39,24 @@ def _render(monkeypatch, selections, *, filters=None, normal=(), previews=(), in
     def read(*, now):
         return selections
 
-    sliders, timers, receipts, bookmarks, rails = {}, [], [], [], []
+    def priced_only(*, now):
+        raise AssertionError('The Wettfinder must not load Handball through the price-gated path')
+
+    def record_display(shown, *, as_of):
+        if archive_error:
+            raise archive_error
+        exposure.append((tuple(model.event_id for model in shown), as_of))
+
+    sliders, timers, receipts, bookmarks, rails, exposure = {}, [], [], [], [], []
     ui = UI(widget_values=filters)
     monkeypatch.setattr(app, 'st', ui)
     monkeypatch.setattr(app, 'datetime', Clock)
     monkeypatch.setattr(app, 'automated_wettfinder_snapshot',
                         lambda *, now: SimpleNamespace(status=_automatic_status(NOW) if status else None,
                                                        forecasts=normal, tennis_previews=previews))
-    monkeypatch.setitem(sys.modules, 'handball_publication', SimpleNamespace(read_handball_selections=read))
+    monkeypatch.setitem(sys.modules, 'handball_publication', SimpleNamespace(
+        read_handball_selections=priced_only, read_handball_model_selections=read))
+    monkeypatch.setitem(sys.modules, 'handball_display_history', SimpleNamespace(record_handball_display=record_display))
     monkeypatch.setattr(app, '_render_editorial_rail', editorial)
     monkeypatch.setattr(app, '_daily3_rail_allowed', lambda: True)
     monkeypatch.setattr(app, 'render_tip_bookmark', lambda candidate, **kwargs: bookmarks.append(kwargs['key']))
@@ -53,7 +64,7 @@ def _render(monkeypatch, selections, *, filters=None, normal=(), previews=(), in
     monkeypatch.setattr(app, '_schedule_wettfinder_cutoff', lambda deadline, source: timers.append(deadline))
     app._render_automated_daily_selection()
     return SimpleNamespace(ui=ui, sliders=sliders, bookmarks=bookmarks, receipts=receipts, rails=rails,
-                           timers=timers, html='\n'.join(s for s, _, _ in ui.markdown_calls))
+                           timers=timers, exposure=exposure, html='\n'.join(s for s, _, _ in ui.markdown_calls))
 
 
 def test_dedicated_handball_uses_own_zero_slider_without_touching_tips_or_manual_search(monkeypatch):
@@ -69,10 +80,11 @@ def test_dedicated_handball_uses_own_zero_slider_without_touching_tips_or_manual
     assert 'data-featured=' not in page.html
     assert 'Spieler A' not in page.html
     assert not page.bookmarks and not page.receipts
+    assert page.exposure == [(('DE:39:2030:101',), NOW)]
     assert page.rails == [((player.key,), (player.key,))]
 
 
-def test_mixed_default_shows_other_sport_below_70_without_archiving_or_bookmarking_handball(monkeypatch):
+def test_mixed_default_records_handball_as_model_only_not_a_tip_or_bookmark(monkeypatch):
     player = _admitted(tennis())
     page = _render(monkeypatch, [_selection(),
                                _selection('ES:58:2030:101', home='Barcelona', league='Liga ASOBAL',
@@ -81,6 +93,7 @@ def test_mixed_default_shows_other_sport_below_70_without_archiving_or_bookmarki
     assert page.html.index('Barcelona') < page.html.index('Nordstadt')
     assert page.bookmarks == [f'wettfinder_v2_{player.key}']
     assert page.receipts == [('wettfinder_automatic', (player.key,), ())]
+    assert page.exposure == [(('ES:58:2030:101', 'DE:39:2030:101'), NOW)]
     assert page.rails == [((player.key,), (player.key,))]
 
 
@@ -103,6 +116,7 @@ def test_seventy_percent_view_points_to_handball_when_its_cards_are_below_the_sl
     hidden = _render(monkeypatch, [_selection(), _selection('DK:42:2030:99', probability=.46)],
                      filters={'wettfinder_market_view': 'Ab 70 %'})
     assert ('caption', 'Handball: 2 Auswahlen unter 70 %. Im Sportfilter „Handball“ ansehen.') in hidden.ui.messages
+    assert not hidden.exposure
     open_filter = _render(monkeypatch, [_selection()])
     assert not any('Im Sportfilter' in message for _, message in open_filter.ui.messages)
     empty = _render(monkeypatch, [])
@@ -120,20 +134,37 @@ def test_market_view_keeps_1x2_in_results_and_sorts_namespaced_games_by_kickoff(
     assert page.html.index('Barcelona') < page.html.index('Nordstadt')
     assert 'Unentschieden' in page.html
     assert not page.bookmarks and not page.receipts
+    assert page.exposure == [(('ES:58:2030:101', 'DE:39:2030:101'), NOW)]
     corner_view = _render(monkeypatch, [_selection()], filters={
         'wettfinder_automatic_sport_v2': 'Handball',
         'wettfinder_market_view': 'Bester je Wettart',
         'wettfinder_market_family': 'Ecken',
     })
     assert 'Nordstadt' not in corner_view.html
+    assert not corner_view.exposure
 
 
-def test_handball_alone_expires_on_open_page_at_quote_deadline_or_kickoff(monkeypatch):
+def test_model_only_handball_remains_visible_until_kickoff_without_a_quote(monkeypatch):
     filters = {'wettfinder_automatic_sport_v2': 'Handball'}
     game = _selection()
     earlier_kickoff = _selection(start_minutes=10)
     assert _render(monkeypatch, [earlier_kickoff], filters=filters, status=False).timers == [earlier_kickoff.starts_at]
-    page = _render(monkeypatch, [game], filters=filters, status=False)
-    assert page.timers == [game.expires_at] and 'Nordstadt' in page.html
-    expired = _render(monkeypatch, [game], filters=filters, instant=game.expires_at, status=False)
-    assert 'Nordstadt' not in expired.html and expired.timers == []
+    page = _render(monkeypatch, [game], filters=filters, instant=game.expires_at, status=False)
+    assert page.timers == [game.starts_at] and 'Nordstadt' in page.html
+    assert page.exposure == [(('DE:39:2030:101',), game.expires_at)]
+    expired = _render(monkeypatch, [game], filters=filters, instant=game.starts_at, status=False)
+    assert 'Nordstadt' not in expired.html and expired.timers == [] and not expired.exposure
+
+
+def test_only_the_rendered_handball_page_is_recorded(monkeypatch):
+    monkeypatch.setattr(app, 'WETTFINDER_GAMES_PER_PAGE', 1)
+    page = _render(monkeypatch, [_selection(), _selection('DK:42:2030:99', home='Weststadt', start_minutes=50)],
+                   filters={'wettfinder_automatic_sport_v2': 'Handball', 'wettfinder_games_page_Handball_2': 2})
+    assert 'Weststadt' in page.html and 'Nordstadt' not in page.html
+    assert page.exposure == [(('DK:42:2030:99',), NOW)]
+
+
+def test_handball_archive_io_failure_does_not_hide_the_model_card(monkeypatch):
+    page = _render(monkeypatch, [_selection()], filters={'wettfinder_automatic_sport_v2': 'Handball'},
+                   archive_error=OSError('temporary archive error'))
+    assert 'Nordstadt' in page.html

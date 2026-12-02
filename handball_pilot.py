@@ -17,7 +17,10 @@ from zoneinfo import ZoneInfo
 from config_loader import load_handball_api_key
 from handball_market_review import review_handball_market
 from handball_pilot_model import predict_1x2
-from handball_publication import _display_row, _modal_side, _passes_floor, build_handball_publication, handball_1x2_median
+from handball_publication import (
+    _display_row, _modal_side, _passes_floor, build_handball_model_publication, build_handball_publication,
+    handball_1x2_median, validate_handball_model_publication,
+)
 from runtime_paths import PROJECT_ROOT, RUNTIME_STATE_DIR, atomic_write_text, prepare_trusted_runtime_database_path
 from scanners.api_handball import APIHandballClient, HANDBALL_LEAGUES, MAX_PRICE_AGE, HandballSourceError
 
@@ -131,6 +134,10 @@ def _load(path):
             if not (_aware_clock(data['forecasts'][key]['decided_at']) <= _aware_clock(case['checked_at'])
                     < _aware_clock(data['forecasts'][key]['fixture'][4])):
                 raise ValueError('invalid_handball_price_case_clock')
+    if 'model_publication' in data:
+        if data['version'] != 3:
+            raise ValueError('invalid_handball_model_snapshot_version')
+        validate_handball_model_publication(data['model_publication'], data['forecasts'])
     return data
 
 
@@ -324,7 +331,12 @@ def run_pilot(client, *, path=None, clock=_utcnow, league=None, started=None):
         row = forecasts[key]
         if row['fixture'] == _identity(game) and 'result' not in row and not row.get('odds'):
             pending.append((game, row))
-    # Persist the independent prediction before any offered price is known.
+    # Persist the independent prediction and its exact schedule names before
+    # looking at the market. A failed price request cannot hide those cards.
+    if league is not None:
+        data['model_publication'] = build_handball_model_publication(
+            league, season=season, games=upcoming, forecasts=forecasts, observed_at=now,
+        )
     _write(path, data)
 
     if league is not None:
@@ -519,6 +531,10 @@ def refresh_europe_prices(client, *, directory=None, clock=_utcnow):
         cases[key]['reason'] = reason
         if reason != 'matched':
             data['publication']['rows'].pop(key, None)
+        # Only new fixture evidence can retract a model card; no quote status
+        # alone qualifies. The already frozen prediction/history stays intact.
+        if reason in {'fixture_identity_mismatch', 'fixture_not_scheduled'} and 'model_publication' in data:
+            data['model_publication']['rows'].pop(key, None)
         _write(stored_path, data)
         summary['cases'].append({'league': league.code, 'game_id': game_id, 'reason': reason})
         if reason in _PROVIDER_STOP:

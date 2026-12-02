@@ -28,8 +28,11 @@ from selection_coherence import consumer_event_identity
 
 
 SCHEMA_VERSION = 1
+HANDBALL_DISPLAY_INVENTORY = "wettfinder_handball_render"
 EVENT_LEAD_SURFACES = {"wettfinder_default_inventory": "wettfinder_default_event_leads",
-                       "wettfinder_automatic": "wettfinder_automatic_event_leads"}
+                       "wettfinder_automatic": "wettfinder_automatic_event_leads",
+                       HANDBALL_DISPLAY_INVENTORY: "wettfinder_handball_first_cards"}
+_INLINE_LEAD_INVENTORIES = {"wettfinder_default_inventory", HANDBALL_DISPLAY_INVENTORY}
 LEAD_MANIFEST_VERSION = 2  # JSON only; SQLite tables and immutable v1 receipts are unchanged.
 MAX_VISIBLE_LEADS = 20
 # One immutable first witness per sport/native event on each surface. The
@@ -46,7 +49,7 @@ _SPORTS = {
     "soccer": "football", "tennis": "tennis", "basketball": "basketball",
     "eishockey": "ice_hockey", "ice_hockey": "ice_hockey", "hockey": "ice_hockey",
     "ice hockey": "ice_hockey", "e-sport": "esports", "esports": "esports",
-    "cricket": "cricket",
+    "cricket": "cricket", "handball": "handball",
 }
 _NAMES = ("home_team", "away_team", "competitor_a", "competitor_b", "selected_competitor")
 _IDS = ("fixture_id", "provider_event_id", "quote_provider_event_id", "fixture_source", "home_team_id",
@@ -335,7 +338,7 @@ def _validate_publication(conn, record, inventory_cache=None):
             raise ValueError("invalid_event_lead_manifest")
         if parent_id is None:
             items = manifest.get("inline_tips")
-            if (surface != EVENT_LEAD_SURFACES["wettfinder_default_inventory"]
+            if (source not in _INLINE_LEAD_INVENTORIES
                     or not isinstance(items, list) or len(items) > MAX_VISIBLE_LEADS):
                 raise ValueError("invalid_event_lead_inventory")
             tips = [dict(t, tip_id=_hash(t), position=i) for i,t in enumerate(items)
@@ -402,7 +405,8 @@ def record_tip_publication(db_path, *, surface, rows, as_of,
         surface = _text(surface, limit=128)
         if (surface in EVENT_LEAD_SURFACES.values()
                 or (event_lead_candidates is not None and surface not in EVENT_LEAD_SURFACES)
-                or (leads_only and (surface != "wettfinder_default_inventory" or event_lead_candidates is None))):
+                or (surface == HANDBALL_DISPLAY_INVENTORY and not leads_only)
+                or (leads_only and (surface not in _INLINE_LEAD_INVENTORIES or event_lead_candidates is None))):
             raise ValueError("invalid_event_lead_surface")
         source_run_id = _text(source_run_id, optional=True)
         policy_version = _text(policy_version, optional=True)
@@ -414,6 +418,8 @@ def record_tip_publication(db_path, *, surface, rows, as_of,
         for row in rows:
             try:
                 tip = normalize_publication_tip(row, as_of=decision)
+                if (tip["sport"] == "handball") != (surface == HANDBALL_DISPLAY_INVENTORY):
+                    raise ValueError("invalid_handball_surface")
                 if _utc(tip["starts_at"]) <= observed:
                     raise ValueError("event_already_started")
                 # A selector clock is not evidence of the current offer clock.
@@ -526,7 +532,7 @@ def read_tip_publications(db_path, *, since=None, until=None, surface=None, limi
     clauses, args = [], []
     if surface is None:
         # Companion receipts are first-card evidence, not more public inventories.
-        clauses.append("surface NOT IN (?,?)")
+        clauses.append("surface NOT IN (" + ",".join("?" for _ in EVENT_LEAD_SURFACES) + ")")
         args.extend(EVENT_LEAD_SURFACES.values())
     for name, value, operator in (("first_observed_at", since, ">="),
                                   ("first_observed_at", until, "<"),

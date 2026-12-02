@@ -94,7 +94,7 @@ def test_regular_retry_publishes_only_exact_saved_games_and_caps_attempts(tmp_pa
 
 def test_regular_retry_preserves_first_odds_and_never_reuses_a_revised_fixture(tmp_path, monkeypatch):
     from handball_pilot import refresh_europe_prices, run_pilot
-    from handball_publication import read_handball_selections
+    from handball_publication import read_handball_model_selections, read_handball_selections
 
     monkeypatch.setenv('BETBOY_HANDBALL_PILOT', '1')
     feed = RetryFeed()
@@ -107,18 +107,20 @@ def test_regular_retry_preserves_first_odds_and_never_reuses_a_revised_fixture(t
     feed.show_odds = False
     day2 = NOW + timedelta(days=1)
     run_pilot(feed, league=profile, path=path, clock=lambda: day2)
+    assert len(read_handball_model_selections(now=day2, directory=tmp_path)) == 1
     feed.result = 'fixture_identity_mismatch'
     result = refresh_europe_prices(feed, directory=tmp_path, clock=lambda: day2 + timedelta(hours=3))
     assert result['attempted'] == 1 and result['published'] == 0
     assert feed.targeted_calls == [('fixture', 'DE', 100)]
     assert refresh_europe_prices(feed, directory=tmp_path, clock=lambda: day2 + timedelta(hours=6))['attempted'] == 0
     assert read_handball_selections(now=day2 + timedelta(hours=3), directory=tmp_path) == ()
+    assert read_handball_model_selections(now=day2 + timedelta(hours=3), directory=tmp_path) == ()
     assert json.loads(path.read_text(encoding='utf-8'))['forecasts']['100'] == first
 
 
 def test_regular_retry_rejects_below_floor_without_reordering_or_retrying(tmp_path, monkeypatch):
     from handball_pilot import refresh_europe_prices, run_pilot
-    from handball_publication import read_handball_selections
+    from handball_publication import read_handball_model_selections, read_handball_selections
 
     monkeypatch.setenv('BETBOY_HANDBALL_PILOT', '1')
     feed = RetryFeed()
@@ -131,6 +133,7 @@ def test_regular_retry_rejects_below_floor_without_reordering_or_retrying(tmp_pa
     assert report['attempted'] == 1 and report['published'] == 0
     assert report['diagnostics'] == {'below_floor': 1}
     assert read_handball_selections(now=at, directory=tmp_path) == ()
+    assert len(read_handball_model_selections(now=at, directory=tmp_path)) == 1
     assert refresh_europe_prices(feed, directory=tmp_path, clock=lambda: at + timedelta(hours=3))['attempted'] == 0
 
 
@@ -169,6 +172,69 @@ def test_current_handball_1x2_receipt_publishes_all_five_in_one_existing_pass(tm
     assert picks[0].expires_at == NOW + timedelta(hours=31)
 
 
+@pytest.mark.parametrize('offer', ['missing', 'below_floor', 'failed'])
+def test_model_cards_are_bound_before_pricing_and_survive_missing_or_unusable_offer(tmp_path, monkeypatch, offer):
+    from handball_publication import read_handball_model_selections, read_handball_selections
+
+    class AssertFrozen(Feed):
+        def league_prices(self, profile, season, *, now):
+            model = [p for p in read_handball_model_selections(now=now, directory=tmp_path)
+                     if p.league == profile.name]
+            assert len(model) == 1
+            assert model[0].fixture == (LEAGUE_IDS[profile.code], season, 1, 2, self.kickoff.isoformat())
+            assert model[0].decided_at == now
+            return super().league_prices(profile, season, now=now)
+
+    monkeypatch.setenv('BETBOY_HANDBALL_PILOT', '1')
+    feed = AssertFrozen()
+    feed.show_odds = offer != 'missing'
+    feed.fail_odds = offer == 'failed'
+    feed.price = (1.19, 7., 2.)
+    run_europe(feed, directory=tmp_path, clock=lambda: NOW)
+    assert len(read_handball_model_selections(now=NOW, directory=tmp_path)) == 5
+    assert read_handball_selections(now=NOW, directory=tmp_path) == ()
+    almost_kickoff = feed.kickoff - timedelta(microseconds=1)
+    assert {pick.expires_at for pick in read_handball_model_selections(now=almost_kickoff, directory=tmp_path)} == {feed.kickoff}
+    assert read_handball_model_selections(now=feed.kickoff, directory=tmp_path) == ()
+
+
+def test_model_reader_does_not_infer_names_or_require_live_price_from_legacy_snapshot(tmp_path, monkeypatch):
+    from handball_publication import read_handball_model_selections, read_handball_selections
+
+    monkeypatch.setenv('BETBOY_HANDBALL_PILOT', '1')
+    feed = Feed()
+    feed.price_time = NOW - timedelta(hours=35)
+    run_europe(feed, directory=tmp_path, clock=lambda: NOW)
+    for path in tmp_path.glob('*.json'):
+        data = json.loads(path.read_text(encoding='utf-8'))
+        del data['model_publication']
+        if path.name == 'handball_pilot_2026.json':
+            data['publication']['rows'] = {}  # Legacy forecast names never persisted.
+        path.write_text(json.dumps(data), encoding='utf-8')
+    at = NOW + timedelta(hours=2)
+    assert read_handball_selections(now=at, directory=tmp_path) == ()
+    assert {p.home for p in read_handball_model_selections(now=at, directory=tmp_path)} == {
+        'Home DK', 'Home ES', 'Home FR', 'Home HU',
+    }
+
+
+def test_corrupt_model_schedule_cannot_fall_back_to_price_or_cross_team_binding(tmp_path, monkeypatch):
+    from handball_pilot import read_europe_report
+    from handball_publication import read_handball_model_selections, read_handball_selections
+
+    monkeypatch.setenv('BETBOY_HANDBALL_PILOT', '1')
+    run_europe(Feed(), directory=tmp_path, clock=lambda: NOW)
+    path = tmp_path / 'handball_pilot_2026.json'
+    data = json.loads(path.read_text(encoding='utf-8'))
+    data['model_publication']['rows']['100']['fixture'][2:4] = [2, 1]
+    path.write_text(json.dumps(data), encoding='utf-8')
+    assert {p.home for p in read_handball_model_selections(now=NOW, directory=tmp_path)} == {
+        'Home DK', 'Home ES', 'Home FR', 'Home HU',
+    }
+    assert len(read_handball_selections(now=NOW, directory=tmp_path)) == 5
+    assert read_europe_report(directory=tmp_path, now=NOW)['leagues']['DE']['status'] == 'local_state_invalid'
+
+
 @pytest.mark.parametrize('case', ['price_missing', 'old', 'too_low'])
 def test_no_display_without_new_exact_current_eligible_market(tmp_path, monkeypatch, case):
     monkeypatch.setenv('BETBOY_HANDBALL_PILOT', '1')
@@ -193,7 +259,7 @@ def test_no_display_without_new_exact_current_eligible_market(tmp_path, monkeypa
 
 def test_rescheduled_game_gets_new_forecast_without_rewriting_original(tmp_path, monkeypatch):
     monkeypatch.setenv('BETBOY_HANDBALL_PILOT', '1')
-    from handball_publication import read_handball_selections
+    from handball_publication import read_handball_model_selections, read_handball_selections
 
     feed = Feed()
     run_europe(feed, directory=tmp_path, clock=lambda: NOW)
@@ -208,6 +274,8 @@ def test_rescheduled_game_gets_new_forecast_without_rewriting_original(tmp_path,
     picks = read_handball_selections(now=next_day, directory=tmp_path)
     assert len(picks) == 5  # all five have fresh prices for the new appointment
     assert all(pick.starts_at == feed.kickoff + timedelta(hours=1) for pick in picks)
+    models = read_handball_model_selections(now=next_day, directory=tmp_path)
+    assert len(models) == 5 and all(pick.decided_at == next_day and pick.starts_at == picks[0].starts_at for pick in models)
     data = json.loads(path.read_text(encoding='utf-8'))
     assert data['fixture_revisions']['history']['100'] == [first]
     assert data['forecasts']['100']['decided_at'] == next_day.isoformat()
