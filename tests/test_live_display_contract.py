@@ -71,7 +71,7 @@ def test_each_visible_pick_rechecks_snapshot_and_owner_but_row_and_inspector_sha
 
 
 @pytest.mark.parametrize("coverage,reason", [
-    ("even-live", "Geprüft – kein Tipp"),
+    ("even-live", "Live-Phase wird gesammelt"),
     ("no-xg", "Live-Torchancen (xG) fehlen"),
     ("waiting", "Nur Spielstand verfügbar"),
 ])
@@ -101,6 +101,36 @@ def test_real_coverage_names_what_is_missing_without_hiding_the_score(monkeypatc
     assert any(kind == "button" and live_football_board.plain_markdown(reason) in value[0]
                and "1:0" in value[0] for kind, value in ui.messages)
     assert any(kind == "markdown" and 'class="lv-no-pick"' in value and reason in value for kind, value in ui.messages)
+
+
+@pytest.mark.parametrize("receipt_offset,expect_pick", [(1, True), (-1, False)])
+def test_board_publishes_only_a_phase_bound_to_the_current_detail_receipt(monkeypatch, receipt_offset, expect_pick):
+    from datetime import timedelta
+    from test_live_ticker_live_only import recent_uefa
+
+    now = datetime.now(timezone.utc) - timedelta(seconds=3)
+    received = now + timedelta(seconds=receipt_offset)
+    prior, fixture = recent_uefa()
+    fid = fixture["fixture"]["id"]
+    ui = Screen({"workspace": "Live"})
+    analyze = app._analyze_ticker_fixture
+    mount(monkeypatch, ui, {fid: {
+        "fixture": fixture, "observed_at": now, "detailed_at": now, "phase_detail_history": (prior,),
+        "pressure_received_at": received,
+    }})
+    monkeypatch.setattr(app, "_analyze_ticker_fixture", analyze)
+    recorded = []
+    monkeypatch.setattr(app, "record_visible_analysis", lambda c, row, **kw: recorded.append((c, row, kw)))
+    app._render_live_football(object(), viewer_active=lambda: True)
+    if expect_pick:
+        [(candidate, row, receipt)] = recorded
+        assert row["model_version"] == "live-restspiel-recent-phase-v3"
+        assert receipt["snapshot_at"] == received.isoformat()
+        assert candidate.selection
+        assert any(kind == "markdown" and "Letzte 5 Spielminuten" in val for kind, val in ui.messages)
+    else:
+        assert not recorded
+        assert any(kind == "button" and "Live-Phase wird gesammelt" in val[0] for kind, val in ui.messages)
 
 
 def test_masthead_uses_an_unambiguous_german_zurich_calendar_date(monkeypatch):

@@ -44,6 +44,26 @@ def feed(monotonic=lambda: 0, *, retain_detail_history=True):
     return LiveFootballFeed(monotonic=monotonic, retain_detail_history=retain_detail_history)
 
 
+@pytest.mark.parametrize("turns,expected", [
+    ([(0, 55), (60, 60)], []),                        # Stale provider clock catches up in one packet.
+    ([(0, 55), (61, 57), (122, 59), (183, 61)], [59]),  # Adjacent rounding cannot accumulate.
+    ([(0, 55), (61, 56), (122, 57), (183, 58), (244, 59), (305, 60)], [55, 56, 57, 58, 59]),
+])
+def test_public_phase_history_requires_plausible_elapsed_receipt_time_without_extra_calls(turns, expected):
+    ticker = feed()
+    source = Source(1)
+    current = [stats_match(55)]
+    source.discover = lambda: source.calls.append("discovery") or current
+    source.details = lambda ids: source.calls.append(tuple(ids)) or current
+    for received, played in turns:
+        current[0] = stats_match(played)
+        row = ticker.tick(source, now=at(received))[1]
+    assert row["fixture"]["fixture"]["status"]["elapsed"] == turns[-1][1]
+    assert [prior["fixture"]["status"]["elapsed"] for prior in row.get("phase_detail_history", ())] == expected
+    assert source.calls.count((1,)) == len(turns)
+    assert source.calls.count("discovery") == 1 + (turns[-1][0] >= 300)
+
+
 @pytest.mark.parametrize("reader_clock", [302, 299.999])
 def test_expired_empty_cache_is_not_a_result_for_the_inflight_rediscovery(reader_clock):
     ticker, source = feed(), Source(0)

@@ -11,6 +11,7 @@ MIN_PUBLIC_LIVE_MINUTE = 15
 MIN_PUBLIC_LIVE_LIFT = 0.05
 LIVE_ONLY_MODEL_VERSION = "live-restspiel-xg-neutral-split-v1"
 LIVE_PRESSURE_MODEL_VERSION = "live-restspiel-recent-pressure-v2"
+LIVE_PHASE_MODEL_VERSION = "live-restspiel-recent-phase-v3"
 LIVE_ONLY_MODEL_VERSIONS = frozenset({LIVE_ONLY_MODEL_VERSION, LIVE_PRESSURE_MODEL_VERSION})
 _LIVE_ONLY_PSEUDO_MINUTES = 30
 
@@ -109,6 +110,9 @@ def _catalog():
 _CATALOG = _catalog()
 _SIDES = {key: tuple(side for market, side in _CATALOG if market == key) for key in _MARKETS}
 _RELATIVE = {"next_goal", "team_scores", "next_scorer"}
+_CANONICAL = {}
+for _key, (_event, _) in _CATALOG.items():
+    _CANONICAL.setdefault(_event, _key)
 
 
 def catalog_sides():
@@ -121,6 +125,12 @@ def display_market(market):
 
 def _entry(market, side):
     return _CATALOG.get((market, side)) if isinstance(market, str) and isinstance(side, str) else None
+
+
+def canonical_live_market(market, side):
+    """Keep the first label for the same settlement event, e.g. win over −0.5."""
+    entry = _entry(market, side)
+    return _CANONICAL[entry[0]] if entry is not None else None
 
 
 def selection_labels(market, side, home_name, away_name):
@@ -244,6 +254,28 @@ def _pressure_observations(window, minute, extra, observed):
             or window.get("to_extra") != (extra or 0) or (extra or 0) != 0
             or minute - earlier != duration):
         return None
+    xg = _pressure_deltas(window, observed)
+    return (duration, xg) if xg is not None else None
+
+
+def _phase_observations(window, period, clock, observed):
+    if period not in {"1H", "2H"} or type(window.get("minutes")) is not int:
+        return None
+    duration = window["minutes"]
+    start = period_clock(period, window.get("from_minute"), window.get("from_extra"))
+    end = period_clock(period, window.get("to_minute"), window.get("to_extra"))
+    if not 5 <= duration <= 10 or start is None or end != clock:
+        return None
+    # Both the packed (48') and split (45+3') clocks describe 48 minutes
+    # of elapsed play, without promising additional minutes before half-time.
+    earlier = sum(start[1:])
+    if earlier <= 0 or sum(end[1:]) - earlier != duration:
+        return None
+    xg = _pressure_deltas(window, observed, recent_phase=True)
+    return (earlier, duration, xg) if xg is not None else None
+
+
+def _pressure_deltas(window, observed, *, recent_phase=False):
     deltas = window.get("deltas")
     if not isinstance(deltas, dict):
         return None
@@ -255,14 +287,28 @@ def _pressure_observations(window, minute, extra, observed):
         if (not all(type(x) is int and 0 <= x <= 99 for x in (shots, target, corner))
                 or target > shots or dx > total
                 or (dx > 0 and not (shots and (target or shots >= 2 or corner)))
-                or (dx == 0 and (shots or corner))):
+                or (dx == 0 and (target if recent_phase else shots or corner))):
             return None
-    return duration, xg
+    # A corner or zero-xG blocked attempt is compatible with a quiet side;
+    # V3 admits the observation, but neither counter adds to its xG.
+    return xg
 
 
 def compare_live_markets(ordinary):
     """None = unsupported snapshot, [] = checked and no open market with positive lift."""
     return _compare_live_markets(ordinary, study=False)
+
+
+def compare_recent_phase_markets(ordinary, window):
+    """Public v3: compare the latest verified same-regime interval with earlier play.
+
+    The caller must supply a window from the native detail chain's recent_pressure
+    validation. A legacy snapshot without the interval never becomes a v3 tip.
+    """
+    if (not isinstance(ordinary, dict) or ordinary.get("model_version") != LIVE_ONLY_MODEL_VERSION
+            or not isinstance(window, dict)):
+        return None
+    return _compare_live_markets(ordinary, study=False, phase_window=window)
 
 
 def paired_live_market_probabilities(ordinary, window):
@@ -281,7 +327,7 @@ def paired_live_market_probabilities(ordinary, window):
     return tuple((market, side, base[market, side], probe[market, side]) for market, side in sorted(base))
 
 
-def _compare_live_markets(ordinary, *, study):
+def _compare_live_markets(ordinary, *, study, phase_window=None):
     from scanners.ultra_live_scanner_v3 import UltraLiveScanner
 
     if not isinstance(ordinary, dict):
@@ -325,11 +371,12 @@ def _compare_live_markets(ordinary, *, study):
     names = ordinary.get("home_team"), ordinary.get("away_team")
     minute, period = ordinary.get("minute"), phase.get("status")
     extra = phase.get("extra")
+    timing = period_clock(period, minute, 0 if extra is None else extra)
     if (
         scores is None
         or selection_labels("ft_result", "draw", *names) is None
         or "extra" not in phase
-        or period_clock(period, minute, 0 if extra is None else extra) is None
+        or timing is None
         or not 0 < minute < 90
         or not _numbers(observed, 20)
     ):
@@ -341,7 +388,7 @@ def _compare_live_markets(ordinary, *, study):
         if priors != (None, None) or minute < MIN_PUBLIC_LIVE_MINUTE:
             return None
         first_half = period in ("1H", "HT")
-        if extra not in (None, 0) and (not first_half or minute != 45):
+        if phase_window is None and extra not in (None, 0) and (not first_half or minute != 45):
             return None
         clock = UltraLiveScanner._regulation_clock({"short": period, "elapsed": minute, "extra": extra})
         native_elapsed = phase.get("elapsed_minutes")
@@ -357,22 +404,44 @@ def _compare_live_markets(ordinary, *, study):
         if (not _numbers(factors, 2) or min(factors) <= 0
                 or (status == "VERIFIED_NONE" and factors != (1., 1.))):
             return None
-        recent = _pressure_observations(ordinary.get("recent_pressure"), minute, extra, observed) if recent_version else None
-        if recent_version and (recent is None or sum(observed) == 0):
-            return None
-        if (not recent_version and (sum(observed) == 0
-                or (not study and observed[0] == observed[1] and factors == (1., 1.)))):
-            return []
-        pooled_rate = sum(observed) / (2 * elapsed)
-        reference = (pooled_rate * remaining,) * 2
-        # Observed xG already contains the on-field state. Apply a dismissal
-        # only to the unobserved symmetric pseudo-exposure, never to that xG.
-        # Give each verified recent minute one additional unit of exposure.
-        # Shot/corner counts corroborate the window; they are not extra xG.
-        extra_exposure, recent_xg = recent or (0, (0., 0.))
-        rates = tuple((xg + _LIVE_ONLY_PSEUDO_MINUTES * pooled_rate * factor + delta)
-                      / (elapsed + _LIVE_ONLY_PSEUDO_MINUTES + extra_exposure) * remaining
-                      for xg, factor, delta in zip(observed, factors, recent_xg, strict=True))
+        if phase_window is not None:
+            validated_window = _phase_observations(phase_window, period, timing, observed)
+            if validated_window is None:
+                return None
+            earlier, duration, latest_xg = validated_window
+            earlier_xg = tuple(total - latest for total, latest in zip(observed, latest_xg, strict=True))
+            measured = tuple((earlier_value * duration, latest_value * earlier)
+                             for earlier_value, latest_value in zip(earlier_xg, latest_xg, strict=True))
+            if all(abs(old - new) <= 8 * max(math.ulp(old), math.ulp(new)) for old, new in measured):
+                return []  # No measured pace or side change, even when earlier xG was unbalanced.
+
+            # Hold the score, horizon, dismissal factors and exposure fixed.
+            # The reference expects earlier pace for the latest interval;
+            # the active law replaces that expectation with observed chances.
+            prior_pace = sum(earlier_xg) / (2 * earlier)
+            pseudo = tuple(_LIVE_ONLY_PSEUDO_MINUTES * prior_pace * factor for factor in factors)
+            exposure = earlier + 2 * duration + _LIVE_ONLY_PSEUDO_MINUTES
+            reference = tuple((xg + 2 * duration * (xg / earlier) + prior) / exposure * remaining
+                              for xg, prior in zip(earlier_xg, pseudo, strict=True))
+            rates = tuple((xg + 2 * latest + prior) / exposure * remaining
+                          for xg, latest, prior in zip(earlier_xg, latest_xg, pseudo, strict=True))
+        else:
+            recent = _pressure_observations(ordinary.get("recent_pressure"), minute, extra, observed) if recent_version else None
+            if recent_version and (recent is None or sum(observed) == 0):
+                return None
+            if (not recent_version and (sum(observed) == 0
+                    or (not study and observed[0] == observed[1] and factors == (1., 1.)))):
+                return []
+            pooled_rate = sum(observed) / (2 * elapsed)
+            reference = (pooled_rate * remaining,) * 2
+            # Observed xG already contains the on-field state. Apply a dismissal
+            # only to the unobserved symmetric pseudo-exposure, never to that xG.
+            # Give each verified recent minute one additional unit of exposure.
+            # Shot/corner counts corroborate the window; they are not extra xG.
+            extra_exposure, recent_xg = recent or (0, (0., 0.))
+            rates = tuple((xg + _LIVE_ONLY_PSEUDO_MINUTES * pooled_rate * factor + delta)
+                          / (elapsed + _LIVE_ONLY_PSEUDO_MINUTES + extra_exposure) * remaining
+                          for xg, factor, delta in zip(observed, factors, recent_xg, strict=True))
     else:
         basis = ordinary.get("breakdown")
         if not isinstance(basis, dict):
@@ -393,6 +462,8 @@ def _compare_live_markets(ordinary, *, study):
     live, baseline = _Law(rates, scores), _Law(reference, scores)
     candidates = []
     for (market, side), (event, template) in _CATALOG.items():
+        if phase_window is not None and _CANONICAL[event] != (market, side):
+            continue
         if not market_open(market, side, *scores):
             continue
         p, p0 = live.probability(event), baseline.probability(event)

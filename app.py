@@ -3005,7 +3005,7 @@ def _live_ticker_resources(api_football_key):
     """Only the upstream feed and its credential are shared, keyed by provider account."""
     from live_football_feed import LiveFootballFeed
     from live_football_source import LiveFootballSource
-    return LiveFootballFeed(retain_detail_history=_live_pressure_study_on()), LiveFootballSource(api_football_key)
+    return LiveFootballFeed(retain_detail_history=True), LiveFootballSource(api_football_key)
 
 
 def _live_pressure_study_on():
@@ -3077,7 +3077,7 @@ def _live_analysis_gap(fixture):
     return "Kein verlässlicher Live-Tipp"
 
 
-def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode):
+def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode, recent_window=None):
     """One automatic regulation market, ranked on the information in this live game.
 
     The specialist's raw next-goal probability is not a comparable lift. Its
@@ -3085,7 +3085,10 @@ def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode):
     """
     from live_football_source import confirmed_live_dismissals
     from live_football_board import live_percent, native_stat_pairs
-    from live_market_comparison import LIVE_ONLY_MODEL_VERSION, MIN_PUBLIC_LIVE_MINUTE, compare_live_markets, display_market
+    from live_market_comparison import (
+        LIVE_ONLY_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION, MIN_PUBLIC_LIVE_MINUTE,
+        compare_live_markets, compare_recent_phase_markets, display_market,
+    )
     from live_tip_surface import live_snapshot_fields
     from redcard_events import score_pair
     from football_recommendations import LIVE_MAX_AGE_SECONDS
@@ -3115,7 +3118,8 @@ def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode):
         return None, "Live-Stand nicht eindeutig"
     if native["minute"] < MIN_PUBLIC_LIVE_MINUTE:
         return None, "Noch zu früh für einen Live-Tipp"
-    if ordinary["model_version"] == LIVE_ONLY_MODEL_VERSION:
+    recent_model = ordinary["model_version"] == LIVE_ONLY_MODEL_VERSION
+    if recent_model:
         kickoff = datetime.fromisoformat(ordinary["scheduled_start"])
         received_at = datetime.now(timezone.utc) - timedelta(seconds=age)
         minutes_since_kickoff = (received_at - kickoff).total_seconds() / 60
@@ -3124,7 +3128,13 @@ def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode):
         # start and a generous margin for the break, delays and stoppages.
         if not played - 5 <= minutes_since_kickoff <= played + 60:
             return None, "Spielzeit und Anpfiff passen nicht zusammen"
-    choices = compare_live_markets(ordinary)
+        if phase["short"] == "HT":
+            return None, "Halbzeit – kein neuer Live-Trend"
+        choices = compare_recent_phase_markets(ordinary, recent_window)
+        if choices is None:
+            return None, "Live-Phase wird gesammelt"
+    else:
+        choices = compare_live_markets(ordinary)
     if choices is None:
         return None, _live_analysis_gap(fixture)
     cards = [(side, minute, extra) for side, minute, extra, off in confirmed_live_dismissals(fixture) if not off]
@@ -3135,28 +3145,38 @@ def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode):
         return None, "Geprüft – kein Tipp"
     pick = choices[0]
     market_label = display_market(pick.market)
-    basis = ordinary["xg_data"]
 
     def num(value, places):
         return f"{value:.{places}f}".replace(".", ",")
 
-    situation = f"{home['name']} – {away['name']}, {score[0]}:{score[1]}"
+    dismissal_note = ""
     if len(cards) == 1:
         side, minute, extra = cards[0]
         when = f"{minute}+{extra}" if extra else str(minute)
-        situation += f", Rot für {teams[side]['name']} ({when}′)"
-    stats = native_stat_pairs(fixture, native["fixture_id"]) or {}
-    on_target = stats.get("on_target", (None, None))
-    shots = stats.get("shots", (None, None))
-    shot_note = (f" {on_target[0]}:{on_target[1]} Schüsse aufs Tor."
-                 if all(type(value) is int for value in (*on_target, *shots))
-                 and all(on <= total for on, total in zip(on_target, shots, strict=True)) else "")
-    reference = ("bei gleich verteilten Torchancen ohne Platzverweis"
-                 if ordinary["model_version"] == LIVE_ONLY_MODEL_VERSION else "ohne Live-Signale")
-    reason = (f"{situation}. Torchancen (xG): {num(basis['home_xg'], 2)} zu {num(basis['away_xg'], 2)}.{shot_note} "
-              f"Bei gleichem Stand und gleicher Restzeit: {live_percent(pick.reference * 100)} {reference}, "
-              f"jetzt {live_percent(pick.probability * 100)}.")
-    item = dict(ordinary, live_comparison={"market": pick.market, "side": pick.side, "label": pick.label,
+        dismissal_note = f", Rot für {teams[side]['name']} ({when}′)"
+    if recent_model:
+        home_xg, away_xg = recent_window["deltas"]["xg"]
+        shot_home, shot_away = recent_window["deltas"]["on_target"]
+        reason = (
+            f"Letzte {recent_window['minutes']} Spielminuten: Torchancen (xG) "
+            f"{num(home_xg, 2)} zu {num(away_xg, 2)}, {shot_home}:{shot_away} Schüsse aufs Tor. "
+            f"Bei {score[0]}:{score[1]}{dismissal_note} und gleicher Restzeit steigt die Modellchance "
+            f"mit dieser Phase von {live_percent(pick.reference * 100)} auf {live_percent(pick.probability * 100)}."
+        )
+    else:
+        basis = ordinary["xg_data"]
+        stats = native_stat_pairs(fixture, native["fixture_id"]) or {}
+        on_target = stats.get("on_target", (None, None))
+        shots = stats.get("shots", (None, None))
+        shot_note = (f" {on_target[0]}:{on_target[1]} Schüsse aufs Tor."
+                     if all(type(value) is int for value in (*on_target, *shots))
+                     and all(on <= total for on, total in zip(on_target, shots, strict=True)) else "")
+        situation = f"{home['name']} – {away['name']}, {score[0]}:{score[1]}{dismissal_note}"
+        reason = (f"{situation}. Torchancen (xG): {num(basis['home_xg'], 2)} zu {num(basis['away_xg'], 2)}.{shot_note} "
+                  f"Bei gleichem Stand und gleicher Restzeit: {live_percent(pick.reference * 100)} ohne Live-Signale, "
+                  f"jetzt {live_percent(pick.probability * 100)}.")
+    item = dict(ordinary, model_version=LIVE_PHASE_MODEL_VERSION if recent_model else ordinary["model_version"],
+                live_comparison={"market": pick.market, "side": pick.side, "label": pick.label,
                                             "market_label": market_label, "reason": reason, "lift": pick.lift})
     candidate = live_football_candidate(item, market=market_label, selection=pick.label,
                                        probability=100 * pick.probability, snapshot_age_seconds=age, freemode=freemode)
@@ -3205,6 +3225,8 @@ def _record_ticker_pressure_study(feed, game, ordinary, history, *, received_at,
 
 def _render_live_football(analyzer, *, viewer_active):
     from live_football_board import fresh_age, games_in_start_order, render_board
+    from live_market_comparison import LIVE_PHASE_MODEL_VERSION
+    from live_recent_pressure import recent_pressure
     config = load_app_config(st)
     if not config.api_football_key:
         st.info("Der Live-Spielstand ist vorübergehend nicht verfügbar.")
@@ -3239,9 +3261,16 @@ def _render_live_football(analyzer, *, viewer_active):
                                              else "Kein aktueller Detailstand")
                 continue
             ordinary, dismissal = _analyze_ticker_fixture(game.fixture, analyzer)
-            if study and ordinary is not None and (history := view.rows[game.id].get("detail_history")):
-                paired_observations.append((game, ordinary, history, view.rows[game.id].get("pressure_received_at")))
-            best, status = _assess_live_fixture(game.fixture, ordinary, dismissal, age=age, freemode=config.freemode)
+            entry = view.rows[game.id]
+            phase_history, received = entry.get("phase_detail_history"), entry.get("pressure_received_at")
+            window = (recent_pressure(game.fixture, phase_history)
+                      if ordinary is not None and phase_history and fresh_age(received, now) is not None
+                      and received >= game.detailed_at else None)
+            if study and ordinary is not None and (history := entry.get("detail_history")):
+                paired_observations.append((game, ordinary, history, received))
+            best, status = _assess_live_fixture(
+                game.fixture, ordinary, dismissal, age=age, freemode=config.freemode, recent_window=window,
+            )
         except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError):
             # Malformed data in one game cannot erase the rest of the scoreboard.
             reasons[game.id] = "Kein verlässlicher Live-Tipp"
@@ -3259,16 +3288,19 @@ def _render_live_football(analyzer, *, viewer_active):
         candidate, item, red = pair
         if not viewer_active():
             return False
+        snapshot_at = (view.rows[game.id]["pressure_received_at"] if item["model_version"] == LIVE_PHASE_MODEL_VERSION
+                       else game.detailed_at)
         with feed.current_detail(game.id, game.detailed_at, game.fixture) as current:
-            age = fresh_age(game.detailed_at, datetime.now(timezone.utc))
-            if not current or age is None:
+            publish_time = datetime.now(timezone.utc)
+            age = fresh_age(snapshot_at, publish_time)
+            if not current or age is None or fresh_age(game.detailed_at, publish_time) is None:
                 return False
             emit(candidate)
         # One game, one model choice in this feed snapshot, even when visible in two places.
         # Do not hold up feed publication during receipt I/O.
         if game.id not in recorded:
             recorded.add(game.id)
-            record_visible_analysis(candidate, item, snapshot_at=game.detailed_at.isoformat(), age_seconds=age, red=red)
+            record_visible_analysis(candidate, item, snapshot_at=snapshot_at.isoformat(), age_seconds=age, red=red)
         return True
 
     with board.container():
