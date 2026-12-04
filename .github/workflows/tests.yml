@@ -88,6 +88,8 @@ jobs:
           tests/test_live_recent_pressure.py
           tests/test_football_double_chance_audit.py
           tests/test_doublebet_performance_audit.py
+          tests/test_promo_filter.py
+          tests/test_promo_filter_ui.py
           tests/test_live_ticker_live_only.py
           tests/test_live_only_ledger.py
           tests/test_live_football_feed.py

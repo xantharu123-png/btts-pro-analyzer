@@ -4956,7 +4956,7 @@ def _wettfinder_min_chance_control(*, market_view=False, handball=False, high_vi
     return value
 
 
-def _schedule_wettfinder_cutoff(deadline, source_run_id) -> None:
+def _schedule_wettfinder_cutoff(deadline, source_run_id, *, archive_refresh=True) -> None:
     """Wake the open session at the next local display boundary; no market polling."""
     from streamlit import fragment
     # Float32 seconds on the wire, integer milliseconds in the browser. Round UP
@@ -4967,7 +4967,8 @@ def _schedule_wettfinder_cutoff(deadline, source_run_id) -> None:
     @fragment(run_every=delay)
     def check_deadline():
         if datetime.now(timezone.utc) >= deadline:
-            st.session_state['_wettfinder_clock_refresh'] = source_run_id
+            if archive_refresh:
+                st.session_state['_wettfinder_clock_refresh'] = source_run_id
             st.rerun()
 
     check_deadline()
@@ -4980,6 +4981,22 @@ def _render_automated_daily_selection() -> None:
     snapshot = automated_wettfinder_snapshot(now=evaluation_now)
     status = snapshot.status
     source_run_id = status.generated_at.isoformat() if status else None
+
+    def view_control():
+        return st.radio('Ansicht', ['Übersicht', 'Ab 70 %', 'Bester je Wettart', 'Promo-Filter'],
+                        horizontal=True, key='wettfinder_market_view')
+
+    # Own projection of the saved model pool, never the regular lead/rail log.
+    if st.session_state.get('wettfinder_market_view') == 'Promo-Filter':
+        from promo_filter_ui import render_promo_filter
+
+        st.subheader('Promo-Filter')
+        view_control()
+        expires = render_promo_filter(st, snapshot.forecasts, now=evaluation_now)
+        if expires is not None:
+            _schedule_wettfinder_cutoff(expires, source_run_id, archive_refresh=False)
+        return
+
     # A newer daily publication still takes its normal receipt path even when the clock woke the page.
     clock_only = st.session_state.pop('_wettfinder_clock_refresh', False) == source_run_id
     # Today's slips and next-day previews must also expire across Zurich midnight.
@@ -5050,8 +5067,7 @@ def _render_automated_daily_selection() -> None:
             if partial_scope:
                 st.caption(f'{partial_scope}: Spieldaten nur teilweise verfügbar.')
             handball_view = sport_filter == 'Handball'
-            view = st.radio('Ansicht', ['Übersicht', 'Ab 70 %', 'Bester je Wettart'], horizontal=True,
-                            key='wettfinder_market_view')
+            view = view_control()
             market_view = view == 'Bester je Wettart'
             high_view = view == 'Ab 70 %'
             market_family = None
