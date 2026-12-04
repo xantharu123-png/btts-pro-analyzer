@@ -7,14 +7,16 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 ## Stand: 04.12.2026
 
 **Promo-Filter (Wettfinder → Ansicht):** «Prämie sammeln» filtert
-Fussballangebote ab 1,50 und nennt 20 € Echtgeld als Mindesteinsatz
-der Aktion. «Freiwette einsetzen» zeigt passende Einzelangebote von
-1,80 bis 3,00. Beide Ansichten lesen nur vorhandene, spielfest
-zugeordnete und zeitlich belegte Anbieterquoten. Sie führen keine
-Einsätze, haben keine Buchmacheranbindung und bestätigen keine
-Aktionsberechtigung. Doublebet, Modellwahrscheinlichkeiten, bestehende
-Tipplisten, Anzeigebilanzen und regelmässige Jobs bleiben unverändert.
-Kein zusätzlicher Scan oder Backup.
+Fussball-Einzelwetten und 2er-/3er-Kombis ab 1,50 **pro Tipp**,
+mit CHF 20 Echtgeld als Mindesteinsatz pro Schein. Kombis
+enthalten unterschiedliche Spiele beim selben Buchmacher;
+ihre Gesamtquote ist nur das Produkt der gespeicherten Einzelquoten.
+«Freiwette einsetzen» bleibt auf Einzelangebote von 1,80 bis 3,00
+beschränkt. Beide Modi lesen nur vorhandene, spielfest zugeordnete
+und zeitlich belegte Angebote. Sie buchen keine Wetten und bestätigen
+keine Aktionsberechtigung. Doublebet, Modellwahrscheinlichkeiten,
+Tipplisten, die separate 3er-Studie und reguläre Jobs bleiben unverändert.
+Kein Extrascan oder Backup.
 
 [Handball: sichtbare Modellprognosen und Anzeigebelege](docs/audits/2026-12-02-handball-sichtbarkeit.md):
 Die Karten hängen nicht mehr von einem 1X2-Angebot ab und bleiben reine
