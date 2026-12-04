@@ -218,6 +218,25 @@ def _recent_detail_samples(row, stamp, samples):
                  and 0 < clock[1] - _played_clock(prior)[1] <= RECENT_PLAY_MINUTES) + ((stamp, evidence),)
 
 
+def _phase_detail_history(entries, latest, received):
+    """Whole-minute rounding cannot turn a provider clock jump into measured time."""
+    played = _played_clock(latest)
+    if played is None:
+        return ()
+    previous_stamp, previous_minute = received, played[1]
+    verified = []
+    for stamp, row in reversed(entries):
+        prior = _played_clock(row)
+        if prior is None or prior[0] != played[0]:
+            break
+        if (60 * (previous_minute - prior[1] - 1) > (previous_stamp - stamp).total_seconds()
+                or 60 * (played[1] - prior[1] - 1) > (received - stamp).total_seconds()):
+            break
+        verified.append(row)
+        previous_stamp, previous_minute = stamp, prior[1]
+    return tuple(reversed(verified))
+
+
 def _without_detail(row):
     invalid = {**row, "detailed_at": None}
     invalid.pop("stats_at", None)
@@ -306,10 +325,12 @@ class LiveFootballFeed:
                 if timedelta(0) <= now - stamp <= MAX_DETAIL_AGE:
                     received = row.get("_pressure_received_at")
                     if received is not None and stamp <= received <= now:
-                        history = tuple(prior for seen, prior in row.get("_detail_samples", ())
+                        samples = tuple((seen, prior) for seen, prior in row.get("_detail_samples", ())
                                         if seen < received and now - seen <= MAX_RECENT_DETAIL_AGE)
+                        history = tuple(prior for _, prior in samples)
                         if history:
-                            entry.update(detail_history=history, pressure_received_at=received)
+                            entry.update(detail_history=history, pressure_received_at=received,
+                                         phase_detail_history=_phase_detail_history(samples, row["fixture"], received))
                 else:
                     entry["detailed_at"] = None
             result[number] = entry

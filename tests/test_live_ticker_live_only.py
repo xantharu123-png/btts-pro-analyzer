@@ -25,9 +25,26 @@ def uefa_at_46():
     return fixture
 
 
-def analyse(fixture, *, age=1):
+def analyse(fixture, *, age=1, history=()):
+    from live_recent_pressure import recent_pressure
+
     ordinary, separate = app._analyze_ticker_fixture(fixture, object())
-    return ordinary, app._assess_live_fixture(fixture, ordinary, separate, age=age, freemode=False)
+    window = recent_pressure(fixture, history)
+    return ordinary, app._assess_live_fixture(
+        fixture, ordinary, separate, age=age, freemode=False, recent_window=window,
+    )
+
+
+def recent_uefa():
+    from test_live_recent_pressure import _detail
+
+    older = _detail(55, home=(.32, 2, 5, 1), away=(.35, 2, 5, 2))
+    current = _detail(60, home=(1.3, 5, 11, 4), away=(.37, 2, 7, 2))
+    kickoff = (datetime.now(timezone.utc) - timedelta(minutes=75)).isoformat()
+    for row in (older, current):
+        row["fixture"]["date"] = kickoff
+        row["league"].update(id=3, name="Europa League")
+    return older, current
 
 
 def test_uefa_can_publish_from_verified_live_data_without_any_prior_or_http(monkeypatch):
@@ -41,27 +58,33 @@ def test_uefa_can_publish_from_verified_live_data_without_any_prior_or_http(monk
     monkeypatch.setattr(live_football_priors, "stored_goal_priors", forbidden)
     monkeypatch.setattr(UltraLiveScanner, "_get_prematch_goal_priors", forbidden)
     monkeypatch.setattr(requests.sessions.Session, "request", forbidden)
-    fixture = uefa_at_46()
-    ordinary, (best, reason) = analyse(fixture)
+    older, fixture = recent_uefa()
+    ordinary, (best, reason) = analyse(fixture, history=(older,))
     assert ordinary["model_version"] == "live-restspiel-xg-neutral-split-v1"
     assert best is not None and reason == "Live-Tipp"
     candidate, row, _ = best
     assert not candidate.model_ready
-    assert row["live_comparison"]["market"] not in {"next_goal", "ft_total"}
-    assert "6:2 Schüsse aufs Tor" in row["live_comparison"]["reason"]
-    assert "gleich verteilten Torchancen" in row["live_comparison"]["reason"]
+    assert "Prematch" not in candidate.model_name
+    assert row["model_version"] == "live-restspiel-recent-phase-v3"
+    assert "Letzte 5 Spielminuten" in row["live_comparison"]["reason"]
+    assert "0,98 zu 0,02" in row["live_comparison"]["reason"]
+
+
+def test_current_leader_without_a_measured_window_is_not_a_live_tip():
+    fixture = uefa_at_46()
+    ordinary, dismissal = app._analyze_ticker_fixture(fixture, object())
+    best, status = app._assess_live_fixture(fixture, ordinary, dismissal, age=1, freemode=False)
+    assert ordinary is not None  # Current score and valid cumulative data alone are not a tip.
+    assert best is None and status == "Live-Phase wird gesammelt"
 
 
 def test_study_uses_exact_current_detail_without_replacing_published_choice(monkeypatch):
     from contextlib import nullcontext
     from types import SimpleNamespace
 
-    fixture = uefa_at_46()
+    prior, fixture = recent_uefa()
     now = datetime.now(timezone.utc)
-    fixture['fixture']['date'] = (now - timedelta(minutes=46)).isoformat()
-    if 'timestamp' in fixture['fixture']:
-        fixture['fixture']['timestamp'] = int((now - timedelta(minutes=46)).timestamp())
-    ordinary, (best, _) = analyse(fixture)
+    ordinary, (best, _) = analyse(fixture, history=(prior,))
     assert best is not None
     game = SimpleNamespace(id=ordinary['fixture_id'], fixture=fixture, detailed_at=now-timedelta(seconds=2))
     matches = [("ft_result", "home", .71, .69)]
@@ -75,7 +98,8 @@ def test_study_uses_exact_current_detail_without_replacing_published_choice(monk
                                       viewer_active=lambda: True, writer=writer)
     assert len(recorded) == 1 and recorded[0]['pairs'] == matches
     assert recorded[0]['fixture_id'] == game.id and recorded[0]['snapshot_at'] == now
-    assert ordinary['model_version'] == best[1]['model_version'] == 'live-restspiel-xg-neutral-split-v1'
+    assert ordinary['model_version'] == 'live-restspiel-xg-neutral-split-v1'
+    assert best[1]['model_version'] == 'live-restspiel-recent-phase-v3'
     for current, active in ((False, True), (True, False)):
         feed.current_detail = lambda *a: nullcontext(current)
         app._record_ticker_pressure_study(feed, game, ordinary, ({'earlier': True},), received_at=now, now=now,
@@ -108,12 +132,10 @@ def test_verified_recent_ticker_details_create_a_research_window_only(tmp_path):
     assert all(not any(counts.values()) for counts in live_tip_stats(ledger).values())
 
 
-@pytest.mark.parametrize("fault", ["equal", "missing-xg", "goal-log", "red-log", "old"])
+@pytest.mark.parametrize("fault", ["missing-xg", "goal-log", "red-log", "old"])
 def test_score_alone_or_unsupported_snapshot_is_not_a_tip(fault):
     fixture = deepcopy(uefa_at_46())
-    if fault == "equal":
-        fixture["statistics"][0]["statistics"][0]["value"] = .84
-    elif fault == "missing-xg":
+    if fault == "missing-xg":
         fixture["statistics"][0]["statistics"].pop(0)
     elif fault == "goal-log":
         fixture["events"].pop()
@@ -121,8 +143,6 @@ def test_score_alone_or_unsupported_snapshot_is_not_a_tip(fault):
         fixture["statistics"][0]["statistics"][1]["value"] = 1
     _, (best, status) = analyse(fixture, age=121 if fault == "old" else 1)
     assert best is None and "Vorabprognose" not in status
-    if fault == "equal":
-        assert status == "Geprüft – kein Tipp"
 
 
 @pytest.mark.parametrize("minutes_ago", [2, 240, 22 * 60])

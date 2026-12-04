@@ -157,9 +157,9 @@ def live_football_candidate(
     snapshot_age_seconds: Optional[float],
     freemode: bool = False,
 ) -> RecommendationCandidate:
-    from live_market_comparison import LIVE_ONLY_MODEL_VERSION
+    from live_market_comparison import LIVE_ONLY_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION
 
-    live_only = analysis.get("model_version") == LIVE_ONLY_MODEL_VERSION
+    live_only = analysis.get("model_version") in (LIVE_ONLY_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION)
     home = str(analysis.get("home_team") or "Heimteam")
     away = str(analysis.get("away_team") or "Auswärtsteam")
     minute = _finite(analysis.get("minute"))

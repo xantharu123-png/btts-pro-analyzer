@@ -6,6 +6,13 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 04.12.2026
 
+[Live-Tipps aus der jüngsten Spielphase](docs/audits/2026-12-04-live-juengste-phase.md):
+Der Live-Ticker vergleicht alle unterstützten offenen Märkte ohne Vorabprognose.
+Sieg und gleichwertiges −0,5-Handicap werden nur einmal gewertet.
+Der aktuelle Spielstand bleibt im Vergleich gleich; ohne belegte Veränderung
+in der jüngsten Phase gibt es keinen neuen Tipp. Der 5-/1-Minuten-Abruf
+bleibt unverändert. Kein Extrascan, Backup oder Eingriff in die 3er-Auswertung.
+
 **Promo-Filter (Wettfinder → Ansicht):** «Prämie sammeln» filtert
 Fussball-Einzelwetten und 2er-/3er-Kombis ab 1,50 **pro Tipp**,
 mit CHF 20 Echtgeld als Mindesteinsatz pro Schein. Kombis

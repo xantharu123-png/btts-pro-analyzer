@@ -17,7 +17,11 @@ DB_PATH = RUNTIME_STATE_DIR / "live_displayed_tips.db"
 POLICY_VERSION = "first-displayed-fixture-market-side-regulation-v1"
 COMPARISON_POLICY_VERSION = "first-displayed-live-market-uplift-regulation-v1"
 LIVE_ONLY_COMPARISON_POLICY_VERSION = "first-displayed-live-market-xg-neutral-split-regulation-v1"
-COMPARISON_POLICIES = frozenset({COMPARISON_POLICY_VERSION, LIVE_ONLY_COMPARISON_POLICY_VERSION})
+LIVE_PHASE_COMPARISON_POLICY_VERSION = "first-displayed-live-market-recent-phase-regulation-v3"
+LIVE_ONLY_COMPARISON_POLICIES = frozenset({
+    LIVE_ONLY_COMPARISON_POLICY_VERSION, LIVE_PHASE_COMPARISON_POLICY_VERSION,
+})
+COMPARISON_POLICIES = LIVE_ONLY_COMPARISON_POLICIES | {COMPARISON_POLICY_VERSION}
 MAX_SNAPSHOT_AGE_SECONDS = 120
 SIDES = {"next_goal": ("any",), "team_scores": ("home", "away"), "btts": ("yes",),
          "red_next": ("home", "away", "none")}
@@ -58,6 +62,21 @@ def _id(value):
     return type(value) is int and 0 < value <= 2**63 - 1
 
 
+def live_only_comparison_policy(model_version):
+    """Bind public live-only versions exactly; never admit research or near matches."""
+    from live_market_comparison import LIVE_ONLY_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION, LIVE_PRESSURE_MODEL_VERSION
+
+    if model_version == LIVE_ONLY_MODEL_VERSION:
+        return LIVE_ONLY_COMPARISON_POLICY_VERSION
+    if model_version == LIVE_PHASE_MODEL_VERSION:
+        return LIVE_PHASE_COMPARISON_POLICY_VERSION
+    if isinstance(model_version, str) and model_version.strip().casefold().startswith(
+        (LIVE_ONLY_MODEL_VERSION, LIVE_PRESSURE_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION)
+    ):
+        raise ValueError("Live-only model version is not public")
+    return None
+
+
 def record_displayed_live_tip(*, fixture_id, market, side, minute, phase, extra,
                               home_goals, away_goals, home_id, away_id, probability,
                               snapshot_at, model_version, policy_version=None, db_path=DB_PATH, now=None) -> bool:
@@ -78,12 +97,13 @@ def record_displayed_live_tip(*, fixture_id, market, side, minute, phase, extra,
     legacy = side in SIDES.get(market, ())
     if policy_version is None:
         policy_version = POLICY_VERSION if legacy else COMPARISON_POLICY_VERSION
-    from live_market_comparison import LIVE_ONLY_MODEL_VERSION, catalog_sides, market_open
+    from live_market_comparison import canonical_live_market, catalog_sides, market_open
+    required_policy = live_only_comparison_policy(model_version)
     # A live-only forecast may never gain a historical policy via the default
     # path, nor acquire the new policy through an approximate version match.
     if (not isinstance(policy_version, str)
-            or (policy_version == LIVE_ONLY_COMPARISON_POLICY_VERSION) != (model_version == LIVE_ONLY_MODEL_VERSION)
-            or (model_version.strip() == LIVE_ONLY_MODEL_VERSION and model_version != LIVE_ONLY_MODEL_VERSION)):
+            or ((required_policy is not None or policy_version in LIVE_ONLY_COMPARISON_POLICIES)
+                and policy_version != required_policy)):
         raise ValueError("Live-only model and policy must match exactly")
     if policy_version in COMPARISON_POLICIES:
         if (side not in catalog_sides().get(market, ())
@@ -91,6 +111,9 @@ def record_displayed_live_tip(*, fixture_id, market, side, minute, phase, extra,
             raise ValueError("Unknown or closed live comparison outcome")
     elif policy_version != POLICY_VERSION or not legacy:
         raise ValueError("Unknown live selection policy or outcome")
+    canonical = policy_version == LIVE_PHASE_COMPARISON_POLICY_VERSION
+    if canonical and canonical_live_market(market, side) != (market, side):
+        raise ValueError("Live phase outcome must use its canonical market")
 
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -103,6 +126,12 @@ def record_displayed_live_tip(*, fixture_id, market, side, minute, phase, extra,
             (fixture_id, home_id, away_id),
         ).fetchone():
             raise ValueError("Fixture identity changed or fixture already finished")
+        if canonical and any(
+            canonical_live_market(*prior) == (market, side)
+            for prior in conn.execute("SELECT market,side FROM live_tips WHERE fixture_id=?", (fixture_id,))
+        ):
+            # Historical labels stay intact; the new policy cannot count a second equivalent receipt.
+            return False
         cursor = conn.execute(
             """INSERT INTO live_tips
             (fixture_id,market,side,minute,phase,extra,home_goals,away_goals,home_id,away_id,

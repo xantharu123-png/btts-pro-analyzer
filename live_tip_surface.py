@@ -3,6 +3,11 @@ import logging
 import sqlite3
 
 from football_recommendations import LIVE_MAX_AGE_SECONDS
+from live_tip_ledger import (
+    COMPARISON_POLICY_VERSION,
+    LIVE_PHASE_COMPARISON_POLICY_VERSION,
+    live_only_comparison_policy,
+)
 
 
 LOGGER = logging.getLogger(__name__)
@@ -76,9 +81,22 @@ def _red_fields(candidate, row):
 
 def live_snapshot_fields(candidate, row, *, red):
     """Identify the outcome and baseline used both for display and its receipt."""
+    from live_market_comparison import canonical_live_market
+
     if red and "live_comparison" in row:
         return None
-    return (_red_fields if red else _ordinary_fields)(candidate, row)
+    try:
+        policy = live_only_comparison_policy(row.get("model_version"))
+    except ValueError:
+        return None
+    if policy is not None and (red or "live_comparison" not in row):
+        return None
+    fields = (_red_fields if red else _ordinary_fields)(candidate, row)
+    if policy == LIVE_PHASE_COMPARISON_POLICY_VERSION and fields is not None:
+        key = (fields["market"], fields["side"])
+        if canonical_live_market(*key) != key:
+            return None
+    return fields
 
 
 def record_visible_analysis(candidate, row, *, snapshot_at, age_seconds, red=False):
@@ -90,17 +108,11 @@ def record_visible_analysis(candidate, row, *, snapshot_at, age_seconds, red=Fal
     fields = live_snapshot_fields(candidate, row, red=red)
     if fields is None or not row.get("model_version"):
         return
-    from live_market_comparison import LIVE_ONLY_MODEL_VERSION
     from live_tip_ledger import record_displayed_live_tip
-    if row["model_version"] == LIVE_ONLY_MODEL_VERSION:
-        if red or "live_comparison" not in row:
-            return
-        from live_tip_ledger import LIVE_ONLY_COMPARISON_POLICY_VERSION
-        fields["policy_version"] = LIVE_ONLY_COMPARISON_POLICY_VERSION
-    elif "live_comparison" in row:
-        from live_tip_ledger import COMPARISON_POLICY_VERSION
-        fields["policy_version"] = COMPARISON_POLICY_VERSION
+
     try:
+        if "live_comparison" in row:
+            fields["policy_version"] = live_only_comparison_policy(row["model_version"]) or COMPARISON_POLICY_VERSION
         record_displayed_live_tip(**fields, probability=candidate.model_probability / 100.,
                                   snapshot_at=snapshot_at, model_version=row["model_version"])
     except ValueError:

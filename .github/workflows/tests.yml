@@ -86,6 +86,8 @@ jobs:
           tests/test_live_only_market_comparison.py
           tests/test_live_pressure_study.py
           tests/test_live_recent_pressure.py
+          tests/test_live_recent_phase_comparison.py
+          tests/test_live_recent_phase_receipts.py
           tests/test_football_double_chance_audit.py
           tests/test_doublebet_performance_audit.py
           tests/test_promo_filter.py

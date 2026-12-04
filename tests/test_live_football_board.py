@@ -281,76 +281,138 @@ def test_even_the_only_dismissal_cannot_bypass_eligibility(monkeypatch, bad):
 
 
 @pytest.mark.parametrize("case,expected", [
-    ("warm", True),
-    ("stored-cold", True),
-    ("dismissal", True),
+    ("warm", ("ft_total", "over_2_5", "Über 2,5 Tore im Spiel", .7398277801619575)),
+    ("stored-cold", ("ft_total", "over_2_5", "Über 2,5 Tore im Spiel", .7398277801619575)),
+    ("dismissal", ("ft_team_total", "home_over_1_5", "1: Über 1,5 Tore", .6587704974245665)),
     ("late-no-card", None),
 ])
 def test_grouped_native_model_to_visible_market_and_frozen_receipt(monkeypatch, tmp_path, case, expected):
+    from copy import deepcopy
     import sqlite3
+
     import requests
+    import ev_signal_sources
+    import live_football_priors
     import live_tip_ledger
     from live_football_feed import LiveFootballFeed
     from test_live_football_source import native
+
     fixture = native()
-    if case == "late-no-card":
-        fixture["fixture"]["status"]["elapsed"] = 86
-        fixture["goals"]["home"] = 4
-        fixture["statistics"][0]["statistics"][1]["value"] = 0
-        fixture["events"] = [
-            {"time":{"elapsed":minute}, "team":{"id":1}, "type":"Goal", "detail":"Normal Goal"}
-            for minute in (31, 51, 64, 78)]
-    import ev_signal_sources
     artifact = tmp_path / "wettfinder.json"
     monkeypatch.setattr(ev_signal_sources, "AUTOMATED_WETTFINDER_PATH", artifact)
+    monkeypatch.setattr(live_football_priors, "stored_goal_priors",
+                        lambda *_a, **_kw: pytest.fail("ticker must not read a pre-match forecast"))
+    monkeypatch.delenv("BETBOY_LIVE_PRESSURE_STUDY", raising=False)
     analyzer = None
     analyze = app._analyze_ticker_fixture
     if case == "warm":
         from advanced_analyzer import AdvancedBTTSAnalyzer
-        from types import SimpleNamespace
         analyzer = SimpleNamespace()
         monkeypatch.setattr(AdvancedBTTSAnalyzer, "cached_live_goal_priors",
                             lambda *_a: pytest.fail("ticker must not read viewer cache"))
     elif case == "stored-cold":
-        # Same rates, but published before kickoff and no viewer cache.
+        # A separate pre-match artifact is available to this cold viewer but must be ignored.
         import json
         from test_live_football_priors import case as issued_case
         fixture, document, record = issued_case()
         record["analysis_evidence"]["basis"].update(expected_home_goals=1.45, expected_away_goals=1.29)
         artifact.write_text(json.dumps(document), encoding="utf-8")
-    ui = Screen({"workspace":"Live"})
+
+    def goal(minute, team):
+        return {"time": {"elapsed": minute}, "team": {"id": team}, "type": "Goal", "detail": "Normal Goal"}
+
+    first_minute = 55
+    if case == "dismissal":
+        score, early_xg, delta, shot_growth = (1, 0), (.7, 1.5), (.9, 0.), (5, 0)
+    else:
+        fixture["statistics"][0]["statistics"][1]["value"] = 0
+        if case == "late-no-card":
+            first_minute = 81
+            score, early_xg, delta, shot_growth = (4, 0), (1.62, .81), (.10, .05), (1, 1)
+            fixture["events"] = [goal(minute, 1) for minute in (31, 51, 64, 78)]
+        else:
+            score, early_xg, delta, shot_growth = (1, 1), (.15, .15), (.95, .95), (5, 5)
+            fixture["score"]["halftime"]["away"] = 1
+            fixture["events"] = [goal(31, 1), goal(38, 2)]
+    fixture["goals"] = dict(zip(("home", "away"), score, strict=True))
+
+    start = datetime.fromisoformat(fixture["fixture"]["date"]) + timedelta(minutes=first_minute + 15)
+    now, turn = start, 0
+    class TestClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz is not None else now.replace(tzinfo=None)
+    monkeypatch.setattr(app, "datetime", TestClock)
+
+    ui = Screen({"workspace": "Live"})
     mount(monkeypatch, ui, {})
-    feed = LiveFootballFeed()
+    feed = LiveFootballFeed(monotonic=lambda: 0., retain_detail_history=True)
     calls = []
     class OfflineSource:
+        @staticmethod
+        def packet():
+            result = deepcopy(fixture)
+            result["fixture"]["status"]["elapsed"] = first_minute + turn
+            for group in result["statistics"]:
+                home_or_away = group["team"]["id"] - 1
+                gain = shot_growth[home_or_away] * turn // 5
+                stats = group["statistics"]
+                stats[0]["value"] = f"{early_xg[home_or_away] + delta[home_or_away] * turn / 5:.2f}"
+                stats[2]["value"] = 5 + gain
+                stats.extend([{"type": "Shots on Goal", "value": 2 + gain}, {"type": "Corner Kicks", "value": 1}])
+            return result
+
         def discover(self):
-            calls.append("discover")
-            return [fixture]
+            calls.append((turn, "discover"))
+            return [self.packet()]
+
         def details(self, ids):
-            calls.append(tuple(ids))
-            return [fixture]
-    monkeypatch.setattr(app, "_live_ticker_resources", lambda key: (feed, OfflineSource()))
+            calls.append((turn, tuple(ids)))
+            return [self.packet()]
+    source = OfflineSource()
+    monkeypatch.setattr(app, "_live_ticker_resources", lambda key: (feed, source))
     monkeypatch.setattr(app, "_analyze_ticker_fixture", analyze)
     monkeypatch.setattr(requests.sessions.Session, "request", lambda *a, **kw: pytest.fail("unexpected HTTP"))
     db = tmp_path / "tips.db"
     write = live_tip_ledger.record_displayed_live_tip
-    monkeypatch.setattr(live_tip_ledger, "record_displayed_live_tip", lambda **kw: write(**kw, db_path=db))
-    app.render_live(None if case == "stored-cold" else analyzer or object())
-    assert calls == ["discover", (81,)]
-    if not expected:
-        assert _no_public_tip(ui) and ("4:0" if case == "late-no-card" else "1:0") in _last_panel(ui, "lv-scoreline")
+    monkeypatch.setattr(live_tip_ledger, "record_displayed_live_tip", lambda **kw: write(**kw, db_path=db, now=now))
+
+    for turn in range(6):
+        now = start + timedelta(minutes=turn)
+        ui.messages.clear()
+        app.render_live(analyzer)
+        assert f"{score[0]}:{score[1]}" in _last_panel(ui, "lv-scoreline")
+        if turn < 5:
+            assert _no_public_tip(ui)
+            assert "Live-Phase wird gesammelt" in _last_panel(ui, "lv-no-pick")
+            assert not db.exists()
+    assert calls == [(0, "discover"), (0, (81,)), (1, (81,)), (2, (81,)), (3, (81,)),
+                     (4, (81,)), (5, "discover"), (5, (81,))]
+    if expected is None:
+        assert _no_public_tip(ui)
+        assert "Geprüft – kein Tipp" in _last_panel(ui, "lv-no-pick")
         assert not db.exists()
-    else:
-        market, side, label, probability = "ft_btts", "no", "Mindestens ein Team bleibt ohne Tor", .837354021356501
-        assert label in str(ui.messages)
-        assert any(kind == "markdown" and 'class="lv-pick-reason"' in value and "Rot für 2 (52′)" in value and "Torchancen" in value
-                   and "gleich verteilten Torchancen" in value for kind, value in ui.messages)
-        with sqlite3.connect(db) as connection:
-            rows = connection.execute("SELECT fixture_id, home_id, away_id, minute, home_goals, away_goals, "
-                                      "market, side, probability FROM live_tips").fetchall()
-            version, = connection.execute("SELECT model_version FROM live_tips").fetchone()
-            assert version == "live-restspiel-xg-neutral-split-v1"
-        assert rows == [(81, 1, 2, 60, 1, 0, market, side, pytest.approx(probability))]
+        return
+
+    market, side, label, probability = expected
+    assert label in _last_panel(ui, "lv-pick")
+    reason = next(v for kind, v in ui.messages if kind == "markdown" and 'class="lv-pick-reason"' in v)
+    assert "Letzte 5 Spielminuten: Torchancen" in reason
+    assert "gleicher Restzeit" in reason
+    if case == "dismissal":
+        assert "Rot 52′" in _last_panel(ui, "lv-scoreline")
+        assert "0,90 zu 0,00" in reason
+    receipt_at = now.isoformat()
+    now += timedelta(seconds=10)
+    app.render_live(analyzer)  # Same cached window: show again, never rewrite the first receipt.
+    assert len(calls) == 8
+    with sqlite3.connect(db) as connection:
+        rows = connection.execute("SELECT fixture_id, home_id, away_id, minute, home_goals, away_goals, "
+                                  "market, side, probability, model_version, policy_version, snapshot_at, shown_at "
+                                  "FROM live_tips").fetchall()
+    assert rows == [(81, 1, 2, 60, *score, market, side, pytest.approx(probability),
+                     "live-restspiel-recent-phase-v3", "first-displayed-live-market-recent-phase-regulation-v3",
+                     receipt_at, receipt_at)]
 
 
 @pytest.mark.parametrize("bad", ["weak-at-86", "changed-teams", "changed-score", "changed-minute",
