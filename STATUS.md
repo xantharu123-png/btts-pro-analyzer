@@ -4,7 +4,17 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 02.12.2026
+## Stand: 04.12.2026
+
+**Promo-Filter (Wettfinder → Ansicht):** «Prämie sammeln» filtert
+Fussballangebote ab 1,50 und nennt 20 € Echtgeld als Mindesteinsatz
+der Aktion. «Freiwette einsetzen» zeigt passende Einzelangebote von
+1,80 bis 3,00. Beide Ansichten lesen nur vorhandene, spielfest
+zugeordnete und zeitlich belegte Anbieterquoten. Sie führen keine
+Einsätze, haben keine Buchmacheranbindung und bestätigen keine
+Aktionsberechtigung. Doublebet, Modellwahrscheinlichkeiten, bestehende
+Tipplisten, Anzeigebilanzen und regelmässige Jobs bleiben unverändert.
+Kein zusätzlicher Scan oder Backup.
 
 [Handball: sichtbare Modellprognosen und Anzeigebelege](docs/audits/2026-12-02-handball-sichtbarkeit.md):
 Die Karten hängen nicht mehr von einem 1X2-Angebot ab und bleiben reine
