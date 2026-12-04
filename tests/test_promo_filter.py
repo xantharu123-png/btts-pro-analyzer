@@ -6,7 +6,9 @@ import pytest
 from market_consensus import (
     MarketConsensus, exact_market_target, parse_fixture_consensus, parse_h2h_event_consensus,
 )
-from promo_filter import PROMO_COLLECT, PROMO_FREEBET, PROMO_MIN_STAKE_EUR, promo_choices
+from promo_filter import (
+    PROMO_COLLECT, PROMO_FREEBET, PROMO_MIN_STAKE_CHF, promo_choices, promo_combinations,
+)
 from test_daily3_selection import NOW, football, tennis
 from test_wettfinder_surface import _quote
 
@@ -52,7 +54,7 @@ def _tennis(odds):
 def test_quote_boundaries_are_inclusive(mode, odds, eligible):
     signal = _priced(football(), (odds,))
     assert bool(promo_choices([signal], mode=mode, now=NOW)) is eligible
-    assert PROMO_MIN_STAKE_EUR == 20
+    assert PROMO_MIN_STAKE_CHF == 20
 
 
 def test_per_book_real_offer_not_median_or_best_and_freebet_is_not_football_only():
@@ -146,3 +148,59 @@ def test_price_filter_preserves_model_chances_and_order_without_touching_doubleb
     assert (weaker.reference_quote, better.reference_quote) == original
     assert (DOUBLEBET_ODDS_MIN, DOUBLEBET_ODDS_MAX) == (1.80, 2.20)
     assert isinstance(MarketConsensus.from_dict(better.reference_quote), MarketConsensus)
+
+
+@pytest.mark.parametrize('size', [2, 3])
+def test_combinations_are_bounded_same_book_chronological_and_have_unique_fixtures(size):
+    signals = [_priced(football(i, start_hours=2 + i/4), (1.5, 1.85)) for i in range(1, 11)]
+    source = promo_choices(reversed(signals), mode=PROMO_COLLECT, now=NOW)
+    tickets = promo_combinations(source, size=size, now=NOW)
+    assert len(tickets) == 6  # At most three per book and size.
+    for book_id, expected_odds in (('api-football:1', 1.5), ('api-football:2', 1.85)):
+        same_book = [ticket for ticket in tickets if ticket.bookmaker_id == book_id]
+        assert [leg.signal.fixture_id for t in same_book for leg in t.legs] == list(range(1, 3*size + 1))
+        for ticket in same_book:
+            assert all(leg.offer.bookmaker_id == book_id for leg in ticket.legs)
+            assert list(leg.starts_at for leg in ticket.legs) == sorted(leg.starts_at for leg in ticket.legs)
+            assert ticket.combined_odds == pytest.approx(expected_odds ** size)
+            assert ticket.expires_at == NOW + timedelta(minutes=35)
+    assert promo_combinations(reversed(source), size=size, now=NOW) == tickets
+    assert promo_combinations(source, size=size, now=NOW, bookmaker_id='api-football:2') == tuple(
+        ticket for ticket in tickets if ticket.bookmaker_id == 'api-football:2')
+
+
+def test_combination_uses_only_best_model_market_for_a_fixture_not_the_biggest_quote():
+    first = _priced(football(1, key='RESULT_HOME', probability=.69), (1.90,))
+    better = _priced(football(1, key='DC_1X', probability=.85), (1.50,))
+    independent = _priced(football(2, start_hours=6), (1.90,))
+    source = promo_choices([first, better, independent], mode=PROMO_COLLECT, now=NOW)
+    assert len(source) == 3
+    ticket, = promo_combinations(source, size=2, now=NOW)
+    assert [leg.signal for leg in ticket.legs] == [better, independent]
+    assert ticket.combined_odds == pytest.approx(1.50 * 1.90)
+    assert promo_combinations(source, size=3, now=NOW) == ()
+
+
+def test_names_are_not_bookmaker_ids_and_tennis_cannot_fill_a_football_leg():
+    first = _priced(football(1), (1.90,))
+    signal = football(2)
+    quote = _football_quote(signal, (1.90,))
+    quote = replace(quote, points=(replace(quote.points[0], bookmaker_id='api-football:2'),))
+    other_book = replace(signal, reference_quote=quote.to_dict())
+    source = promo_choices([first, other_book, _tennis(2.15)], mode=PROMO_FREEBET, now=NOW)
+    assert len(source) == 3
+    assert promo_combinations(source, size=2, now=NOW) == ()
+
+
+def test_combination_refuses_expired_leg_and_alias_of_same_game():
+    original = _priced(football(1), (1.90,))
+    alias = football(2)
+    alias = _priced(replace(alias, home_team=original.home_team, away_team=original.away_team), (2.10,))
+    assert not promo_combinations(promo_choices([original, alias], mode=PROMO_COLLECT, now=NOW),
+                                  size=2, now=NOW)
+    other = _priced(football(3, start_hours=5), (1.90,))
+    source = promo_choices([original, other], mode=PROMO_COLLECT, now=NOW)
+    assert len(promo_combinations(source, size=2, now=NOW)) == 1
+    assert promo_combinations(source, size=2, now=NOW+timedelta(minutes=35)) == ()
+    with pytest.raises(ValueError, match='size'):
+        promo_combinations(source, size=4, now=NOW)
