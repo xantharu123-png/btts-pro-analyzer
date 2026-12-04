@@ -401,10 +401,13 @@ def test_grouped_native_model_to_visible_market_and_frozen_receipt(monkeypatch, 
     assert "gleicher Restzeit" in reason
     if case == "dismissal":
         assert "Rot 52′" in _last_panel(ui, "lv-scoreline")
+        assert "Rot für 2 (52′)" in reason
         assert "0,90 zu 0,00" in reason
     receipt_at = now.isoformat()
     now += timedelta(seconds=10)
+    ui.messages.clear()
     app.render_live(analyzer)  # Same cached window: show again, never rewrite the first receipt.
+    assert label in _last_panel(ui, "lv-pick")
     assert len(calls) == 8
     with sqlite3.connect(db) as connection:
         rows = connection.execute("SELECT fixture_id, home_id, away_id, minute, home_goals, away_goals, "
