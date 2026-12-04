@@ -117,7 +117,7 @@ def test_dismissal_is_bound_to_the_team_with_no_pick_and_disappears_after_correc
         return buttons, _last_panel(ui, 'lv-scoreline')
 
     buttons, header = screen()
-    assert 'Luzern 🟥 52′' in buttons['live_fixture_81'] and 'Kein verlässlicher Live-Tipp' in buttons['live_fixture_81']
+    assert 'Luzern 🟥 52′' in buttons['live_fixture_81'] and 'Live-Statistik unvollständig' in buttons['live_fixture_81']
     assert '🟥' not in buttons['live_fixture_2'] and 'Basel 🟥' not in buttons['live_fixture_81']
     assert 'Luzern' in header and 'Rot 52′' in header and header.index('Luzern') < header.index('Rot 52′')
     fixture['events'][1]['comments'] = 'Substitute'
@@ -284,6 +284,7 @@ def test_even_the_only_dismissal_cannot_bypass_eligibility(monkeypatch, bad):
     ("warm", ("ft_total", "over_2_5", "Über 2,5 Tore im Spiel", .7398277801619575)),
     ("stored-cold", ("ft_total", "over_2_5", "Über 2,5 Tore im Spiel", .7398277801619575)),
     ("dismissal", ("ft_team_total", "home_over_1_5", "1: Über 1,5 Tore", .6587704974245665)),
+    ("late-kickoff", ("ft_total", "over_2_5", "Über 2,5 Tore im Spiel", .7398277801619575)),
     ("late-no-card", None),
 ])
 def test_grouped_native_model_to_visible_market_and_frozen_receipt(monkeypatch, tmp_path, case, expected):
@@ -336,7 +337,9 @@ def test_grouped_native_model_to_visible_market_and_frozen_receipt(monkeypatch, 
             fixture["events"] = [goal(31, 1), goal(38, 2)]
     fixture["goals"] = dict(zip(("home", "away"), score, strict=True))
 
-    start = datetime.fromisoformat(fixture["fixture"]["date"]) + timedelta(minutes=first_minute + 15)
+    # At 60′ this puts the last detail 124 minutes after the scheduled kick-off.
+    offset = 64 if case == "late-kickoff" else 15
+    start = datetime.fromisoformat(fixture["fixture"]["date"]) + timedelta(minutes=first_minute + offset)
     now, turn = start, 0
     class TestClock(datetime):
         @classmethod
@@ -384,7 +387,7 @@ def test_grouped_native_model_to_visible_market_and_frozen_receipt(monkeypatch, 
         assert f"{score[0]}:{score[1]}" in _last_panel(ui, "lv-scoreline")
         if turn < 5:
             assert _no_public_tip(ui)
-            assert "Live-Phase wird gesammelt" in _last_panel(ui, "lv-no-pick")
+            assert "Live-Verlauf wird gesammelt" in _last_panel(ui, "lv-no-pick")
             assert not db.exists()
     assert calls == [(0, "discover"), (0, (81,)), (1, (81,)), (2, (81,)), (3, (81,)),
                      (4, (81,)), (5, "discover"), (5, (81,))]

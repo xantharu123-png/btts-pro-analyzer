@@ -44,12 +44,13 @@ def feed(monotonic=lambda: 0, *, retain_detail_history=True):
     return LiveFootballFeed(monotonic=monotonic, retain_detail_history=retain_detail_history)
 
 
-@pytest.mark.parametrize("turns,expected", [
-    ([(0, 55), (60, 60)], []),                        # Stale provider clock catches up in one packet.
-    ([(0, 55), (61, 57), (122, 59), (183, 61)], [59]),  # Adjacent rounding cannot accumulate.
-    ([(0, 55), (61, 56), (122, 57), (183, 58), (244, 59), (305, 60)], [55, 56, 57, 58, 59]),
+@pytest.mark.parametrize("turns,expected,inconsistent", [
+    ([(0, 55), (60, 60)], [], True),                        # Stale provider clock catches up in one packet.
+    ([(0, 55), (61, 57), (122, 59), (183, 61)], [59], True),  # Adjacent rounding cannot accumulate.
+    ([(0, 55), (61, 56), (122, 57), (183, 58), (244, 59), (305, 60)], [55, 56, 57, 58, 59], False),
+    ([(0, 55), (60, 60), (120, 61), (180, 62), (240, 63), (300, 64), (360, 65)], [60, 61, 62, 63, 64], False),
 ])
-def test_public_phase_history_requires_plausible_elapsed_receipt_time_without_extra_calls(turns, expected):
+def test_public_phase_history_requires_plausible_elapsed_receipt_time_without_extra_calls(turns, expected, inconsistent):
     ticker = feed()
     source = Source(1)
     current = [stats_match(55)]
@@ -60,8 +61,34 @@ def test_public_phase_history_requires_plausible_elapsed_receipt_time_without_ex
         row = ticker.tick(source, now=at(received))[1]
     assert row["fixture"]["fixture"]["status"]["elapsed"] == turns[-1][1]
     assert [prior["fixture"]["status"]["elapsed"] for prior in row.get("phase_detail_history", ())] == expected
+    assert row.get("phase_clock_inconsistent", False) is inconsistent
     assert source.calls.count((1,)) == len(turns)
     assert source.calls.count("discovery") == 1 + (turns[-1][0] >= 300)
+
+
+@pytest.mark.parametrize("reset", ["halftime", "goal", "dismissal", "second-yellow"])
+def test_cold_and_normal_playing_resets_do_not_diagnose_a_clock_jump(reset):
+    ticker, source = feed(), Source(1)
+    initial = stats_match(44, phase="1H") if reset == "halftime" else stats_match(55)
+    detail = initial
+    source.discover = lambda: source.calls.append("discovery") or [initial]
+    source.details = lambda ids: source.calls.append(tuple(ids)) or [detail]
+    assert not ticker.tick(source, now=at(0))[1].get("phase_clock_inconsistent")
+
+    detail = stats_match(49 if reset == "halftime" else 60)
+    if reset == "goal":
+        detail["goals"]["home"] = 1
+        detail["events"] = [{"type": "Goal", "detail": "Normal Goal", "team": {"id": 101}, "time": {"elapsed": 58}}]
+    elif reset in ("dismissal", "second-yellow"):
+        label = "Red Card" if reset == "dismissal" else "Second Yellow Card"
+        detail["events"] = [{"type": "Card", "detail": label, "team": {"id": 101},
+                             "player": {"id": 17}, "time": {"elapsed": 58}}]
+        detail["statistics"][0]["statistics"].append({"type": "Red Cards", "value": 1})
+    row = ticker.tick(source, now=at(60))[1]
+    assert row["fixture"] == detail and row["detailed_at"] == at(60)
+    assert not row.get("phase_detail_history")
+    assert not row.get("phase_clock_inconsistent")
+    assert source.calls == ["discovery", (1,), (1,)]
 
 
 @pytest.mark.parametrize("reader_clock", [302, 299.999])

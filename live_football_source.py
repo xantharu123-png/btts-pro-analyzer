@@ -1,7 +1,7 @@
 """One governed native football request per call; live model work is entirely offline."""
 from collections import Counter
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from math import isfinite
 
 import api_budget
@@ -404,8 +404,8 @@ def _ticker_analysis(match, stats, dismissal):
         return None
     try:
         kickoff = datetime.fromisoformat(raw_start)
-        now = datetime.now(timezone.utc)
-        if kickoff.utcoffset() is None or not now - timedelta(days=1) <= kickoff <= now:
+        # The scheduled timestamp identifies the match, not the actual start.
+        if kickoff.utcoffset() is None:
             return None
         if "timestamp" in native and (type(native["timestamp"]) is not int
                                       or native["timestamp"] != kickoff.timestamp()):
