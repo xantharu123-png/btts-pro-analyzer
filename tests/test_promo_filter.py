@@ -91,6 +91,13 @@ def test_no_quote_no_slip_no_unbound_book_receipt_and_no_previously_started_matc
     assert promo_choices([started], mode=PROMO_FREEBET, now=NOW) == ()
 
 
+def test_promo_is_decided_by_the_observed_book_not_the_standard_median():
+    signal = _priced(football(), (1.10, 1.15, 1.85))
+    for mode in (PROMO_COLLECT, PROMO_FREEBET):
+        choice, = promo_choices([signal], mode=mode, now=NOW)
+        assert [offer.odds for offer in choice.offers] == [1.85]
+
+
 def test_a_fresh_page_never_renews_an_older_individual_book_and_future_proofs_fail():
     older = NOW - timedelta(minutes=36)
     raw = _football_quote(football(), (2.10, 2.15, 2.20), stamps=[older, NOW, NOW])

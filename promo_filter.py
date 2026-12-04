@@ -18,7 +18,7 @@ from market_consensus import (
     MarketConsensus,
     _parse_utc,
 )
-from quote_publication import publication_quote
+from quote_publication import _observed_publication_quote
 
 
 PROMO_COLLECT = "collect"
@@ -66,13 +66,13 @@ def _matching_offers(signal, start, now, mode, bookmaker_id):
             (quote.event_home and _name(quote.event_home) != _name(signal.home_team))
             or (quote.event_away and _name(quote.event_away) != _name(signal.away_team))):
         return ()
-    # Ordinary publication checks still apply: native fixture, market, side,
-    # candidate, provider, and the normal minimum. Never use a derived price.
-    admitted = publication_quote(quote, candidate=signal, now=now)
-    if admitted is None:
+    # Reuse the exact native proof, but test the Promo limits against the
+    # individual offer, not against the ordinary catalog's market median.
+    observed_quote = _observed_publication_quote(quote, candidate=signal, now=now)
+    if observed_quote is None:
         return ()
     offers = []
-    for point in admitted.points:
+    for point in observed_quote.points:
         if bookmaker_id is not None and point.bookmaker_id != bookmaker_id:
             continue
         if mode == PROMO_COLLECT:
@@ -86,7 +86,7 @@ def _matching_offers(signal, start, now, mode, bookmaker_id):
         if observed is None or fetched is None or not observed <= fetched <= bundle:
             continue
         expires = min(start, observed + WETTFINDER_QUOTE_MAX_AGE, fetched + WETTFINDER_FETCH_MAX_AGE)
-        if now <= expires:
+        if now < expires:
             offers.append(PromoOffer(point.bookmaker_id, point.bookmaker, point.odds,
                                      observed, fetched, expires))
     return tuple(sorted(offers, key=lambda offer: (_name(offer.bookmaker), offer.bookmaker_id)))

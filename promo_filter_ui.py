@@ -21,6 +21,7 @@ def render_promo_filter(st, signals, *, now):
     books = {offer.bookmaker.casefold(): offer.bookmaker for _, offer in offers}
     if not books:
         st.info("Keine passenden belegten Quoten gespeichert.")
+        st.button("Gespeicherte Quoten neu laden", key="wettfinder_promo_reload")
         return None
     book = st.selectbox("Buchmacher", (None, *sorted(books)), key="wettfinder_promo_bookmaker",
                         format_func=lambda value: "Alle Anbieter" if value is None else books[value])
