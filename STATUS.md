@@ -10,7 +10,10 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 Der Live-Ticker vergleicht alle unterstützten offenen Märkte ohne Vorabprognose.
 Sieg und gleichwertiges −0,5-Handicap werden nur einmal gewertet.
 Der aktuelle Spielstand bleibt im Vergleich gleich; ohne belegte Veränderung
-in der jüngsten Phase gibt es keinen neuen Tipp. Der 5-/1-Minuten-Abruf
+in der jüngsten Phase gibt es keinen neuen Tipp. Ein späterer Anpfiff ist
+kein Ausschlussgrund: Maßgeblich sind belegte Live-Spielminuten. Die Anzeige
+unterscheidet laufende Sammlung, fehlende Statistik und widersprüchliche
+Live-Daten vom geprüften Spiel ohne Tipp. Der 5-/1-Minuten-Abruf
 bleibt unverändert. Kein Extrascan, Backup oder Eingriff in die 3er-Auswertung.
 
 **Promo-Filter (Wettfinder → Ansicht):** «Prämie sammeln» filtert

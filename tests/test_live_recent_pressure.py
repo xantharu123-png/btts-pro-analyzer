@@ -4,6 +4,7 @@ from copy import deepcopy
 
 import pytest
 
+import live_recent_pressure as assessment
 from live_recent_pressure import recent_pressure
 from test_live_football_source import native
 
@@ -128,3 +129,66 @@ def test_score_and_manpower_must_not_change_inside_window(kind):
     assert recent_pressure(current, [baseline]) is None  # At the boundary the provider's stat/event order is unknown.
     current["events"][-1]["time"]["elapsed"] = baseline["events"][-1]["time"]["elapsed"] = 57
     assert recent_pressure(current, [baseline])["minutes"] == 7
+
+
+def test_status_is_collecting_until_a_valid_complete_window_exists():
+    current = _detail(65, home=(1.5, 4, 8, 4))
+    assert assessment.assess_recent_pressure(current, ()) == (None, "collecting")
+    assert assessment.assess_recent_pressure(current, [_detail(62)]) == (None, "collecting")
+    window, status = assessment.assess_recent_pressure(current, [_detail(59)])
+    assert status == "ready" and window["minutes"] == 6
+    assert window["deltas"]["shots"] == (1, 0)
+    assert window == recent_pressure(current, [_detail(59)])
+
+
+@pytest.mark.parametrize("kind", ["goal", "red", "var_correction", "half"])
+def test_verified_change_restarts_collection_without_joining_two_regimes(kind):
+    baseline, current = _detail(58), _detail(65)
+    if kind == "half":
+        baseline, current = _detail(44, phase="1H"), _detail(50)
+    elif kind == "var_correction":
+        # The valid provider snapshot no longer contains the previously credited goal.
+        _event(baseline, "goal", 57)
+    else:
+        _event(current, kind, 60)
+    assert assessment.assess_recent_pressure(current, [baseline]) == (None, "collecting")
+    assert recent_pressure(current, [baseline]) is None
+
+
+def test_fixture_mismatch_and_malformed_history_are_not_reported_as_waiting():
+    alien, current = _detail(59), _detail(65)
+    alien["fixture"]["id"] = 2
+    assert assessment.assess_recent_pressure(current, [_detail(58), alien]) == (None, "inconsistent")
+    assert assessment.assess_recent_pressure(current, {"minute": 59}) == (None, "inconsistent")
+
+
+def test_missing_metric_is_distinguished_from_malformed_or_contradictory_counters():
+    baseline, current = _detail(58), _detail(65, home=(1.5, 4, 8, 5))
+    _field(baseline, 2, "Corner Kicks")["value"] = None
+    assert assessment.assess_recent_pressure(current, [baseline]) == (None, "missing_stats")
+    assert set(recent_pressure(current, [baseline])["deltas"]) == {"xg", "on_target", "shots"}
+    _field(baseline, 2, "Corner Kicks")["value"] = -1
+    assert assessment.assess_recent_pressure(current, [baseline]) == (None, "inconsistent")
+    _field(baseline, 2, "Corner Kicks")["value"] = 2
+    middle = _detail(62, home=(1.1, 3, 7, 4))
+    assert assessment.assess_recent_pressure(current, [baseline, middle]) == (None, "inconsistent")
+    assert recent_pressure(current, [baseline, middle])["deltas"]["shots"] == (1, 0)
+
+
+def test_inconsistent_shot_delta_cannot_be_published_but_keeps_v2_partial_observation():
+    baseline, current = _detail(58), _detail(64, home=(1.5, 5, 8, 5))
+    assert assessment.assess_recent_pressure(current, [baseline]) == (None, "inconsistent")
+    assert set(recent_pressure(current, [baseline])["deltas"]) == {"xg", "corners"}
+
+
+@pytest.mark.parametrize("missing", ["cards", "away-stats"])
+def test_unreported_card_counts_or_team_statistics_are_missing_not_contradictory(missing):
+    baseline, current = _detail(58), _detail(65)
+    if missing == "cards":
+        current["statistics"][0]["statistics"] = [
+            s for s in current["statistics"][0]["statistics"] if s["type"] != "Red Cards"
+        ]
+    else:
+        current["statistics"] = current["statistics"][1:]
+    assert assessment.assess_recent_pressure(current, (baseline,)) == (None, "missing_stats")
+    assert recent_pressure(current, (baseline,)) is None

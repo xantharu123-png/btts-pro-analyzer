@@ -3050,6 +3050,8 @@ def _live_closed_window(fixture):
     extra = 0 if extra is None else extra
     if score_pair(fixture.get("goals")) is None:
         return "Spielstand unklar"
+    if phase in ("INT", "SUSP"):
+        return "Spiel unterbrochen – kein neuer Tipp"
     if phase in ("ET", "BT", "P"):
         if type(minute) is not int or not 90 <= minute <= 130 or type(extra) is not int or not 0 <= extra <= 40:
             return "Spielzeit unklar"
@@ -3066,18 +3068,30 @@ def _live_closed_window(fixture):
 def _live_analysis_gap(fixture):
     """Explain an observable missing input, never guess why a provider withheld it."""
     from live_football_board import native_stat_pairs
+    from live_recent_pressure import assess_recent_pressure
+
+    if fixture["fixture"]["status"].get("short") == "HT":
+        return "Halbzeit – kein neuer Live-Trend"
+    if fixture.get("statistics") == []:
+        return "Noch keine Live-Statistik"
     # Read only the current fixture's own rows. Another game's data, a missing
     # detail packet, or an incomplete model output cannot establish missing xG.
     fid = fixture["fixture"]["id"]
     pairs = native_stat_pairs(fixture, fid)
+    phase_status = None
+    if isinstance(fixture.get("statistics"), list) and isinstance(fixture.get("events"), list):
+        _, phase_status = assess_recent_pressure(fixture, ())
+        if phase_status == "inconsistent":
+            return "Live-Daten passen nicht zusammen"
     if pairs is not None and None in pairs["xg"]:
         return "Live-Torchancen (xG) fehlen"
-    if pairs is None and fixture.get("statistics") == []:
-        return "Noch keine Live-Statistik"
+    if phase_status == "missing_stats":
+        return "Live-Statistik unvollständig"
     return "Kein verlässlicher Live-Tipp"
 
 
-def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode, recent_window=None):
+def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode, recent_window=None,
+                         phase_status="collecting"):
     """One automatic regulation market, ranked on the information in this live game.
 
     The specialist's raw next-goal probability is not a comparable lift. Its
@@ -3120,19 +3134,18 @@ def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode, recent_
         return None, "Noch zu früh für einen Live-Tipp"
     recent_model = ordinary["model_version"] == LIVE_ONLY_MODEL_VERSION
     if recent_model:
-        kickoff = datetime.fromisoformat(ordinary["scheduled_start"])
-        received_at = datetime.now(timezone.utc) - timedelta(seconds=age)
-        minutes_since_kickoff = (received_at - kickoff).total_seconds() / 60
-        played = clock["elapsed_minutes"]
-        # Kickoff is scheduled, not a whistle timestamp. Allow a small early
-        # start and a generous margin for the break, delays and stoppages.
-        if not played - 5 <= minutes_since_kickoff <= played + 60:
-            return None, "Spielzeit und Anpfiff passen nicht zusammen"
         if phase["short"] == "HT":
             return None, "Halbzeit – kein neuer Live-Trend"
+        # Scheduled kickoff identifies the fixture, not the actual whistle.
+        # The feed has already verified the recent game clock against receipt times.
+        if recent_window is None:
+            return None, {
+                "collecting": "Live-Verlauf wird gesammelt",
+                "missing_stats": "Live-Statistik unvollständig",
+            }.get(phase_status, "Live-Daten passen nicht zusammen")
         choices = compare_recent_phase_markets(ordinary, recent_window)
         if choices is None:
-            return None, "Live-Phase wird gesammelt"
+            return None, "Live-Daten passen nicht zusammen"
     else:
         choices = compare_live_markets(ordinary)
     if choices is None:
@@ -3225,8 +3238,8 @@ def _record_ticker_pressure_study(feed, game, ordinary, history, *, received_at,
 
 def _render_live_football(analyzer, *, viewer_active):
     from live_football_board import fresh_age, games_in_start_order, render_board
-    from live_market_comparison import LIVE_PHASE_MODEL_VERSION
-    from live_recent_pressure import recent_pressure
+    from live_market_comparison import LIVE_ONLY_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION
+    from live_recent_pressure import assess_recent_pressure
     config = load_app_config(st)
     if not config.api_football_key:
         st.info("Der Live-Spielstand ist vorübergehend nicht verfügbar.")
@@ -3262,14 +3275,21 @@ def _render_live_football(analyzer, *, viewer_active):
                 continue
             ordinary, dismissal = _analyze_ticker_fixture(game.fixture, analyzer)
             entry = view.rows[game.id]
-            phase_history, received = entry.get("phase_detail_history"), entry.get("pressure_received_at")
-            window = (recent_pressure(game.fixture, phase_history)
-                      if ordinary is not None and phase_history and fresh_age(received, now) is not None
-                      and received >= game.detailed_at else None)
+            phase_history = entry.get("phase_detail_history", ())
+            received = entry.get("pressure_received_at")
+            window, phase_status = None, "collecting"
+            if ordinary is not None and ordinary.get("model_version") == LIVE_ONLY_MODEL_VERSION:
+                if phase_history and (fresh_age(received, now) is None or received < game.detailed_at):
+                    phase_status = "inconsistent"
+                else:
+                    window, phase_status = assess_recent_pressure(game.fixture, phase_history)
+                    if phase_status == "collecting" and entry.get("phase_clock_inconsistent") is True:
+                        phase_status = "inconsistent"
             if study and ordinary is not None and (history := entry.get("detail_history")):
                 paired_observations.append((game, ordinary, history, received))
             best, status = _assess_live_fixture(
-                game.fixture, ordinary, dismissal, age=age, freemode=config.freemode, recent_window=window,
+                game.fixture, ordinary, dismissal, age=age, freemode=config.freemode,
+                recent_window=window, phase_status=phase_status,
             )
         except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError):
             # Malformed data in one game cannot erase the rest of the scoreboard.

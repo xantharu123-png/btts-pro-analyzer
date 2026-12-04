@@ -75,7 +75,7 @@ def test_current_leader_without_a_measured_window_is_not_a_live_tip():
     ordinary, dismissal = app._analyze_ticker_fixture(fixture, object())
     best, status = app._assess_live_fixture(fixture, ordinary, dismissal, age=1, freemode=False)
     assert ordinary is not None  # Current score and valid cumulative data alone are not a tip.
-    assert best is None and status == "Live-Phase wird gesammelt"
+    assert best is None and status == "Live-Verlauf wird gesammelt"
 
 
 def test_study_uses_exact_current_detail_without_replacing_published_choice(monkeypatch):
@@ -146,9 +146,22 @@ def test_score_alone_or_unsupported_snapshot_is_not_a_tip(fault):
 
 
 @pytest.mark.parametrize("minutes_ago", [2, 240, 22 * 60])
-def test_fresh_receipt_cannot_make_a_contradictory_kickoff_current(minutes_ago):
+def test_scheduled_kickoff_cannot_replace_the_measured_live_window(minutes_ago):
     fixture = uefa_at_46()
     fixture["fixture"]["date"] = (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).isoformat()
     _, (best, status) = analyse(fixture)
     assert best is None
-    assert status == "Spielzeit und Anpfiff passen nicht zusammen"
+    assert status == "Live-Verlauf wird gesammelt"
+
+
+@pytest.mark.parametrize("minutes_from_now", [-1500, 10])
+def test_live_window_uses_schedule_for_identity_not_for_wall_clock_cutoff(minutes_from_now):
+    prior, fixture = recent_uefa()
+    schedule = datetime.now(timezone.utc) + timedelta(minutes=minutes_from_now)
+    for detail in (prior, fixture):
+        detail["fixture"]["date"] = schedule.isoformat()
+    ordinary, (best, reason) = analyse(fixture, history=(prior,))
+    assert ordinary is not None and best is not None and reason == "Live-Tipp"
+    prior["fixture"]["date"] = (schedule + timedelta(minutes=1)).isoformat()
+    _, (best, _) = analyse(fixture, history=(prior,))
+    assert best is None   # A different scheduled fixture identity still cannot be combined.

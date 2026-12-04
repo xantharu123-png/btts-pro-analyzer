@@ -37,6 +37,23 @@ entsteht kein neuer Tipp. Kein Rückfall auf kumulierte Torschätzungen,
 Vorabprognosen oder Buchmacherquoten. Kein zusätzlicher Abruf und keine
 Änderung an Hintergrundläufen, Budget oder separater 3er-Auswertung.
 
+### Nachprüfung und Korrektur am selben Abend
+
+Der geplante Anstoß von Vitesse–Venlo war im Archiv mit 20:00 Uhr belegt.
+Der Live-Tab zeigte gegen 22:05 Uhr die 62. Minute. Die bisherige
+Live-Prüfung erlaubte in diesem Fall maximal 122 Minuten seit dem Plantermin
+und blockierte das Spiel unabhängig vom tatsächlichen Verlauf. Der Plantermin
+bleibt Teil der Spielidentität, ist aber kein Zeitlimit mehr. Frische und
+plausibel fortschreitende Live-Pakete, eindeutige Spielidentität und ein
+belegtes Zeitfenster bleiben Pflicht.
+
+Beim Screenshot war erst ein Detailpaket geladen. Der Ticker unterscheidet
+jetzt „Live-Verlauf wird gesammelt“ von unvollständiger Statistik und
+widersprüchlichen Live-Daten. „Geprüft – kein Tipp“ bedeutet weiterhin,
+dass die Märkte verglichen wurden und kein ausreichend starkes Signal
+vorlag. Offline lässt sich derselbe Tipp bei normaler und verspäteter
+Spieluhr mit demselben Abruftakt und denselben Modellwerten reproduzieren.
+
 ## Prüfnachweis
 
 Offline-Schutztests decken unter anderem eine unveränderte Führung, ein

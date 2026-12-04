@@ -219,22 +219,46 @@ def _recent_detail_samples(row, stamp, samples):
 
 
 def _phase_detail_history(entries, latest, received):
-    """Whole-minute rounding cannot turn a provider clock jump into measured time."""
+    """Return the time-verified suffix and any diagnosed same-regime clock jump."""
     played = _played_clock(latest)
     if played is None:
-        return ()
+        return (), False
     previous_stamp, previous_minute = received, played[1]
     verified = []
+    inconsistent = False
     for stamp, row in reversed(entries):
         prior = _played_clock(row)
         if prior is None or prior[0] != played[0]:
             break
+        # Whole-minute rounding cannot turn a provider clock jump into measured time.
         if (60 * (previous_minute - prior[1] - 1) > (previous_stamp - stamp).total_seconds()
                 or 60 * (played[1] - prior[1] - 1) > (received - stamp).total_seconds()):
+            inconsistent = played[1] - previous_minute < 5 and _same_phase_regime(latest, (row, *verified))
             break
         verified.append(row)
         previous_stamp, previous_minute = stamp, prior[1]
-    return tuple(reversed(verified))
+    return tuple(reversed(verified)), inconsistent
+
+
+def _same_phase_regime(latest, earlier):
+    """Do not attribute a routine goal or dismissal reset to the clock."""
+    def affects_regime(event):
+        kind = str(event.get("type") or "").strip().casefold()
+        detail = str(event.get("detail") or "").strip().casefold()
+        return (kind == "goal" or (kind == "card" and detail in ("red card", "second yellow card"))
+                or (kind == "var" and ("red card" in detail or detail == "card upgrade")))
+
+    def events(row):
+        native = row["events"]
+        if not all(isinstance(event, dict) for event in native):
+            return None
+        return [event for event in native if affects_regime(event)]
+
+    current = events(latest)
+    return current is not None and all(
+        _same_native_value(row["goals"], latest["goals"]) and _same_native_value(events(row), current)
+        for row in earlier
+    )
 
 
 def _without_detail(row):
@@ -329,8 +353,11 @@ class LiveFootballFeed:
                                         if seen < received and now - seen <= MAX_RECENT_DETAIL_AGE)
                         history = tuple(prior for _, prior in samples)
                         if history:
+                            phase_history, inconsistent = _phase_detail_history(samples, row["fixture"], received)
                             entry.update(detail_history=history, pressure_received_at=received,
-                                         phase_detail_history=_phase_detail_history(samples, row["fixture"], received))
+                                         phase_detail_history=phase_history)
+                            if inconsistent:
+                                entry["phase_clock_inconsistent"] = True
                 else:
                     entry["detailed_at"] = None
             result[number] = entry

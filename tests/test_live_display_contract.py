@@ -71,8 +71,11 @@ def test_each_visible_pick_rechecks_snapshot_and_owner_but_row_and_inspector_sha
 
 
 @pytest.mark.parametrize("coverage,reason", [
-    ("even-live", "Live-Phase wird gesammelt"),
+    ("incomplete-live", "Live-Statistik unvollständig"),
     ("no-xg", "Live-Torchancen (xG) fehlen"),
+    ("invalid-xg", "Live-Daten passen nicht zusammen"),
+    ("events-conflict", "Live-Daten passen nicht zusammen"),
+    ("halftime-no-stats", "Halbzeit – kein neuer Live-Trend"),
     ("waiting", "Nur Spielstand verfügbar"),
 ])
 def test_real_coverage_names_what_is_missing_without_hiding_the_score(monkeypatch, coverage, reason):
@@ -86,10 +89,17 @@ def test_real_coverage_names_what_is_missing_without_hiding_the_score(monkeypatc
         for stat in group["statistics"]:
             if stat["type"] == "Red Cards":
                 stat["value"] = 0
-            if coverage == "even-live" and stat["type"] == "expected_goals":
+            if coverage == "incomplete-live" and stat["type"] == "expected_goals":
                 stat["value"] = 1.00
+            if coverage == "invalid-xg" and stat["type"] == "expected_goals":
+                stat["value"] = "-0.2"
         if coverage == "no-xg":
             group["statistics"] = [s for s in group["statistics"] if s["type"] != "expected_goals"]
+    if coverage == "events-conflict":
+        fixture["events"] = []
+    if coverage == "halftime-no-stats":
+        fixture["fixture"]["status"].update(short="HT", elapsed=45, extra=None)
+        fixture["statistics"] = []
     fid = fixture["fixture"]["id"]
     ui = Screen({"workspace": "Live"})
     analyze = app._analyze_ticker_fixture
@@ -130,7 +140,42 @@ def test_board_publishes_only_a_phase_bound_to_the_current_detail_receipt(monkey
         assert any(kind == "markdown" and "Letzte 5 Spielminuten" in val for kind, val in ui.messages)
     else:
         assert not recorded
-        assert any(kind == "button" and "Live-Phase wird gesammelt" in val[0] for kind, val in ui.messages)
+        assert any(kind == "button" and "Live-Daten passen nicht zusammen" in val[0] for kind, val in ui.messages)
+
+
+@pytest.mark.parametrize("damage,reason", [
+    ("no-history", "Live-Verlauf wird gesammelt"),
+    ("clock-jump", "Live-Daten passen nicht zusammen"),
+    ("missing-counters", "Live-Statistik unvollständig"),
+    ("inconsistent-counters", "Live-Daten passen nicht zusammen"),
+])
+def test_board_distinguishes_collecting_from_missing_or_contradictory_phase(monkeypatch, damage, reason):
+    from test_live_ticker_live_only import recent_uefa
+
+    prior, fixture = recent_uefa()
+    now = datetime.now(timezone.utc)
+    fid = fixture["fixture"]["id"]
+    row = {"fixture": fixture, "observed_at": now, "detailed_at": now,
+           "phase_detail_history": (prior,), "pressure_received_at": now}
+    if damage in ("no-history", "clock-jump"):
+        row.pop("phase_detail_history")
+        if damage == "clock-jump":
+            row["phase_clock_inconsistent"] = True
+    if damage in ("missing-counters", "inconsistent-counters"):
+        stats = next(g["statistics"] for g in prior["statistics"] if g["team"]["id"] == 1)
+        if damage == "missing-counters":
+            stats[:] = [s for s in stats if s["type"] != "Corner Kicks"]
+        else:
+            next(s for s in stats if s["type"] == "expected_goals")["value"] = "1.9"
+
+    ui = Screen({"workspace": "Live"})
+    analyze = app._analyze_ticker_fixture
+    mount(monkeypatch, ui, {fid: row})
+    monkeypatch.setattr(app, "_analyze_ticker_fixture", analyze)
+    monkeypatch.setattr(app, "record_visible_analysis", lambda *a, **k: pytest.fail("No phase tip to record"))
+    app._render_live_football(object(), viewer_active=lambda: True)
+    assert any(kind == "button" and reason in value[0] and "1:0" in value[0] for kind, value in ui.messages)
+    assert any(kind == "markdown" and 'class="lv-no-pick"' in value and reason in value for kind, value in ui.messages)
 
 
 def test_masthead_uses_an_unambiguous_german_zurich_calendar_date(monkeypatch):
@@ -147,6 +192,8 @@ def test_masthead_uses_an_unambiguous_german_zurich_calendar_date(monkeypatch):
     ("1H", 0, None, 0, "Anpfiff"),
     ("BT", 105, None, 1, "Verlängerung"),
     ("ET", 111, None, 1, "Verlängerung"),
+    ("INT", 65, None, 1, "Spiel unterbrochen"),
+    ("SUSP", 65, None, 1, "Spiel unterbrochen"),
     ("P", 120, None, 2, "Elfmeterschießen"),
     ("P", 90, None, 2, "Elfmeterschießen"),  # Direct shoot-out, without extra time.
     ("ET", 40, None, 0, "Spielzeit unklar"),
