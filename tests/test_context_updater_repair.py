@@ -803,6 +803,49 @@ def test_frozen_reviewed_preflight_algorithms_are_copied_without_drift():
     # Deliberate supply-chain parity gate, not a substitute for behavior tests.
     updater = ROOT / "deploy/update_server.sh"
     raw = updater.read_bytes().replace(b"\r\n", b"\n")
+    # Approved commit 557412c added the requirements.lock guard to this one
+    # function (also covered by the executable dependency guard test). Preserve
+    # every older byte pin by undoing only that exact reviewed replacement.
+    lock_guard = br'''prepare_dependencies() {
+    local previous_blob
+    local target_blob
+
+    previous_blob=$(root_git -C "${TRUSTED_TREE}" \
+        rev-parse "${PREVIOUS_HEAD}:requirements.txt")
+    target_blob=$(root_git -C "${TRUSTED_TREE}" rev-parse "${TARGET_HEAD}:requirements.txt")
+    if [[ "${previous_blob}" != "${target_blob}" ]]; then
+        die "requirements.txt changed; use the separately reviewed venv-migration runbook."
+    fi
+
+    # The lock pins the transitive set; a changed pin is a dependency change too.
+    # A missing lock on either side compares as empty, so it only matters once added.
+    previous_blob=$(root_git -C "${TRUSTED_TREE}" \
+        rev-parse --verify --quiet "${PREVIOUS_HEAD}:requirements.lock" || true)
+    target_blob=$(root_git -C "${TRUSTED_TREE}" \
+        rev-parse --verify --quiet "${TARGET_HEAD}:requirements.lock" || true)
+    if [[ "${previous_blob}" != "${target_blob}" ]]; then
+        die "requirements.lock changed; use the separately reviewed venv-migration runbook."
+    fi
+    log "requirements.txt unchanged; skipping pip completely."
+}
+'''
+    unlocked_guard = br'''prepare_dependencies() {
+    local previous_blob
+    local target_blob
+
+    previous_blob=$(root_git -C "${TRUSTED_TREE}" \
+        rev-parse "${PREVIOUS_HEAD}:requirements.txt")
+    target_blob=$(root_git -C "${TRUSTED_TREE}" rev-parse "${TARGET_HEAD}:requirements.txt")
+    if [[ "${previous_blob}" == "${target_blob}" ]]; then
+        log "requirements.txt unchanged; skipping pip completely."
+        return
+    fi
+
+    die "requirements.txt changed; use the separately reviewed venv-migration runbook."
+}
+'''
+    assert raw.count(lock_guard) == 1 and unlocked_guard not in raw
+    raw = raw.replace(lock_guard, unlocked_guard)
     # The 96-market addition changes only the helper's exact byte pin. Keep
     # the 95-market predecessor and all older preflight pins frozen below.
     current_helper = b"3ded868c0469dd42829e445b3617d92b8f841f03bb6446a8003007d1a11f0503"

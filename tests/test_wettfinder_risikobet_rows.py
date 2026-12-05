@@ -53,7 +53,7 @@ def test_context_is_a_small_line_never_a_badge_and_can_be_left_out():
     assert 'Kontext:' not in render_wettfinder_row_html(replace(c, context_label='ausstehend'))
 
 
-def test_game_card_shows_the_context_once_on_its_first_row(monkeypatch):
+def test_game_card_shows_context_once_inside_each_analysis_drawer(monkeypatch):
     from wettfinder_surface import WettfinderCatalog
     first, second = (replace(card(1, key), context_label=LONG_CONTEXT) for key in ('AWAY_OVER_2_5', 'DC_X2'))
     other = replace(card(2, 'BTTS_YES'), context_label=LONG_CONTEXT)
@@ -63,7 +63,10 @@ def test_game_card_shows_the_context_once_on_its_first_row(monkeypatch):
                                  {c.key: (None, c) for c in (first, second, other)}, sport_filter='Alle')
     rows = [text for text, _kwargs, _context in recording.markdown_calls if 'class="rb-row wf-rb-row"' in text]
     assert len(rows) == 3
-    assert [('Kontext:' in text) for text in rows] == [True, False, True]
+    assert not any('Kontext:' in text for text in rows)
+    context_calls = [ctx for text, _kwargs, ctx in recording.markdown_calls if 'Kontext: H2H geprüft' in text]
+    assert len(context_calls) == 2
+    assert all(('expander', 'Analyse anzeigen') in ctx for ctx in context_calls)
 
 
 @pytest.mark.parametrize('row,expected', [
@@ -305,14 +308,14 @@ def test_game_card_details_follow_the_risikobet_order_without_result_tiles(monke
     # One closed drawer per game, like „Analyse anzeigen“ on the RisikoBet page; the game itself stays open.
     assert recording.expanders == [('Analyse anzeigen', False)]
     assert recording.expander_keys[0].startswith('wettfinder_game_analysis_')
-    # The drawer is one element with one paragraph per line (Streamlit builds closed drawers on every rerun).
+    # The game history and its specific evidence are in the same closed drawer.
     drawer, = [text for text, _kwargs, context in recording.markdown_calls
-               if any(kind == 'expander' for kind, _label in context)]
+               if ('expander', 'Analyse anzeigen') in context and text.startswith('Gegenrisiko: ')]
     paragraphs = drawer.split('\n\n')
     assert paragraphs[0].startswith('Gegenrisiko: ')
     assert any(line.startswith(r'Wales · 29.10.2026 · Gegner 1: 1:3 \(Niederlage') for line in paragraphs)
     assert not [value for kind, value in recording.messages if kind == 'write']
-    # The RisikoBet detail order: table, result lines, visible warning, drawer. Internal notes stay out.
+    # The closed analysis holds the table, result lines, warnings, then evidence. Internal notes stay out.
     shown = [(kind, str(value)) for kind, value in recording.messages]
 
     def position(kind, text):
@@ -323,7 +326,7 @@ def test_game_card_details_follow_the_risikobet_order_without_result_tiles(monke
     assert not any('Ligavergleich' in value for _kind, value in shown)
     order = [kind if kind == 'expander' else 'table' for kind, value in recording.event_log
              if kind == 'expander' or kind == 'markdown' and 'Multigoal' in value]
-    assert order == ['table', 'expander']
+    assert order == ['expander', 'table']
 
 
 def test_bookmark_stays_with_each_market_and_every_game_has_one_drawer(monkeypatch):

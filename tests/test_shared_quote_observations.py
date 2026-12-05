@@ -166,8 +166,10 @@ def test_15k_removes_low_offer_before_rendering_and_ticket_selection(monkeypatch
     assert not ledger.mock_calls
 
 
-@pytest.mark.parametrize('price,visible', [(1.12, False), (1.199999999, False), (1.20, True)])
-def test_active_15k_model_surface_obeys_bound_floor_before_slot_selection(monkeypatch, price, visible):
+@pytest.mark.parametrize('price,visible', [
+    (1.12, False), (1.199999999, False), (1.20, False), (1.249, False), (1.25, True),
+])
+def test_active_15k_model_surface_obeys_bound_leg_floor_before_slot_selection(monkeypatch, price, visible):
     import challenge_15k as challenge
     from test_challenge_15k import candidate
     item = candidate('123:BTTS_YES', 123, .75)
@@ -296,14 +298,21 @@ def test_price_only_refresh_evaluates_at_completion_not_batch_start(tmp_path, mo
     path = tmp_path / 'prices.json'
     path.write_text(json.dumps(dict(model_candidates=[row])), encoding='utf-8')
     completed = NOW + timedelta(minutes=2)
-    clocks = iter((NOW, completed))
+    current = NOW
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
-            return next(clocks)
+            return current
     monkeypatch.setattr(automation, 'datetime', Clock)
     quote = _quote(_signal(), fetched_at=completed)
-    summary = automation.refresh_prices_only(state_path=path, quote_loader=lambda rows: ({quote.candidate_id: quote}, []))
+
+    def loader(rows):
+        nonlocal current
+        assert [candidate['candidate_id'] for candidate in rows] == [quote.candidate_id]
+        current = completed  # Provider I/O takes time; evaluation and write deadline read the same clock.
+        return {quote.candidate_id: quote}, []
+
+    summary = automation.refresh_prices_only(state_path=path, quote_loader=loader)
     after = json.loads(path.read_text(encoding='utf-8'))
     assert summary['updated_at'] == completed.isoformat()
     assert summary['quotes'] == 1

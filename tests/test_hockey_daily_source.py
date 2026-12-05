@@ -90,7 +90,13 @@ def test_default_daily_hockey_hook_uses_both_sources_once_and_keeps_native_publi
         assert compact['snapshot_id'] == row['team_sport_snapshot']['snapshot_id']
     native_prices = [row for row in snapshot_price_rows(batch.snapshots) if row['fixture_source'] == 'API-Hockey']
     assert len(native_prices) == 2
-    assert all(_binding(row)[7:] == ('1', '8') for row in native_prices)
+    for row in native_prices:
+        binding = _binding(row)
+        assert binding[7:] == ('1', '8', 'national league')
+        assert _binding(dict(row, competition='DEL')) == (*binding[:9], 'del')
+        assert _binding(dict(row, competition='Unreviewed league')) is None
+        assert _binding(dict(row, market_key='REGULATION_WINNER')) is None
+        assert _binding(dict(row, competitor_a_id='8')) is None
 
 
 def test_unavailable_paid_hockey_source_does_not_remove_existing_nhl_model(monkeypatch):
