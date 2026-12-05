@@ -4,7 +4,13 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 04.12.2026
+## Stand: 05.12.2026
+
+[Handball-Nachtlauf unabhängig vom Hauptlauf](docs/audits/2026-12-05-handball-nachtlauf.md):
+Bei einem abgeschlossenen, aber fehlerhaften Wettfinder-Lauf bleibt die
+reguläre Handball-Aktualisierung möglich. Ein echter Abbruch sowie die
+bestehenden Zeit- und Anbieterlimits bleiben wirksam; der Hauptlauf meldet
+seinen Fehler weiterhin. Kein Nachholscan, keine Änderung der Zeitpläne.
 
 [Live-Tipps aus der jüngsten Spielphase](docs/audits/2026-12-04-live-juengste-phase.md):
 Der Live-Ticker vergleicht alle unterstützten offenen Märkte ohne Vorabprognose.
