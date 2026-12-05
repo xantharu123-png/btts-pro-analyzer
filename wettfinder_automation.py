@@ -6382,9 +6382,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         return 1
     handball = None
+    # A returned run can be degraded by an unrelated sport or settlement.
+    # The core lock is released, and Handball has its own lock and API budget.
     if (os.getenv('BETBOY_HANDBALL_PILOT') == '1' and not args.force_football
-            and _same_artifact_path(Path(args.state_path), STATE_PATH)
-            and not int(document.get('operational_error_count') or 0)):
+            and _same_artifact_path(Path(args.state_path), STATE_PATH)):
         # The normal service has a 60-minute wall budget; leave ample margin.
         if monotonic() - process_started > 55 * 60:
             handball = {'status': 'skipped_service_deadline'}

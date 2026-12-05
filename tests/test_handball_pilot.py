@@ -354,3 +354,53 @@ def test_wettfinder_keeps_published_state_and_success_when_opted_in_pilot_has_er
     stdout = capsys.readouterr().out
     assert json.loads(stdout)['handball_pilot'] == {'status': 'unavailable', 'error_type': 'OSError'}
     assert 'provider-specific message' not in stdout
+
+
+@pytest.mark.parametrize(("guard", "expected_handball"), [
+    ("allow", {"status": "completed", "day": "2026-12-05"}),
+    ("deadline", {"status": "skipped_service_deadline"}),
+    ("forced", None),
+    ("isolated", None),
+    ("disabled", None),
+    ("fatal", None),
+])
+def test_other_source_error_does_not_block_the_regular_handball_run(
+        tmp_path, monkeypatch, capsys, guard, expected_handball):
+    import handball_pilot
+    import wettfinder_automation as automation
+
+    path = tmp_path / "wettfinder.json"
+    requested = tmp_path / "isolated.json" if guard == "isolated" else path
+    calls = []
+
+    def publish(*, state_path, force_football):
+        assert force_football is (guard == "forced")
+        assert state_path == str(requested)
+        if guard == "fatal":
+            raise RuntimeError("core did not finish")
+        requested.write_text("degraded", encoding="utf-8")
+        return {"generated_at": NOW.isoformat(), "candidates": [], "model_candidates": [],
+                "bookmaker_data_used": False, "run_status": "degraded", "operational_error_count": 1,
+                "riskobet": {"status": "partial", "operational_error_count": 1},
+                "sources": {"football": {"status": "completed", "due_reason": "scheduled",
+                                         "context_status": "completed", "discovery_scope": 66}}}
+
+    def handball(*, canonical, forced):
+        assert canonical and not forced
+        assert requested.read_text(encoding="utf-8") == "degraded"
+        with automation._quote_publication_lock(requested):
+            calls.append("handball")  # The core publication released its own lock.
+        return {"status": "completed", "day": "2026-12-05"}
+
+    elapsed = iter((0, 55 * 60 + 1 if guard == "deadline" else 49 * 60))
+    monkeypatch.setattr(automation, "monotonic", lambda: next(elapsed))
+    monkeypatch.setattr(automation, "STATE_PATH", path)
+    monkeypatch.setenv("BETBOY_HANDBALL_PILOT", "0" if guard == "disabled" else "1")
+    monkeypatch.setattr(automation, "run_wettfinder", publish)
+    monkeypatch.setattr(handball_pilot, "scheduled_handball_pilot", handball)
+    args = ["--state-path", str(requested)] + (["--force-football"] if guard == "forced" else [])
+    assert automation.main(args) == 1  # Do not mask the actual main service failure.
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == ("error" if guard == "fatal" else "degraded")
+    assert report.get("handball_pilot") == expected_handball
+    assert calls == (["handball"] if guard == "allow" else [])
