@@ -129,23 +129,29 @@ def _row_calls(recording):
             if 'class="rb-row wf-rb-row"' in text]
 
 
-def test_each_market_row_stays_inside_its_game_container_without_expanders(monkeypatch):
-    # Owner 15.11.2026: every game open as a RisikoBet-style card, no expander, no jersey header.
-    cards = [card(1, 'AWAY_OVER_2_5'), card(1), card(2, 'BTTS_YES'), card(3, 'HOME_OVER_1_5')]
-    catalog = WettfinderCatalog((cards[0],), tuple(cards[1:]), ())
+def test_only_best_market_of_each_game_is_open_and_alternatives_stay_in_that_game(monkeypatch):
+    lead = replace(card(1, 'AWAY_OVER_2_5'), model_probability=.90)
+    alternative = replace(card(1), model_probability=.75)
+    third = replace(card(1, 'HOME_OVER_1_5'), model_probability=.65)
+    single = card(2, 'BTTS_YES')
+    cards = [alternative, third, single, lead]
+    catalog = WettfinderCatalog((alternative,), (third, single, lead), ())
     rows = {c.key: (None, c) for c in cards}
     recording = _RecordingStreamlit()
     monkeypatch.setattr(app, 'st', recording)
-    app._render_wettfinder_games(catalog, rows, sport_filter='Alle')
-    # The game is never an expander; only the closed RisikoBet drawer „Analyse anzeigen“ may follow its rows.
-    assert all(label == 'Analyse anzeigen' and not expanded for label, expanded in recording.expanders)
-    assert not any(kind == 'expander' for text, _kwargs, context in recording.markdown_calls
-                   if 'class="rb-row wf-rb-row"' in text for kind, _label in context)
+    shown_card_keys = []
+    app._render_wettfinder_games(catalog, rows, sport_filter='Alle', shown_card_keys=shown_card_keys)
+    market_drawers = [(label, expanded) for label, expanded in recording.expanders if label != 'Analyse anzeigen']
+    assert market_drawers == [('Weitere Tipps (2)', False)]
+    contexts = [tuple(label for kind, label in context if kind == 'expander')
+                for text, _kwargs, context in recording.markdown_calls if 'class="rb-row wf-rb-row"' in text]
+    assert contexts == [(), ('Weitere Tipps (2)',), ('Weitere Tipps (2)',), ()]
     calls = _row_calls(recording)
-    assert len(calls) == len(cards)
+    assert [text.split('data-key="')[1].split('"')[0] for text, _game in calls] == [
+        lead.key, alternative.key, third.key, single.key]
     assert all(game is not None for _text, game in calls)
-    assert calls[0][1] == calls[1][1]
-    assert len({game for _text, game in calls}) == 3
+    assert calls[0][1] == calls[1][1] == calls[2][1] != calls[3][1]
+    assert shown_card_keys == [lead.key, single.key]
     html = '\n'.join(text for text, _kwargs, _context in recording.markdown_calls)
     assert all(f'data-key="{c.key}"' in html for c in cards)
     assert 'class="se-event' not in html and 'class="se-shield' not in html
@@ -164,7 +170,7 @@ def test_game_container_key_follows_the_event_not_the_position(monkeypatch):
     assert keys[0][first.key] != keys[0][second.key]
 
 
-def _render_game_blocks_for_test(count, featured_ids):
+def _render_game_blocks_for_test(count, featured_ids, with_alternative=False):
     """Exercise the production renderer with actual Streamlit widget state."""
     import streamlit as st
     import app
@@ -178,6 +184,8 @@ def _render_game_blocks_for_test(count, featured_ids):
         featured_ids = (count - 2, count - 1, count)
     signals = [football(game, 'DC_X2', .5 + game * .01, start_hours=game)
                for game in range(1, count + 1)]
+    if with_alternative:
+        signals.append(football(1, 'AWAY_OVER_2_5', .40, start_hours=1))
     cards = [build_wettfinder_card(signal, now=NOW) for signal in signals]
     catalog = WettfinderCatalog(
         tuple(card for card in cards if card.fixture_id in featured_ids),
@@ -192,6 +200,16 @@ def _shown_games(ui):
     import re
     return [int(re.search(r'Heimteam (\d+) vs', block.value).group(1))
             for block in ui.markdown if 'class="rb-row wf-rb-row"' in block.value]
+
+
+def test_streamlit_declares_alternatives_closed_and_keeps_the_lead_outside():
+    ui = AppTest.from_function(_render_game_blocks_for_test, args=(2, (), True)).run(timeout=30)
+    assert not ui.exception
+    drawer, = [block for block in ui.expander if block.label.startswith('Weitere Tipps')]
+    assert drawer.label == 'Weitere Tipps (1)'
+    assert not drawer.proto.expanded
+    assert _shown_games(drawer) == [1]
+    assert _shown_games(ui) == [1, 1, 2]
 
 
 @pytest.mark.parametrize('mode,page,count,expected_games', [

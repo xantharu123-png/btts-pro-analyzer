@@ -4874,35 +4874,34 @@ def _wettfinder_game_key(group) -> str:
 
 
 def _render_wettfinder_game(group, row_by_key, featured_keys, *, compound_records=None) -> None:
-    """One game as an open RisikoBet-style card (owner 15.11.2026: Wettfinder „ganz wie RisikoBet“).
-
-    Every shown market of the game is one flat row, the most probable first (owner decision 23.10.2026). The
-    game's details follow once in the RisikoBet order (owner 17.11.2026: „sieht nicht wirklich wie das vom
-    RisikoBet aus“): goal table, recent results as plain lines, then the closed drawer „Analyse anzeigen“.
-    The game itself is never an expander and has no jersey header or result tiles.
-    """
+    """Keep the first ranked market open; group alternative tips in one drawer."""
     suffix = _wettfinder_game_key(group).removeprefix('wettfinder_v2_game_')
-    display_lead = group.visible_lead if group.lead is not None else group.cards[0]
+
+    def render_market(card, *, primary=False):
+        signal, card = row_by_key[card.key]
+        with st.container(key=f'wettfinder_v2_game_market_{card.manual_quote_key}'):
+            st.markdown(render_wettfinder_row_html(
+                card, competition=getattr(signal, 'competition', None) or card.competition,
+                featured=card.key in featured_keys, show_context=primary,
+            ), unsafe_allow_html=True)
+            if signal is not None and not card.display_only:
+                render_tip_bookmark(
+                    _automated_signal_candidate(signal),
+                    key=f"wettfinder_v2_{card.manual_quote_key}",
+                    source="Wettfinder",
+                )
+
+    first, *alternatives = group.cards
+    display_lead = group.visible_lead if group.lead is not None else first
     with st.container(key=f'wettfinder_game_row_{suffix}'):
-        details_card = None
-        for position, card in enumerate(group.cards):
-            signal, card = row_by_key[card.key]
-            with st.container(key=f'wettfinder_v2_game_market_{card.manual_quote_key}'):
-                st.markdown(render_wettfinder_row_html(
-                    card, competition=getattr(signal, 'competition', None) or card.competition,
-                    featured=card.key in featured_keys, show_context=position == 0,
-                ), unsafe_allow_html=True)
-                if signal is not None and not card.display_only:
-                    render_tip_bookmark(
-                        _automated_signal_candidate(signal),
-                        key=f"wettfinder_v2_{card.manual_quote_key}",
-                        source="Wettfinder",
-                    )
-            if details_card is None and card.compact_analysis is not None and (
-                    display_lead is None or card.key == display_lead.key):
-                details_card = card
-        if details_card is not None:
-            _render_wettfinder_game_details(details_card, suffix)
+        render_market(first, primary=True)
+        if alternatives:
+            with st.expander(f'Weitere Tipps ({len(alternatives)})', expanded=False,
+                             key=f'wettfinder_game_alternatives_{suffix}'):
+                for card in alternatives:
+                    render_market(card)
+        if first.compact_analysis is not None:
+            _render_wettfinder_game_details(first, suffix)
         if compound_records and display_lead is not None and display_lead.sport == 'Fußball':
             from football_compound_publication import compound_fixture_identity, render_football_compound_html
             packet = compound_records.get(compound_fixture_identity(vars(display_lead)))
@@ -4975,9 +4974,9 @@ def _render_wettfinder_games(catalog, row_by_key, *, sport_filter: str, sort_mod
                             _render_wettfinder_game(group, row_by_key, featured_keys,
                                 **({'compound_records': compound_records} if compound_records else {}))
             if shown_card_keys is not None:
-                # Model-only cards need their own exposure witness, never a
-                # promotion to the separately returned statistical lead.
-                shown_card_keys.extend(card.key for group in visible for card in group.cards)
+                # Only rows visible without opening a drawer are default exposures.
+                # The Handball model reader publishes one card per game.
+                shown_card_keys.extend(group.cards[0].key for group in visible)
             return page_event_lead_keys(visible)
     return ()
 

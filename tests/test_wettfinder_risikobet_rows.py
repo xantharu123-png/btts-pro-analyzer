@@ -339,15 +339,17 @@ def test_bookmark_stays_with_each_market_and_every_game_has_one_drawer(monkeypat
     signal = SimpleNamespace(competition=None)
     app._render_wettfinder_games(WettfinderCatalog((first,), (second, other), ()),
                                  {c.key: (signal, c) for c in (first, second, other)}, sport_filter='Alle')
-    # „Tipp merken“ once per market, inside that market's own container, never in the drawer.
+    # „Tipp merken“ stays with its market; the alternative is in the same drawer as its own action.
     assert len(calls) == 3 and len({key for key, _source, _context in calls}) == 3
-    for _key, source, context in calls:
+    for key, source, context in calls:
         assert source == 'Wettfinder'
         assert context[-1][0] == 'container' and str(context[-1][1]).startswith('wettfinder_v2_game_market_')
-        assert not any(kind == 'expander' for kind, _label in context)
-    # Two games, two closed drawers with their own keys; the game with two markets still has one.
-    assert recording.expanders == [('Analyse anzeigen', False)] * 2
-    assert len(set(recording.expander_keys)) == 2
+        drawers = [label for kind, label in context if kind == 'expander']
+        assert drawers == (['Weitere Tipps (1)'] if key == f'wettfinder_v2_{second.manual_quote_key}' else [])
+    # Each game keeps its own analysis drawer; only the multi-market game gets a tips drawer.
+    assert recording.expanders == [('Weitere Tipps (1)', False), ('Analyse anzeigen', False),
+                                   ('Analyse anzeigen', False)]
+    assert len(set(recording.expander_keys)) == 3
 
 
 def test_tennis_card_shows_surface_and_records_only_and_single_results_in_the_drawer(monkeypatch):

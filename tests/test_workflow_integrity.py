@@ -1047,13 +1047,19 @@ def test_automatic_all_surface_has_one_game_block_and_exact_price_actions(
     run_now = card_calls[0][1]["now"]
     assert run_now.tzinfo is not None
     assert all(call[1]["now"] is run_now for call in card_calls)
-    # Owner 15.11.2026: every game open as a RisikoBet-style card, never an expander. Owner 17.11.2026: the
-    # only drawer is the closed „Analyse anzeigen“ under a game, as on the RisikoBet page.
+    # Each fixture has just one selection, so no empty alternatives drawer is shown.
     assert all(label == "Analyse anzeigen" and not expanded for label, expanded in recording_st.expanders)
     game_rows = [key for key in recording_st.containers if str(key).startswith("wettfinder_game_row_")]
     assert len(game_rows) == len(set(game_rows)) == 4
     assert html.count('class="rb-row wf-rb-row"') == len(forecasts)
-    assert html.count("Modellgrundlagen unvollständig") == len(forecasts)
+    rows_by_key = {
+        signal.key: next(value for value, _kwargs, _context in recording_st.markdown_calls
+                         if f'data-key="{signal.key}"' in value)
+        for signal in forecasts
+    }
+    assert all("Modellgrundlagen unvollständig" in rows_by_key[key]
+               for key in ("football-one", "tennis-one", "esport-one"))
+    assert "Sieg Hotel oder Remis: 74,1 % im Modell" in rows_by_key["football-two"]
     assert "Modellgrundlagen fehlen" not in html  # Raw analysis note stays internal.
     action_order = [
         kind

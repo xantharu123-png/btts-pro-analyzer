@@ -6,6 +6,24 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 05.12.2026
 
+**Wettfinder-Spielkarten:** Pro Spiel bleibt die erstplatzierte Auswahl
+sichtbar; die Alternativen samt Merken-Aktion stehen unter «Weitere Tipps».
+Modelle, Prüfregeln und die Reihenfolge der Spiele bleiben unverändert.
+**RisikoBet Basketball:** Der Nachtlauf am 05.12. veröffentlichte null
+Basketball-Snapshots (`source_failed:RuntimeError`). Der gespeicherte
+ESPN-Historienfehler 403 vom 04.12. belegt nicht die Ursache am 05.12.
+Fehler beim bestehenden Spielplanabruf von ESPN und EuroLeague werden nach
+Ausrollen dieses Patches mit Zeitraum und Status im Dienstjournal erfasst,
+ohne Nutzdaten oder zusätzliche API-Abrufe. Beim nächsten regulären Lauf
+Journal und Basketball-Snapshots gemeinsam prüfen.
+
+**Release-Prüfung:** Vollsuite offline (18.005 Fälle): 17.882 bestanden,
+99 übersprungen, 24 fehlgeschlagen. 14 Abweichungen wurden auf identischer
+`main`-Basis wiederholt, neun bestanden im Einzelreplay auf beiden Ständen
+und ein Speicherreserven-Test nach Freigabe eigener temporärer Testdateien.
+Die betroffenen 674 Tests bestanden je unter `gate` und `floor`. Keine
+Änderung anderer Fachpfade oder Ausblendung von Vollsuite-Fehlern.
+
 [Handball-Nachtlauf unabhängig vom Hauptlauf](docs/audits/2026-12-05-handball-nachtlauf.md):
 Bei einem abgeschlossenen, aber fehlerhaften Wettfinder-Lauf bleibt die
 reguläre Handball-Aktualisierung möglich. Ein echter Abbruch sowie die
