@@ -125,6 +125,7 @@ jobs:
           tests/test_shared_quote_observations.py::test_price_only_refresh_evaluates_at_completion_not_batch_start
           tests/test_wettfinder_match_context.py::test_normal_wettfinder_is_independent_of_doublebet_odds_band
           tests/test_tennis_consumer_binding.py
+          tests/test_tennis_fixture_availability.py
           tests/test_football_compound_publication.py
 
   # Audit 25.10.2026 D5: beide Ausfälle vom 25.10. waren Regressionen der Produktionspolicy
