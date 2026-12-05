@@ -209,5 +209,5 @@ def render_football_compound_html(record):
                         f'</tr></thead><tbody>{"".join(body)}</tbody></table></details>')
     if not sections:
         return ''
-    return ('<details class="form-goal-markets"><summary>Kombimärkte – Modellübersicht</summary>'
-            '<small>Reguläre Spielzeit · keine Tippempfehlung</small>' + ''.join(sections) + '</details>')
+    return ('<section class="form-goal-markets"><h5>Kombimärkte – Modellübersicht</h5>'
+            '<small>Reguläre Spielzeit · keine Tippempfehlung</small>' + ''.join(sections) + '</section>')

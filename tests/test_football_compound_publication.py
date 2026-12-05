@@ -130,8 +130,14 @@ def test_wettfinder_card_uses_only_matching_model_revision(tmp_path, monkeypatch
         monkeypatch.setattr(app, 'st', recording)
         app._render_wettfinder_games(WettfinderCatalog((revision,), (), ()), {revision.key: (None, revision)},
                                      sport_filter='Alle', compound_records=records)
-        count = sum('Kombimärkte – Modellübersicht' in html for html, _, _ in recording.markdown_calls)
-        assert count == int(shows_compound)
+        compound_rows = [(html, ctx) for html, _, ctx in recording.markdown_calls
+                         if 'Kombimärkte – Modellübersicht' in html]
+        assert len(compound_rows) == int(shows_compound)
+        if shows_compound:
+            html, ctx = compound_rows[0]
+            assert ('expander', 'Analyse anzeigen') in ctx
+            assert '<h5>Kombimärkte – Modellübersicht</h5>' in html
+            assert '<summary>Kombimärkte – Modellübersicht</summary>' not in html
 
 
 def test_completed_day_bootstraps_once_for_missing_compound_catalogue(tmp_path):

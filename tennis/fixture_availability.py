@@ -3,35 +3,48 @@
 Read already received facts; never fetch, predict, settle or rewrite history.
 Legacy forecasts without native context retain their existing reader contract.
 """
-import json
+import logging
 
-from context_models.contracts import ContextIntegrityError, canonical_timestamp
+from context_models.contracts import ContextContractError, ContextIntegrityError, canonical_timestamp
 from context_models.dataset import _reader
 from context_models.tennis_live import validate_context_model
 from context_observations import _SELECT, _decode_receipt
 from context_sources.tennis_status import STATUS_SCHEMA, _select_tennis_row
+from tennis.context_consumer import _object
 
 
 def current_native_forecasts(rows, *, as_of, path=None):
     decision = canonical_timestamp(as_of)
     rows = list(rows)
     linked = {}
+    allowed = set()
+    malformed = 0
     for index, row in enumerate(rows):
-        context = json.loads(row.get("context_json") or "{}")
-        if "context_model" in context:
+        try:
+            context = _object(row.get("context_json"))
+            if "context_model" not in context:
+                allowed.add(index)
+                continue
             sidecar = validate_context_model(context["context_model"])
-            event = sidecar["event"]
-            if (row.get("fixture_source") != "ESPN" or row.get("tour") != event["tour"]
-                    or event["event_key"] != f"espn:tennis:{event['tour']}:match:{row.get('provider_event_id')}"
-                    or canonical_timestamp(row["scheduled_start_utc"]) != event["scheduled_start"]):
-                raise ContextIntegrityError("current fixture differs from its native forecast identity")
-            linked[index] = event
+        except (ContextContractError, RecursionError):
+            # Broken metadata belongs to this row, not to its peers. It
+            # cannot be read as a legacy prediction without a native link.
+            malformed += 1
+            continue
+        event = sidecar["event"]
+        if (row.get("fixture_source") != "ESPN" or row.get("tour") != event["tour"]
+                or event["event_key"] != f"espn:tennis:{event['tour']}:match:{row.get('provider_event_id')}"
+                or canonical_timestamp(row["scheduled_start_utc"]) != event["scheduled_start"]):
+            raise ContextIntegrityError("current fixture differs from its native forecast identity")
+        linked[index] = event
+    if malformed:
+        logging.getLogger(__name__).warning("Omitted %d tennis forecasts with malformed context metadata", malformed)
     if not linked:
-        return rows
+        return [row for index, row in enumerate(rows) if index in allowed]
     if path is None:
         from runtime_paths import CONTEXT_MODEL_DB_PATH
         path = CONTEXT_MODEL_DB_PATH
-    allowed, checked = set(), {}
+    checked = {}
     with _reader(path) as connection:
         for index, event in linked.items():
             if event["scheduled_start"] <= decision:
@@ -61,4 +74,4 @@ def current_native_forecasts(rows, *, as_of, path=None):
                     and observed["schedule_revision"] == event["schedule_revision"]
                     and decision < payload["scheduled_start"]):
                 allowed.add(index)
-    return [row for index, row in enumerate(rows) if index not in linked or index in allowed]
+    return [row for index, row in enumerate(rows) if index in allowed]

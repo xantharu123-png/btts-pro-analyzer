@@ -80,7 +80,7 @@ def forbid_production_work(monkeypatch):
         pytest.fail("consumer called model decoding, prediction, publication or provider")
     for name in ("tennis.tour_state._decode_wrapper", "tennis.state_codec.decode_state",
                  "tennis.predict.predict_match", "model_artifacts.put_artifact",
-                 "context_snapshots.compute_once", "requests.get"):
+                 "context_snapshots.compute_once", "requests.get", "requests.sessions.Session.request"):
         monkeypatch.setattr(name, forbidden)
 
 
@@ -92,27 +92,36 @@ def test_actual_adapters_bind_the_actual_state_tour(monkeypatch, tmp_path, adapt
     from tennis.shadow import latest_predictions
     db, predictions, refs, _ = configure(monkeypatch, tmp_path, tours=("ATP", "WTA"))
     _, rows = run_batch(db, predictions)
-    row = next(r for r in rows if r["tour"] == "ATP")
+    row, other = (next(r for r in rows if r["tour"] == tour) for tour in ("ATP", "WTA"))
     altered = repoint_state(db, row, refs["WTA" if different_tour else "ATP"])
     revision = replace_disposable_revision(predictions, altered)
+    replace_disposable_revision(predictions, other)
     now = NOW+timedelta(seconds=3)
     observed = next(r for r in latest_predictions(predictions, as_of=now) if r["id"] == row["id"])
     assert observed["model_revision_id"] == revision and observed["context_json"] == altered["context_json"]
-    reader = {"normal": lambda: tennis_model_signals(predictions, today="2026-09-09", now=now),
+    diagnostics = {}
+    reader = {"normal": lambda: tennis_model_signals(predictions, today="2026-09-09", now=now, diagnostics=diagnostics),
         "strict": lambda: tennis_signals(predictions, today="2026-09-09", now=now),
         "risk": lambda: adapt_tennis_shadow(predictions, as_of=now)}[adapter]
     before = db.read_bytes(), predictions.read_bytes()
     forbid_production_work(monkeypatch)
     if different_tour:
-        with pytest.raises(ContextContractError):
-            reader()
+        # The reader must still reject the foreign state. Only the adapter's
+        # per-match boundary absorbs that error, without a rounded fallback.
+        with pytest.raises(ContextContractError, match="original tour"):
+            load_tennis_winner_context(observed, path=db)
+        expected_rows = (other,)
     else:
-        output = reader()
-        assert output
-        if adapter == "risk":
-            assert next(r for r in output if r.snapshot.event_label == "Alpha A vs Beta B").snapshot.context_ref is not None
-        else:
-            assert output[0].context_ref is not None
+        expected_rows = (altered, other)
+    output = reader()
+    owners = [item.snapshot if adapter == "risk" else item for item in output]
+    expected_context = [json.loads(r["context_json"])["context_model"]["reference"] for r in expected_rows]
+    assert sorted((item.context_ref.to_dict() for item in owners), key=lambda ref: ref["key"]) == sorted(
+        expected_context, key=lambda ref: ref["key"],
+    )
+    if adapter == "normal":
+        assert diagnostics["saved_model_rows"] == 2
+        assert diagnostics["invalid_context_rows"] == diagnostics["invalid_model_rows"] == int(different_tour)
     assert (db.read_bytes(), predictions.read_bytes()) == before
 
 
@@ -157,18 +166,62 @@ def test_present_nontext_context_is_not_optional_absence(monkeypatch, tmp_path, 
 @pytest.mark.parametrize("bad", [False, 0, [], {}])
 def test_actual_risk_reader_rejects_falsey_corruption(monkeypatch, tmp_path, bad):
     from riskobet_candidates import adapt_tennis_shadow
+    from tennis.fixture_availability import current_native_forecasts
     from tennis.shadow import latest_predictions
-    db, predictions, rows = stored(monkeypatch, tmp_path)
-    altered = deepcopy(rows[0])
+    db, predictions, rows = stored(monkeypatch, tmp_path, tours=("ATP", "WTA"))
+    row, other = (next(r for r in rows if r["tour"] == tour) for tour in ("ATP", "WTA"))
+    altered = deepcopy(row)
     altered["context_json"] = bad
     revision = replace_disposable_revision(predictions, altered)
     now = NOW+timedelta(seconds=3)
-    observed = latest_predictions(predictions, as_of=now)[0]
+    saved = latest_predictions(predictions, as_of=now)
+    observed = next(r for r in saved if r["id"] == row["id"])
     assert observed["model_revision_id"] == revision
     assert type(observed["context_json"]) is type(bad)
     before = db.read_bytes(), predictions.read_bytes()
+    forbid_production_work(monkeypatch)
     with pytest.raises(ContextContractError):
-        adapt_tennis_shadow(predictions, as_of=now)
+        load_tennis_winner_context(observed, path=db)
+    assert [r["provider_event_id"] for r in current_native_forecasts(saved, as_of=now)] == ["202"]
+    survivor, = adapt_tennis_shadow(predictions, as_of=now)
+    assert survivor.snapshot.context_ref.to_dict() == json.loads(other["context_json"])["context_model"]["reference"]
+    assert (db.read_bytes(), predictions.read_bytes()) == before
+
+
+@pytest.mark.parametrize("bad", [True, 1, ["nontext"], {"nontext": True}, "{broken", "[]",
+    '{"context_model":{}}', '{"context_model":null}', '{"players":{},"players":{}}'])
+def test_malformed_context_isolated_before_all_actual_adapters(monkeypatch, tmp_path, bad, caplog):
+    from ev_signal_sources import tennis_model_signals, tennis_signals
+    from riskobet_candidates import adapt_tennis_shadow
+    from tennis.fixture_availability import current_native_forecasts
+    from tennis.shadow import latest_predictions
+
+    db, predictions, rows = stored(monkeypatch, tmp_path, tours=("ATP", "WTA"))
+    row, other = (next(r for r in rows if r["tour"] == tour) for tour in ("ATP", "WTA"))
+    revision = replace_disposable_revision(predictions, {**row, "context_json": bad})
+    replace_disposable_revision(predictions, other)
+    now = NOW+timedelta(seconds=3)
+    saved = latest_predictions(predictions, as_of=now)
+    observed = next(r for r in saved if r["model_revision_id"] == revision)
+    assert observed["context_json"] == bad and type(observed["context_json"]) is type(bad)
+    before = db.read_bytes(), predictions.read_bytes()
+    forbid_production_work(monkeypatch)
+
+    with pytest.raises(ContextContractError):
+        load_tennis_winner_context(observed, path=db)
+    # Supplying a second corrupt row tests aggregation without another model
+    # fixture. The valid row remains tied to its actual saved revision.
+    assert [r["provider_event_id"] for r in current_native_forecasts([*saved, observed], as_of=now)] == ["202"]
+    warning, = (record for record in caplog.records if record.name == "tennis.fixture_availability")
+    assert warning.levelname == "WARNING"
+    assert warning.getMessage() == "Omitted 2 tennis forecasts with malformed context metadata"
+    expected = json.loads(other["context_json"])["context_model"]["reference"]
+    for reader in (tennis_model_signals, tennis_signals):
+        survivor, = reader(predictions, today="2026-09-09", now=now)
+        assert survivor.provider_event_id == "202"
+        assert survivor.context_ref.to_dict() == expected
+    survivor, = adapt_tennis_shadow(predictions, as_of=now)
+    assert survivor.snapshot.context_ref.to_dict() == expected
     assert (db.read_bytes(), predictions.read_bytes()) == before
 
 

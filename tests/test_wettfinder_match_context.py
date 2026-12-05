@@ -95,10 +95,17 @@ def test_rank_by_match_signal_not_probability_price_or_input_position():
             assert [c.key for c in repriced.featured] == [alternative.key, btts.key]
 
 
-def test_normal_wettfinder_does_not_inherit_daily3_probability_floor():
-    signal = _priced_football(probability=.60, variants=(.60, .54, .78))
-    assert daily3_choices([signal], now=NOW) == ()
-    assert [c.key for c in catalog([signal]).featured] == [signal.key]
+@pytest.mark.parametrize('odds,doublebet_visible', [(1.80, True), (2.21, False)])
+def test_normal_wettfinder_is_independent_of_doublebet_odds_band(odds, doublebet_visible):
+    from test_publication_odds_floor import priced
+
+    # Doublebet has no probability floor; its separate odds band must not
+    # admit or block a statistically supported Wettfinder highlight.
+    signal = priced(football(probability=.60, variants=(.60, .54, .78)), (odds,) * 3)
+    assert [choice.signal.key for choice in daily3_choices([signal], now=NOW)] == (
+        [signal.key] if doublebet_visible else []
+    )
+    assert [card.key for card in catalog([signal]).featured] == [signal.key]
 
 
 def test_form_interest_cannot_reverse_modal_result_or_conflicting_double_chance():

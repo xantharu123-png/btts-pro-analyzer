@@ -114,6 +114,19 @@ jobs:
           -k 'disagreeing_frozen_fixture_ids or agreeing_legacy_alias or malformed_ft_scores or valid_zero_zero_ft or all_football_markets'
           -q
 
+      - name: Regressionen für Quellzuordnung, Spielkarten und Release-Vertrag
+        run: >
+          python -m pytest -q
+          tests/test_context_updater_repair.py::test_frozen_reviewed_preflight_algorithms_are_copied_without_drift
+          tests/test_foundation.py::CrossSportMathTests::test_basketball_upcoming_scan_covers_every_selected_day
+          tests/test_hockey_daily_source.py::test_default_daily_hockey_hook_uses_both_sources_once_and_keeps_native_publications
+          tests/test_team_sport_prices.py::test_forecast_consumer_reuses_exact_cached_price_without_network
+          tests/test_shared_quote_observations.py::test_active_15k_model_surface_obeys_bound_leg_floor_before_slot_selection
+          tests/test_shared_quote_observations.py::test_price_only_refresh_evaluates_at_completion_not_batch_start
+          tests/test_wettfinder_match_context.py::test_normal_wettfinder_is_independent_of_doublebet_odds_band
+          tests/test_tennis_consumer_binding.py
+          tests/test_football_compound_publication.py
+
   # Audit 25.10.2026 D5: beide Ausfälle vom 25.10. waren Regressionen der Produktionspolicy
   # `floor`, die Suiten liefen aber nur unter `gate` (tests/conftest.py). Lader, Publikation,
   # Daily3, 15K und Karte laufen deshalb bei jedem Push unter beiden Preisregeln; Tests, die nur

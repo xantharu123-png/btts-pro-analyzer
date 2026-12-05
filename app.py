@@ -455,10 +455,9 @@ _WETTFINDER_RISK_ROW_EXTRA = """
             padding-top: 0;
         }
 
-        /* The detail block under the rows: spacing and drawer like the RisikoBet detail, always one column. */
+        /* Keep the two closed disclosure controls grouped at the top of each game. */
         [class*="st-key-wettfinder_game_details_"] {
-            margin-top: auto;
-            padding-top: 0.75rem;
+            min-width: 0;
         }
 
         [class*="st-key-wettfinder_game_details_"] [data-testid="stExpander"] {
@@ -4877,12 +4876,12 @@ def _render_wettfinder_game(group, row_by_key, featured_keys, *, compound_record
     """Keep the first ranked market open; group alternative tips in one drawer."""
     suffix = _wettfinder_game_key(group).removeprefix('wettfinder_v2_game_')
 
-    def render_market(card, *, primary=False):
+    def render_market(card):
         signal, card = row_by_key[card.key]
         with st.container(key=f'wettfinder_v2_game_market_{card.manual_quote_key}'):
             st.markdown(render_wettfinder_row_html(
                 card, competition=getattr(signal, 'competition', None) or card.competition,
-                featured=card.key in featured_keys, show_context=primary,
+                featured=card.key in featured_keys, show_context=False,
             ), unsafe_allow_html=True)
             if signal is not None and not card.display_only:
                 render_tip_bookmark(
@@ -4894,46 +4893,49 @@ def _render_wettfinder_game(group, row_by_key, featured_keys, *, compound_record
     first, *alternatives = group.cards
     display_lead = group.visible_lead if group.lead is not None else first
     with st.container(key=f'wettfinder_game_row_{suffix}'):
-        render_market(first, primary=True)
+        render_market(first)
         if alternatives:
             with st.expander(f'Weitere Tipps ({len(alternatives)})', expanded=False,
                              key=f'wettfinder_game_alternatives_{suffix}'):
                 for card in alternatives:
                     render_market(card)
-        if first.compact_analysis is not None:
-            _render_wettfinder_game_details(first, suffix)
+        compound_html = ''
         if compound_records and display_lead is not None and display_lead.sport == 'Fußball':
             from football_compound_publication import compound_fixture_identity, render_football_compound_html
             packet = compound_records.get(compound_fixture_identity(vars(display_lead)))
             if packet is not None and packet['model_version'] == display_lead.model_version:
-                html = render_football_compound_html(packet)
-                if html:
-                    st.markdown(html, unsafe_allow_html=True)
+                compound_html = render_football_compound_html(packet)
+        _render_wettfinder_game_details(first, suffix, compound_html=compound_html)
 
 
-def _render_wettfinder_game_details(card, suffix: str) -> None:
-    """The RisikoBet detail order for one Wettfinder game: goal table, result lines, analysis drawer."""
+def _render_wettfinder_game_details(card, suffix: str, *, compound_html: str = '') -> None:
+    """One closed analysis surface for match evidence and the model-only compound table."""
     from forecast_compact import compact_analysis_alerts, compact_analysis_lines, compact_form_lines
     from sports_form import render_goal_history_html
 
     compact = card.compact_analysis
+    history_html = (render_goal_history_html(compact.forms, instance_key=card.key)
+                    if compact is not None and compact.football_goal_history else '')
+    form_lines = compact_form_lines(compact) if compact is not None else ()
+    alerts = compact_analysis_alerts(compact) if compact is not None else ()
+    lines = compact_analysis_lines(compact) if compact is not None else ()
+    context = card.context_label if card.context_label != 'ausstehend' else ''
+    if not any((history_html, form_lines, alerts, lines, context, compound_html)):
+        return
     with st.container(key=f'wettfinder_game_details_{suffix}'):
-        if compact.football_goal_history:
-            history_html = render_goal_history_html(compact.forms, instance_key=card.key)
+        with st.expander('Analyse anzeigen', expanded=False, key=f'wettfinder_game_analysis_{suffix}'):
             if history_html:
                 st.markdown(history_html, unsafe_allow_html=True)
-        for line in compact_form_lines(compact):
-            st.caption(plain_markdown(line), unsafe_allow_html=False)
-        alerts = compact_analysis_alerts(compact)
-        if alerts:
-            st.caption(plain_markdown(' · '.join(alerts)), unsafe_allow_html=False)
-        lines = compact_analysis_lines(compact)
-        # No empty drawer: a game without facts or known results shows none.
-        if lines:
-            with st.expander('Analyse anzeigen', expanded=False, key=f'wettfinder_game_analysis_{suffix}'):
-                # One element for the whole drawer, one paragraph per line: Streamlit also builds and sends
-                # the content of closed drawers on every rerun.
+            for line in form_lines:
+                st.caption(plain_markdown(line), unsafe_allow_html=False)
+            if alerts:
+                st.caption(plain_markdown(' · '.join(alerts)), unsafe_allow_html=False)
+            if context:
+                st.markdown(plain_markdown(f'Kontext: {context}'))
+            if lines:
                 st.markdown('\n\n'.join(plain_markdown(line) for line in lines))
+            if compound_html:
+                st.markdown(compound_html, unsafe_allow_html=True)
 
 
 def _render_wettfinder_games(catalog, row_by_key, *, sport_filter: str, sort_mode=START_TIME, page_view=None,

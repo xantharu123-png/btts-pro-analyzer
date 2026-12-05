@@ -2027,43 +2027,36 @@ class CrossSportMathTests(unittest.TestCase):
         self.assertEqual([game["gameCode"] for game in nearby], [1])
 
     def test_basketball_upcoming_scan_covers_every_selected_day(self):
-        scanner = BasketballScanner.__new__(BasketballScanner)
-        scanner.nba_headers = {"User-Agent": "test"}
-        scanner.espn_nba_url = "https://espn.test/nba"
-        scanner.espn_euroleague_url = "https://espn.test/euroleague"
-        scanner.errors = {}
+        scanner = BasketballScanner()
 
-        def response_for(day, game_id):
-            response = Mock(status_code=200)
-            response.json.return_value = {
-                "events": [{
-                    "id": f"event-{game_id}",
-                    "date": f"{day}T19:00:00Z",
-                    "competitions": [{
-                        "id": game_id,
-                        "date": f"{day}T19:00:00Z",
-                        "status": {"type": {"state": "pre"}},
-                        "competitors": [
-                            {
-                                "homeAway": "home",
-                                "team": {"abbreviation": f"H{game_id}"},
-                            },
-                            {
-                                "homeAway": "away",
-                                "team": {"abbreviation": f"A{game_id}"},
-                            },
-                        ],
-                    }],
+        def event_at(starts_at, game_id):
+            return {
+                "id": str(game_id),
+                "date": starts_at,
+                "competitions": [{
+                    "id": str(game_id),
+                    "date": starts_at,
+                    "status": {"type": {"state": "pre"}},
+                    "competitors": [
+                        {"homeAway": "home", "team": {"id": "10", "abbreviation": "BOS"}},
+                        {"homeAway": "away", "team": {"id": "20", "abbreviation": "NYK"}},
+                    ],
                 }],
             }
-            return response
+
+        # ESPN returns a single American-date range, including the prior date
+        # and games on either side of the requested Zürich date window.
+        day_one = event_at("2030-01-01T03:00:00Z", 1)  # 22:00 New York on Dec 31.
+        day_two = event_at("2030-01-02T19:00:00Z", 2)
+        response = Mock(status_code=200, history=[])
+        response.json.return_value = {"season": {"year": 2030}, "events": [
+            event_at("2030-01-02T23:00:00Z", 3), day_two, day_one,
+            event_at("2029-12-31T22:59:59Z", 4), day_one,
+        ]}
 
         with patch(
             "scanners.basketball_scanner.requests.get",
-            side_effect=[
-                response_for("2030-01-01", 1),
-                response_for("2030-01-02", 2),
-            ],
+            return_value=response,
         ) as get:
             games = scanner.get_upcoming_games(
                 "NBA",
@@ -2071,12 +2064,14 @@ class CrossSportMathTests(unittest.TestCase):
                 date(2030, 1, 2),
             )
 
-        self.assertEqual([game["game_id"] for game in games], [1, 2])
+        self.assertEqual([game["game_id"] for game in games], ["1", "2"])
         self.assertTrue(all(game["status"] == "upcoming" for game in games))
-        self.assertEqual(get.call_count, 2)
+        self.assertTrue(all((game["home_team_id"], game["away_team_id"]) == ("10", "20") for game in games))
+        get.assert_called_once()
+        self.assertEqual(get.call_args.args, ("https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",))
         self.assertEqual(
-            [call.kwargs["params"]["dates"] for call in get.call_args_list],
-            ["20300101", "20300102"],
+            get.call_args.kwargs["params"],
+            {"dates": "20291231-20300102", "limit": 1000},
         )
 
     def test_euroleague_upcoming_scan_uses_official_schedule_shape(self):

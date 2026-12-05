@@ -6,6 +6,20 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 05.12.2026
 
+**Wettfinder-Karten und Alt-Regressionen:** Die Hauptauswahl bleibt offen;
+«Weitere Tipps» enthält die Alternativen. Kontext, Form, Hinweise und
+die Kombimarkt-Modellübersicht teilen sich «Analyse anzeigen». Kein Wechsel
+der Reihenfolge, Modellierung oder Quote. Die 14 auf `main` reproduzierten
+Tests prüfen wieder die geltenden Verträge für NBA-Zeitraum, Hockey- und
+Quotenzuordnung, 15K, Doublebet, Quoten-Abschlusszeit, Updater und Tennis.
+Die neue CI-Regression führt diese Fälle bei jedem PR aus. Im Tennis-Vorfilter
+werden beschädigte Modell-Metadaten pro Zeile zurückgehalten, ohne gültige
+Nachbarspiele zu verwerfen oder auf gerundete Werte zurückzufallen; das
+Journal protokolliert nur die Anzahl der verworfenen Zeilen.
+Kein Backup oder Extrascan; die Basketball-Nachprüfung bleibt am 06.12. um 04:45 CET.
+
+### Vorheriger Release #197
+
 **Wettfinder-Spielkarten:** Pro Spiel bleibt die erstplatzierte Auswahl
 sichtbar; die Alternativen samt Merken-Aktion stehen unter «Weitere Tipps».
 Modelle, Prüfregeln und die Reihenfolge der Spiele bleiben unverändert.

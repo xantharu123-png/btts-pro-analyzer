@@ -218,18 +218,36 @@ def test_request_failure_does_not_log_secret_or_repeat_each_ui_refresh(tmp_path)
 
 
 def test_forecast_consumer_reuses_exact_cached_price_without_network(tmp_path,monkeypatch):
+    import requests
+
     import ev_signal_sources as sources
-    from test_team_sport_forecasts import _signal_and_input
-    _,r=_signal_and_input()
-    q=prices.parse_game_quotes(odds(),[r],game(),fetched_at=NOW)[r['candidate_id']]
-    key=prices._key(r)
-    doc={'schema':1,'attempts':{},'quotes':{key:{'binding':list(prices._binding(r)), 'quote':replace(q,candidate_id=key).to_dict()}}}
-    (tmp_path/'team_sport_quotes.json').write_text(json.dumps(doc),encoding='utf-8')
-    rows=sources.automated_wettfinder_forecasts(tmp_path/'wettfinder_latest.json',now=NOW,
-        _loaded=({'model_candidates':[r]},NOW,[]))
-    assert len(rows)==1 and rows[0].reference_quote['best_odds'] == q.best_odds
-    assert rows[0].probability==r['probability']
-    assert rows[0].modeled_at==r['modeled_at']
+    from config_loader import AppConfig
+    from riskobet_domain import RiskRunSnapshot, RunStatus
+    from test_team_sport_forecasts import _snapshot
+    from wettfinder_automation import run_wettfinder
+
+    monkeypatch.setattr(requests.sessions.Session, 'request', lambda *_a, **_kw: pytest.fail('unexpected HTTP'))
+    run = RiskRunSnapshot(started_at=NOW, completed_at=NOW, status=RunStatus.COMPLETE, snapshots=(_snapshot(),))
+    path = tmp_path / 'wettfinder_latest.json'
+    publication = run_wettfinder(now=NOW, state_path=path, config=AppConfig(),
+        tennis_loader=lambda **kw: [], esports_loader=lambda **kw: [], riskobet_runner=lambda **kw: run)
+    assert publication['target_search_date'] == '2026-09-05'
+    original = {r['key']: r for r in publication['model_candidates']}
+    assert len(original) == 2
+    chosen = next(r for r in original.values() if r['selected_competitor'] == r['competitor_a'])
+    q = prices.parse_game_quotes(odds(), [chosen], game(), fetched_at=NOW)[chosen['candidate_id']]
+    key = prices._key(chosen)
+    doc = {'schema': 1, 'attempts': {}, 'quotes': {key: {
+        'binding': list(prices._binding(chosen)), 'quote': replace(q, candidate_id=key).to_dict(),
+    }}}
+    (tmp_path / 'team_sport_quotes.json').write_text(json.dumps(doc), encoding='utf-8')
+
+    signals = {signal.key: signal for signal in sources.automated_wettfinder_forecasts(path, now=NOW)}
+    assert signals.keys() == original.keys()
+    for candidate_key, signal in signals.items():
+        assert signal.probability == original[candidate_key]['probability']
+        assert signal.modeled_at == original[candidate_key]['modeled_at']
+        assert signal.reference_quote == (q.to_dict() if candidate_key == chosen['key'] else None)
 
 
 def test_real_model_card_and_riskobet_reuse_same_observation(tmp_path):
