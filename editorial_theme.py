@@ -76,6 +76,9 @@ button:focus-visible, summary:focus-visible {outline:3px solid #a67b00 !importan
 .st-key-wettfinder_v2_sports button:nth-child(7):before {border-radius:6px;box-shadow:inset 3px 0 0 0 currentColor;}
 .wf-section-heading, .wf-additional-heading {border:0 !important;margin:.3rem 0 !important;}
 .st-key-wettfinder_v2_page .wf-additional-heading h2 {font-family:inherit !important;font-size:1rem !important;letter-spacing:0 !important;padding:0;margin:0;}
+.st-key-wettfinder_v2_additional :is(.st-key-wettfinder_pager_top,.st-key-wettfinder_pager_bottom)[data-testid="stHorizontalBlock"] {flex-direction:row !important;gap:.25rem !important;flex-wrap:wrap;align-items:center;}
+.st-key-wettfinder_v2_additional :is(.st-key-wettfinder_pager_top,.st-key-wettfinder_pager_bottom) [data-testid="stButton"] button {min-width:2.25rem;min-height:2.5rem;padding:.25rem .45rem;}
+.st-key-wettfinder_v2_additional :is(.st-key-wettfinder_pager_top,.st-key-wettfinder_pager_bottom) button[data-testid="stBaseButton-primary"]:disabled {background:var(--bb-green);border-color:var(--bb-green);color:#fff;opacity:1;}
 /* Closed events stay compact native disclosure rows; no detached market cards. */
 [class*="st-key-wettfinder_v2_game_"] [data-testid="stExpander"] {border:1px solid var(--bb-line) !important;border-radius:7px !important;background:var(--bb-surface) !important;overflow:visible;}
 [class*="st-key-wettfinder_v2_game_"] [data-testid="stExpander"]>details>summary {min-height:48px;padding:.45rem .9rem !important;color:var(--bb-ink) !important;background:transparent !important;}

@@ -975,7 +975,9 @@ def test_production_renderer_pages_20_complete_games_without_splitting_markets(m
         return original_render(card, **kwargs)
     monkeypatch.setattr(app, 'render_wettfinder_row_html', record_render)
     for page in (1, 2, 3):
-        recording = _RecordingStreamlit(widget_values={'wettfinder_games_page_Alle_3': page})
+        recording = _RecordingStreamlit(
+            session_state={'_wettfinder_pages_saved': {'wettfinder_games_page_Alle_3': page}},
+        )
         monkeypatch.setattr(app, 'st', recording)
         before = len(seen)
         app._render_wettfinder_games(catalog, row_by_key, sport_filter='Alle')
@@ -985,7 +987,9 @@ def test_production_renderer_pages_20_complete_games_without_splitting_markets(m
         assert [label for label, _ in recording.expanders if label != 'Analyse anzeigen'] == [
             'Weitere Tipps (2)'] * len(games)
         assert len(seen) - before == 3 * len(games)
-        assert recording.selectboxes[0][1] == (1, 2, 3)
+        assert not recording.selectboxes
+        assert recording.containers.index('wettfinder_pager_top') < recording.containers.index('wettfinder_game_grid')
+        assert recording.containers.index('wettfinder_pager_bottom') > recording.containers.index(games[-1])
     assert groups_per_page == [20, 20, 1]
     assert seen == [card.key for card in cards]
     assert len(set(seen)) == 123

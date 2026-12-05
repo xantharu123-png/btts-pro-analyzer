@@ -202,6 +202,43 @@ def _shown_games(ui):
             for block in ui.markdown if 'class="rb-row wf-rb-row"' in block.value]
 
 
+def test_pager_buttons_above_and_below_share_the_displayed_page():
+    ui = AppTest.from_function(_render_game_blocks_for_test, args=(41, ())).run(timeout=30)
+
+    def button(position, name):
+        return ui.button(key=f'wettfinder_games_page_Alle_3_{position}_{name}')
+
+    def check_page(page, games):
+        assert not ui.exception
+        assert not any(box.label == 'Spiele – Seite' for box in ui.selectbox)
+        assert _shown_games(ui) == games
+        for position in ('top', 'bottom'):
+            assert button(position, f'number_{page}').proto.disabled
+            assert button(position, 'first').proto.disabled == (page == 1)
+            assert button(position, 'previous').proto.disabled == (page == 1)
+            assert button(position, 'next').proto.disabled == (page == 3)
+            assert button(position, 'last').proto.disabled == (page == 3)
+
+    check_page(1, list(range(1, 21)))
+    button('bottom', 'next').click().run(timeout=30)
+    check_page(2, list(range(21, 41)))
+    button('top', 'last').click().run(timeout=30)
+    check_page(3, [41])
+    button('bottom', 'previous').click().run(timeout=30)
+    check_page(2, list(range(21, 41)))
+    button('bottom', 'first').click().run(timeout=30)
+    check_page(1, list(range(1, 21)))
+    button('top', 'number_3').click().run(timeout=30)
+    check_page(3, [41])
+
+
+def test_single_page_needs_no_pager_controls():
+    ui = AppTest.from_function(_render_game_blocks_for_test, args=(20, ())).run(timeout=30)
+    assert not ui.exception
+    assert _shown_games(ui) == list(range(1, 21))
+    assert not any((button.key or '').startswith('wettfinder_games_page_') for button in ui.button)
+
+
 def test_streamlit_declares_alternatives_closed_and_keeps_the_lead_outside():
     ui = AppTest.from_function(_render_game_blocks_for_test, args=(2, (), True)).run(timeout=30)
     assert not ui.exception
@@ -221,9 +258,9 @@ def test_streamlit_declares_alternatives_closed_and_keeps_the_lead_outside():
 def test_real_renderer_shows_every_visible_game_open_in_display_order(mode, page, count, expected_games):
     ui = AppTest.from_function(_render_game_blocks_for_test, args=(count, (4,)))
     ui.session_state['game_test_order'] = mode
-    if page == 2:
-        ui.session_state['wettfinder_games_page_Alle_2'] = 2
     ui.run(timeout=30)
+    if page == 2:
+        ui.button(key='wettfinder_games_page_Alle_2_top_number_2').click().run(timeout=30)
     assert not ui.exception
     assert {block.label for block in ui.expander} <= {'Analyse anzeigen'}
     assert _shown_games(ui) == expected_games
