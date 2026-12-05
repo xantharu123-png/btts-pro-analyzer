@@ -6,6 +6,15 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 05.12.2026
 
+**Live-Ticker: Messwerte für den Backtest.** Reguläre Live-Detailpakete
+liefern pro Team Schüsse, Schüsse aufs Tor und Ecken mit Spielminute.
+Das separate begrenzte Forschungsarchiv verknüpft dazu belegte reguläre
+Endstände und Endecken aus dem Ticker oder der ohnehin laufenden Abrechnung.
+Keine neuen API-Aufrufe, kein neuer Timer, keine Änderung an den Live-Tipps.
+[Vorab festgelegte Prüfung](docs/audits/2026-12-05-live-tore-ecken-datenerfassung.md).
+
+### Vorheriger Release #200
+
 **Wettfinder: NHL-Klarnamen.** Spieltitel und Siegerauswahl verwenden die
 ausgeschriebenen Teamnamen, wenn die native NHL-Team-ID und das Kürzel im
 geprüften Identitätskatalog übereinstimmen. Modellwerte, Quoten und Belege
