@@ -1261,7 +1261,26 @@ def render_wettfinder_row_html(card: WettfinderCard, *, competition: object = No
     compact = card.compact_analysis
     basis = _clean_text(compact.summary if compact is not None else card.analysis_basis, "")
     caution = _clean_text(card.analysis_caution, "")
+    event_label = card.event_label
     selection = card.display_selection or card.selection
+    first, second = card.competitor_a, card.competitor_b
+    if _token(card.sport) in {"eishockey", "ice_hockey"} and first and second and first != second:
+        from sports_identity_media import participant_display_name
+
+        # The ordinary list has no logo header. Use the same reviewed NHL
+        # identities for its visible labels without rewriting the card.
+        display_first, display_second = (
+            participant_display_name("ice_hockey", name, team_id=team_id,
+                fixture_source=card.fixture_source, competition=card.competition or competition_text)
+            for name, team_id in ((first, card.competitor_a_id), (second, card.competitor_b_id))
+        )
+        if event_label == f"{first} vs {second}":
+            event_label = f"{display_first} vs {display_second}"
+        if selection == card.selected_competitor:
+            if selection == first:
+                selection = display_first
+            elif selection == second:
+                selection = display_second
     market_markup = f"<span>{escape(card.market)}</span>" if card.market and card.market != selection else ""
     # Catalog highlights get no visible quality badge (like the editorial cards); only a data attribute.
     reasons = ""
@@ -1274,10 +1293,10 @@ def render_wettfinder_row_html(card: WettfinderCard, *, competition: object = No
     return (
         f'<article class="rb-row wf-rb-row" data-key="{escape(card.key, quote=True)}" '
         + ('data-featured="true" ' if featured else '')
-        + f'aria-label="Modellprognose für {escape(card.event_label, quote=True)}">'
+        + f'aria-label="Modellprognose für {escape(event_label, quote=True)}">'
         '<div class="rb-row-event">'
         f'<span class="rb-row-meta">{escape(meta)}</span>'
-        f"<strong>{escape(card.event_label)}</strong></div>"
+        f"<strong>{escape(event_label)}</strong></div>"
         '<div class="rb-row-pick">'
         f"{market_markup}<strong>{escape(selection)}</strong></div>"
         '<div class="rb-row-probabilities"><span>Modell <strong>'

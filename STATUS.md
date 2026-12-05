@@ -6,6 +6,18 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 05.12.2026
 
+**Wettfinder: NHL-Klarnamen.** Spieltitel und Siegerauswahl verwenden die
+ausgeschriebenen Teamnamen, wenn die native NHL-Team-ID und das Kürzel im
+geprüften Identitätskatalog übereinstimmen. Modellwerte, Quoten und Belege
+bleiben unverändert.
+
+**Live-Modelle (Offline-Prüfung):** Die Rechenproben für Tore aus Schüssen
+und Schüssen aufs Tor sowie für Ecken aus Eckballtempo und Restzeit bestehen
+synthetische Tests. Im geprüften Produktionsarchiv gab es für beide Modelle
+keine geeigneten Paare aus Live-Messung und Endergebnis; keine Aktivierung.
+
+### Wettfinder-Seitennavigation
+
 **Wettfinder-Seitennavigation:** Bei mehreren
 Seiten stehen die Seitenzahlen und Sprünge zur ersten, vorherigen, nächsten und
 letzten Seite synchron ober- und unterhalb der Spiele. Das Seiten-Dropdown

@@ -1,12 +1,13 @@
 """Owner 15.11.2026: the Wettfinder game list in the RisikoBet look („ganz wie RisikoBet“)."""
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 import app
 from test_wettfinder_game_groups import card
 from test_workflow_integrity import _RecordingStreamlit
-from wettfinder_surface import format_probability, render_wettfinder_row_html
+from wettfinder_surface import WettfinderFixtureGroup, format_probability, render_wettfinder_row_html
 
 
 def test_row_shows_sport_league_kickoff_pick_model_and_reasons_like_risikobet():
@@ -29,6 +30,58 @@ def test_row_without_league_or_reasons_keeps_a_clean_head():
     meta = html.split('<span class="rb-row-meta">')[1].split('</span>')[0]
     assert meta == f'{c.sport} · {c.scheduled_start_label}'
     assert '<div class="rb-row-reasons"></div>' in html
+
+
+def _nhl_card(home, away, home_id, away_id, picked):
+    return replace(card(), sport='Eishockey', fixture_source='NHL', fixture_id=None,
+        provider_event_id='2026020412', home_team=None, away_team=None, home_team_id=None, away_team_id=None,
+        competitor_a=home, competitor_b=away, selected_competitor=picked,
+        competitor_a_id=str(home_id), competitor_b_id=str(away_id),
+        event_label=f'{home} vs {away}', market='Sieger inklusive Verlängerung und Penaltyschießen',
+        market_key='H2H', selection=picked, display_selection=None, compact_analysis=None, display_only=True)
+
+
+@pytest.mark.parametrize('home,away,home_id,away_id,picked,match_name,pick_name', [
+    ('CGY', 'WSH', 20, 15, 'WSH', 'Calgary Flames vs Washington Capitals', 'Washington Capitals'),
+    ('OTT', 'TBL', 9, 14, 'OTT', 'Ottawa Senators vs Tampa Bay Lightning', 'Ottawa Senators'),
+])
+def test_nhl_game_rows_show_full_names_for_match_and_winner(monkeypatch, home, away, home_id, away_id,
+                                                       picked, match_name, pick_name):
+    lead = _nhl_card(home, away, home_id, away_id, picked)
+    alternative = replace(lead, key='alt-total', manual_quote_key='alt-total',
+                          market='Gesamttore', market_key='OVER_5_5',
+                          selection='Über 5,5', selected_competitor=None)
+    group = WettfinderFixtureGroup('nhl-fixture', lead.event_label, (lead, alternative))
+    recording = _RecordingStreamlit()
+    monkeypatch.setattr(app, 'st', recording)
+    signal = SimpleNamespace(competition='NHL')
+    app._render_wettfinder_game(group, {c.key: (signal, c) for c in group.cards}, set())
+    (lead_html, lead_context), (alt_html, alt_context) = [
+        (markup, context) for markup, _kwargs, context in recording.markdown_calls if 'wf-rb-row' in markup]
+
+    assert f'<strong>{match_name}</strong>' in lead_html
+    assert f'<strong>{match_name}</strong>' in alt_html
+    assert f'aria-label="Modellprognose für {match_name}"' in lead_html
+    assert f'<strong>{pick_name}</strong></div>' in lead_html
+    assert '<strong>Über 5,5</strong></div>' in alt_html
+    assert ('expander', 'Weitere Tipps (1)') not in lead_context
+    assert ('expander', 'Weitere Tipps (1)') in alt_context
+    assert lead.event_label == f'{home} vs {away}'
+    assert lead.selection == lead.selected_competitor == picked
+
+
+@pytest.mark.parametrize('changes,competition,match_name,pick_name', [
+    ({'fixture_source': 'API-Hockey'}, 'NHL', 'CGY vs WSH', 'WSH'),
+    ({}, 'DEL', 'CGY vs WSH', 'WSH'),
+    ({'competitor_b_id': 'nhl:ice_hockey:team:14'}, 'NHL', 'Calgary Flames vs WSH', 'WSH'),
+    ({'competitor_b_id': None}, 'NHL', 'Calgary Flames vs WSH', 'WSH'),
+    ({'selected_competitor': 'CGY'}, 'NHL', 'Calgary Flames vs Washington Capitals', 'WSH'),
+])
+def test_nhl_row_keeps_unbound_or_foreign_participant_labels(changes, competition, match_name, pick_name):
+    c = replace(_nhl_card('CGY', 'WSH', 20, 15, 'WSH'), **changes)
+    html = render_wettfinder_row_html(c, competition=competition)
+    assert f'<strong>{match_name}</strong>' in html
+    assert f'<strong>{pick_name}</strong></div>' in html
 
 
 def test_caution_is_the_contra_line_and_highlights_get_no_visible_badge():
