@@ -143,7 +143,10 @@ def test_actual_ui_page_receipt_uses_filter_page_and_never_archives_tomorrow(mon
     app._render_automated_daily_selection()
     assert not history.read_tip_publications(tmp_path/'tips.db', surface='wettfinder_automatic_event_leads')
     # The opt-in view cannot replace the first record of actually shown standard leads.
-    ui = _RecordingStreamlit(widget_values={'wettfinder_overview_min_chance': 60, 'wettfinder_games_page_Alle_2': 2})
+    ui = _RecordingStreamlit(
+        widget_values={'wettfinder_overview_min_chance': 60},
+        session_state={'_wettfinder_pages_saved': {'wettfinder_games_page_Alle_2': 2}},
+    )
     monkeypatch.setattr(app, 'st', ui)
     app._render_automated_daily_selection()
     rows = history.read_tip_publications(tmp_path/'tips.db', surface='wettfinder_automatic_event_leads')
@@ -222,18 +225,19 @@ def test_real_streamlit_switch_remembers_category_and_pages_separately():
     from streamlit.testing.v1 import AppTest
 
     ui = AppTest.from_function(_render_page_for_test, args=(True,)).run(timeout=60)
-    ui.selectbox(key="wettfinder_games_page_Alle_2").select(2).run(timeout=60)
+    overview_page_key = "wettfinder_games_page_Alle_2"
+    ui.button(key=f"{overview_page_key}_top_number_2").click().run(timeout=60)
     ui.radio(key="wettfinder_market_view").set_value("Bester je Wettart").run(timeout=60)
     ui.selectbox(key="wettfinder_market_family").select("Tore Über/Unter").run(timeout=60)
     alt_page_key = "wettfinder_games_page_Alle_Tore Über/Unter_2"
-    assert ui.selectbox(key=alt_page_key).value == 1
-    ui.selectbox(key=alt_page_key).select(2).run(timeout=60)
+    assert ui.button(key=f"{alt_page_key}_top_number_1").proto.disabled
+    ui.button(key=f"{alt_page_key}_bottom_number_2").click().run(timeout=60)
     ui.radio(key="wettfinder_market_view").set_value("Übersicht").run(timeout=60)
     assert not ui.exception
-    assert ui.selectbox(key="wettfinder_games_page_Alle_2").value == 2
+    assert ui.button(key=f"{overview_page_key}_top_number_2").proto.disabled
     ui.radio(key="wettfinder_market_view").set_value("Bester je Wettart").run(timeout=60)
     assert ui.selectbox(key="wettfinder_market_family").value == "Tore Über/Unter"
-    assert ui.selectbox(key=alt_page_key).value == 2
+    assert ui.button(key=f"{alt_page_key}_top_number_2").proto.disabled
 
 
 def _shown_games(ui):

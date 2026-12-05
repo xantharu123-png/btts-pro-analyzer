@@ -19,7 +19,7 @@ def _selection(game_id='DE:39:2030:101', *, home='Nordstadt', league='Bundesliga
 
 
 def _render(monkeypatch, selections, *, filters=None, normal=(), previews=(), instant=NOW, status=True,
-            archive_error=None):
+            archive_error=None, session_state=None):
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -48,7 +48,7 @@ def _render(monkeypatch, selections, *, filters=None, normal=(), previews=(), in
         exposure.append((tuple(model.event_id for model in shown), as_of))
 
     sliders, timers, receipts, bookmarks, rails, exposure = {}, [], [], [], [], []
-    ui = UI(widget_values=filters)
+    ui = UI(widget_values=filters, session_state=session_state)
     monkeypatch.setattr(app, 'st', ui)
     monkeypatch.setattr(app, 'datetime', Clock)
     monkeypatch.setattr(app, 'automated_wettfinder_snapshot',
@@ -159,7 +159,8 @@ def test_model_only_handball_remains_visible_until_kickoff_without_a_quote(monke
 def test_only_the_rendered_handball_page_is_recorded(monkeypatch):
     monkeypatch.setattr(app, 'WETTFINDER_GAMES_PER_PAGE', 1)
     page = _render(monkeypatch, [_selection(), _selection('DK:42:2030:99', home='Weststadt', start_minutes=50)],
-                   filters={'wettfinder_automatic_sport_v2': 'Handball', 'wettfinder_games_page_Handball_2': 2})
+                   filters={'wettfinder_automatic_sport_v2': 'Handball'},
+                   session_state={'_wettfinder_pages_saved': {'wettfinder_games_page_Handball_2': 2}})
     assert 'Weststadt' in page.html and 'Nordstadt' not in page.html
     assert page.exposure == [(('DK:42:2030:99',), NOW)]
 

@@ -6,6 +6,13 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 05.12.2026
 
+**Wettfinder-Seitennavigation:** Bei mehreren
+Seiten stehen die Seitenzahlen und Sprünge zur ersten, vorherigen, nächsten und
+letzten Seite synchron ober- und unterhalb der Spiele. Das Seiten-Dropdown
+entfällt. Spielreihenfolge, Kartengruppierung und Preisregeln bleiben unverändert.
+
+### Vorheriger Release #198
+
 **Wettfinder-Karten und Alt-Regressionen:** Die Hauptauswahl bleibt offen;
 «Weitere Tipps» enthält die Alternativen. Kontext, Form, Hinweise und
 die Kombimarkt-Modellübersicht teilen sich «Analyse anzeigen». Kein Wechsel

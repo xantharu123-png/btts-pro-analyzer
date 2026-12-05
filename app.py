@@ -4938,6 +4938,27 @@ def _render_wettfinder_game_details(card, suffix: str, *, compound_html: str = '
                 st.markdown(compound_html, unsafe_allow_html=True)
 
 
+def _render_wettfinder_pager(page, pages, page_key, page_store, position):
+    # Button callbacks run before the next render, including for the lower bar.
+    def button(action, label, help_text, target, *, current=False):
+        st.button(label, key=f'{page_key}_{position}_{action}', help=help_text,
+                  disabled=target == page, type='primary' if current else 'secondary',
+                  on_click=page_store.__setitem__, args=(page_key, target))
+
+    first_number = max(1, min(page - 2, pages - 4))
+    with st.container(key=f'wettfinder_pager_{position}', horizontal=True, gap='xxsmall',
+                      horizontal_alignment='center', vertical_alignment='center'):
+        button('first', '«', 'Erste Seite', 1)
+        button('previous', '‹', 'Vorherige Seite', max(1, page - 1))
+        for number in range(first_number, min(first_number + 4, pages) + 1):
+            button(f'number_{number}', str(number),
+                   f'Aktuelle Seite {number} von {pages}' if number == page else f'Seite {number} von {pages}',
+                   number, current=number == page)
+        button('next', '›', 'Nächste Seite', min(pages, page + 1))
+        button('last', '»', 'Letzte Seite', pages)
+        st.caption(f'Seite {page} von {pages}')
+
+
 def _render_wettfinder_games(catalog, row_by_key, *, sport_filter: str, sort_mode=START_TIME, page_view=None,
                             compound_records=None, shown_card_keys=None):
     featured_keys = {card.key for card in catalog.featured}
@@ -4956,12 +4977,12 @@ def _render_wettfinder_games(catalog, row_by_key, *, sport_filter: str, sort_mod
             page = 1
             if pages > 1:
                 page_key = f'wettfinder_games_page_{page_scope}_{pages}'
-                # Streamlit removes widget state when switching views. Retain
-                # the page separately without sharing a page between filters.
+                # Retain navigation per view even when its buttons are not rendered.
                 page_store = st.session_state.setdefault('_wettfinder_pages_saved', {})
-                page = st.selectbox('Spiele – Seite', list(range(1, pages + 1)),
-                                    index=page_store.get(page_key, 1) - 1, key=page_key)
-                page_store[page_key] = page
+                saved_page = page_store.get(page_key, 1)
+                if type(saved_page) is int and 1 <= saved_page <= pages:
+                    page = saved_page
+                _render_wettfinder_pager(page, pages, page_key, page_store, 'top')
             first = (page - 1) * page_size
             if pages > 1:
                 st.caption(f'{first + 1}–{min(first + page_size, len(groups))} von {len(groups)} Spielen')
@@ -4975,6 +4996,8 @@ def _render_wettfinder_games(catalog, row_by_key, *, sport_filter: str, sort_mod
                         with columns[position]:
                             _render_wettfinder_game(group, row_by_key, featured_keys,
                                 **({'compound_records': compound_records} if compound_records else {}))
+            if pages > 1:
+                _render_wettfinder_pager(page, pages, page_key, page_store, 'bottom')
             if shown_card_keys is not None:
                 # Only rows visible without opening a drawer are default exposures.
                 # The Handball model reader publishes one card per game.
