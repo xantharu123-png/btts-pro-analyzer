@@ -228,6 +228,8 @@ class BasketballScanner:
                 })
         if errors:
             self.errors['euroleague_schedule'] = '; '.join(errors[:4])
+            logger.warning("Basketball EuroLeague schedule %s–%s: %s",
+                           start_date, end_date, self.errors['euroleague_schedule'])
         else:
             self.errors.pop('euroleague_schedule', None)
         return games
@@ -285,6 +287,8 @@ class BasketballScanner:
                 games.append(parsed)
         if errors:
             self.errors[error_key] = "; ".join(errors[:4])
+            logger.warning("Basketball ESPN %s schedule %s–%s: %s",
+                           league, start_date, end_date, self.errors[error_key])
         else:
             self.errors.pop(error_key, None)
         return games

@@ -87,6 +87,24 @@ def test_nba_schedule_http400_falls_back_only_to_the_overlapping_public_days(mon
     assert "nba_schedule" not in scanner.errors
 
 
+def test_basketball_schedule_failures_keep_provider_and_status_in_service_log(monkeypatch, caplog):
+    calls = []
+
+    def fetch(url, **_kwargs):
+        calls.append(url)
+        status = 403 if url.endswith("/basketball/nba/scoreboard") else 429
+        return SimpleNamespace(status_code=status, text="private provider response")
+
+    monkeypatch.setattr(basketball_scanner.requests, "get", fetch)
+    scanner = basketball_scanner.BasketballScanner()
+    day = date(2026, 12, 5)
+    assert scanner.get_upcoming_games("All", day, day) == []
+    assert len(calls) == 2
+    assert "ESPN" in caplog.text and "HTTP 403" in caplog.text
+    assert "EuroLeague" in caplog.text and "HTTP 429" in caplog.text
+    assert "private provider response" not in caplog.text
+
+
 def test_espn_single_day_history_must_bind_to_exact_native_day():
     import pytest
     from context_models.contracts import ContextContractError
