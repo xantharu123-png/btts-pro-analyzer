@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -86,6 +88,135 @@ def test_all_football_markets_settle_from_one_event_and_statistics_observation(t
     assert summary["operational_error_count"] == 0
     assert len(provider.calls) == 2
     assert evidence.build_quality_report(db, as_of=NOW)["groups"][0]["scored"] == 1
+
+
+@pytest.mark.parametrize("with_count_market", [False, True])
+def test_live_archive_reuses_existing_native_receipts_once_at_actual_receipt_time(
+    tmp_path, monkeypatch, with_count_market,
+):
+    import forecast_evidence_settlement as settlement
+
+    db = tmp_path / "evidence.db"
+    rows = [football_row(), {**football_row(market="DC_12"), "event_identity": "football:api-football:1"}]
+    if with_count_market:
+        rows += [football_row(market="CORNERS_OVER_7_5"),
+                 {**football_row(market="CORNERS_OVER_8_5"), "event_identity": "football:api-football:1"}]
+    record(db, monkeypatch, rows)
+    clock = [NOW]
+    detail_at = NOW + timedelta(seconds=2)
+    statistics_at = NOW + timedelta(seconds=5)
+    monkeypatch.setattr(evidence, "_now", lambda: clock[0])
+    monkeypatch.setattr(settlement, "datetime", SimpleNamespace(now=lambda tz: clock[0]))
+    inline = [{"team": {"id": 10}, "statistics": [{"type": "Corner Kicks", "value": 6}]},
+              {"team": {"id": 20}, "statistics": [{"type": "Corner Kicks", "value": 2}]}]
+
+    class ReceiptProvider(FootballProvider):
+        def details_by_fixture(self, ids):
+            details = super().details_by_fixture(ids)
+            details[1]["statistics"] = inline
+            clock[0] = detail_at
+            return details
+
+        def statistics_by_fixture(self, fixture_id):
+            statistics = super().statistics_by_fixture(fixture_id)
+            clock[0] = statistics_at
+            return statistics
+
+    observed = []
+
+    def archive(fixture, received_at, *, statistics=None):
+        observed.append((fixture["fixture"]["id"], fixture["fixture"]["status"]["short"],
+                         fixture["statistics"], received_at, statistics))
+
+    monkeypatch.setitem(sys.modules, "live_stat_archive", SimpleNamespace(record_terminal_fixture=archive))
+    provider = ReceiptProvider()
+    summary = settlement.run_forecast_evidence_settlements(db_path=db, football_provider=provider)
+
+    assert summary["terminal_results"] == len(rows)
+    assert summary["errors"] == []
+    assert provider.calls == [("details", (1,))] + ([("statistics", 1)] if with_count_market else [])
+    expected = [(1, "FT", inline, detail_at, None)]
+    if with_count_market:
+        dedicated = [{"team": {"id": 10}, "statistics": [{"type": "Corner Kicks", "value": 6},
+                      {"type": "Yellow Cards", "value": 1}]},
+                     {"team": {"id": 20}, "statistics": [{"type": "Corner Kicks", "value": 2},
+                      {"type": "Yellow Cards", "value": 3}]}]
+        expected.append((1, "FT", inline, statistics_at, dedicated))
+    assert observed == expected
+
+
+@pytest.mark.parametrize("status,forecast_exists", [("FT", False), ("AET", True), ("PEN", True)])
+def test_live_archive_does_not_add_fixtures_or_relax_fulltime_status(
+    tmp_path, monkeypatch, status, forecast_exists,
+):
+    db = tmp_path / "evidence.db"
+    if forecast_exists:
+        record(db, monkeypatch, [football_row()])
+    archive_calls = []
+    monkeypatch.setitem(sys.modules, "live_stat_archive", SimpleNamespace(
+        record_terminal_fixture=lambda *args, **kwargs: archive_calls.append(args),
+    ))
+    provider = FootballProvider(status=status)
+
+    summary = run(db, football_provider=provider)
+
+    assert archive_calls == []
+    assert provider.calls == ([("details", (1,))] if forecast_exists else [])
+    assert summary["terminal_results"] == int(forecast_exists)
+
+
+def test_live_archive_storage_failure_leaves_public_settlement_untouched(tmp_path, monkeypatch):
+    db = tmp_path / "evidence.db"
+    record(db, monkeypatch, [football_row(), football_row(market="CORNERS_OVER_7_5")])
+    attempts = []
+
+    def unavailable(fixture, received_at, *, statistics=None):
+        attempts.append(fixture["fixture"]["id"])
+        raise sqlite3.OperationalError("database locked")
+
+    monkeypatch.setitem(sys.modules, "live_stat_archive", SimpleNamespace(record_terminal_fixture=unavailable))
+    provider = FootballProvider()
+
+    summary = run(db, football_provider=provider)
+
+    assert attempts
+    assert summary["errors"] == []
+    assert {item["market_key"]: item["outcome"] for item in results(db)} == {
+        "BTTS_YES": "WIN", "CORNERS_OVER_7_5": "WIN",
+    }
+    assert provider.calls == [("details", (1,)), ("statistics", 1)]
+
+
+def test_forecast_settlement_joins_already_observed_live_fixture_using_real_archive(tmp_path, monkeypatch):
+    import live_stat_archive as archive
+
+    db = tmp_path / "evidence.db"
+    archive_db = tmp_path / "archive.db"
+    monkeypatch.setattr(archive, "DB_PATH", archive_db)
+    record(db, monkeypatch, [football_row(market="CORNERS_OVER_7_5")])
+
+    class LeagueProvider(FootballProvider):
+        def details_by_fixture(self, ids):
+            details = super().details_by_fixture(ids)
+            details[1]["league"] = {"id": 39, "season": 2029}
+            return details
+
+    native = LeagueProvider().details_by_fixture([1])[1]
+    fixture = native["fixture"]
+    live = {**native, "fixture": {**fixture, "status": {"short": "2H", "elapsed": 59}},
+            "goals": {"home": 0, "away": 0}, "score": {}, "events": [], "statistics": [
+                {"team": {"id": 10}, "statistics": [{"type": "Corner Kicks", "value": 2}]},
+                {"team": {"id": 20}, "statistics": [{"type": "Corner Kicks", "value": 0}]},
+            ]}
+    assert archive.record_live_batch([live], received_at=START + timedelta(minutes=74))
+    provider = LeagueProvider()
+
+    assert run(db, football_provider=provider)["terminal_results"] == 1
+
+    with sqlite3.connect(archive_db) as conn:
+        assert conn.execute("SELECT final_home,final_away,final_home_corners,final_away_corners "
+                            "FROM fixtures WHERE id=1").fetchone() == (2, 1, 6, 2)
+    assert provider.calls == [("details", (1,)), ("statistics", 1)]
 
 
 @pytest.mark.parametrize("status", ["1H", "NS", "AET", "PEN", "CANC", "PST", "AWD", "WO"])

@@ -58,3 +58,11 @@ def isolate_football_coverage_cache(monkeypatch, request, tmp_path_factory):
     import football_coverage_cache
     directory = tmp_path_factory.getbasetemp() / "league-coverage" / sha256(request.node.nodeid.encode()).hexdigest()
     monkeypatch.setattr(football_coverage_cache, "CACHE_PATH", directory / "coverage.db")
+
+
+@pytest.fixture(autouse=True)
+def isolate_live_stat_archive(monkeypatch, request, tmp_path_factory):
+    """Real ticker/settlement tests cannot populate the operational archive."""
+    import live_stat_archive
+    directory = tmp_path_factory.getbasetemp() / "live-stat-archive" / sha256(request.node.nodeid.encode()).hexdigest()
+    monkeypatch.setattr(live_stat_archive, "DB_PATH", directory / "research.db")

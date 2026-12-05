@@ -1,4 +1,4 @@
-"""Shared, viewer-driven football scoreboard. No scheduler, HTTP client or disk state."""
+"""Shared, viewer-driven football scoreboard. No scheduler or HTTP client."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -276,9 +276,10 @@ class LiveFootballFeed:
     waiting on a provider. Published dictionaries are replaced, never edited in place.
     """
 
-    def __init__(self, *, monotonic=monotonic_clock, retain_detail_history=False):
+    def __init__(self, *, monotonic=monotonic_clock, retain_detail_history=False, observation_sink=None):
         self._monotonic = monotonic
         self._retain_detail_history = retain_detail_history
+        self._observation_sink = observation_sink
         self._writer = Lock()
         self._publication = Lock()
         self._rows = {}
@@ -398,7 +399,7 @@ class LiveFootballFeed:
     def _details(self, source, ids, now, *, receipt_clock=None):
         response = source.details(ids)
         received = None
-        if self._retain_detail_history and receipt_clock is not None:
+        if (self._retain_detail_history or self._observation_sink is not None) and receipt_clock is not None:
             try:
                 received = receipt_clock()
             except Exception:
@@ -406,18 +407,21 @@ class LiveFootballFeed:
         indexed = _indexed(response)
         rows = self._rows.copy()
         incomplete = set()
+        observations = []
         for number in ids:
             old, row = rows[number], indexed.get(number)
             if (row and _sides(row) == _sides(old["fixture"])
                     and _matches_discovery(row, self._discovered_identities.get(number))):
                 phase = _phase(row)
                 if phase in FINISHED:
+                    observations.append(row)
                     del rows[number]
                     continue
                 if phase in LIVE and _scored(row) and _not_older(row, old["fixture"]):
+                    observations.append(row)
                     arrays = all(isinstance(row.get(k), list) for k in ("events", "statistics"))
                     rows[number] = {"fixture": row, "observed_at": now, "detailed_at": now if arrays else None}
-                    if arrays and received is not None:
+                    if arrays and self._retain_detail_history and received is not None:
                         try:
                             samples = _recent_detail_samples(row, received, old.get("_detail_samples", ()))
                             if samples:
@@ -438,6 +442,11 @@ class LiveFootballFeed:
             for number in ids:
                 self._detail_issues.pop(number, None)
             self._detail_issues.update(dict.fromkeys(incomplete, LiveRefreshIssue.PARTIAL_DATA))
+        if self._observation_sink is not None and received is not None and observations:
+            try:
+                self._observation_sink(observations, received_at=received)
+            except Exception:
+                pass  # The separate research archive cannot change the board or provider cadence.
 
     def tick(self, source, *, now: datetime, viewer_active=lambda: True):
         return self.tick_view(source, now=now, viewer_active=viewer_active).rows

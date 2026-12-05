@@ -3003,8 +3003,10 @@ def _filter_live_opportunities(
 def _live_ticker_resources(api_football_key):
     """Only the upstream feed and its credential are shared, keyed by provider account."""
     from live_football_feed import LiveFootballFeed
+    from live_stat_archive import record_live_batch
     from live_football_source import LiveFootballSource
-    return LiveFootballFeed(retain_detail_history=True), LiveFootballSource(api_football_key)
+    return (LiveFootballFeed(retain_detail_history=True, observation_sink=record_live_batch),
+            LiveFootballSource(api_football_key))
 
 
 def _live_pressure_study_on():

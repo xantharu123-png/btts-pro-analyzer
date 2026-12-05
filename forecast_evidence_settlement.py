@@ -134,6 +134,15 @@ def _unambiguous_count_stats(payload, home_id: int, away_id: int) -> dict:
     return count_stats_from_response(payload, home_id, away_id)
 
 
+def _reuse_live_terminal(fixture, received_at, *, statistics=None):
+    """Research may consume a received result, but never affect this settlement."""
+    try:
+        from live_stat_archive import record_terminal_fixture
+        record_terminal_fixture(fixture, received_at, statistics=statistics)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Live stat archive result unavailable: %s", type(exc).__name__)
+
+
 def _source_rows(path: Path, identity: tuple) -> list[dict]:
     """Read only matching native rows; bound revision floods without truncation bias."""
     if not path.is_file():
@@ -354,6 +363,7 @@ def run_forecast_evidence_settlements(
             errors.append("football:result_payload_invalid")
         details_observed = current if now is not None else evidence._now()
         stats_cache = {}
+        archived_inline = set()
         summary["checked_events"] += len(ids)
         for identity, rows in football:
             _, provider, provider_id, start, home_id, away_id = identity
@@ -390,6 +400,9 @@ def run_forecast_evidence_settlements(
                 errors.append('football:regulation_score_invalid' if status_code == 'FT' else
                               'football:regulation_score_unproven')
                 continue
+            if status_code == 'FT' and provider_id not in archived_inline:
+                archived_inline.add(provider_id)
+                _reuse_live_terminal(item, details_observed)
             if form_comparison_path is not None and status_code == 'FT':
                 # Consume the verified native result already pulled for ordinary
                 # forecasts. Study-only rows never enter the provider request queue.
@@ -407,7 +420,8 @@ def run_forecast_evidence_settlements(
             canonical = {**item, 'fixture': {**fixture, 'status': {**status, 'short': 'FT'}},
                          'goals': dict(zip(('home', 'away'), regulation)), 'challenge_stats': {}}
             if status_code == 'FT' and any(MARKET_BY_KEY[row["market_key"]].kind in COUNT_MARKET_KINDS for row in rows):
-                if provider_id not in stats_cache:
+                first_observation = provider_id not in stats_cache
+                if first_observation:
                     try:
                         statistics = football_provider.statistics_by_fixture(int(provider_id))
                     except Exception:
@@ -418,6 +432,9 @@ def run_forecast_evidence_settlements(
                     canonical["challenge_stats"] = _unambiguous_count_stats(statistics, home_id, away_id)
                 except ValueError:
                     errors.append("football:statistics_payload_invalid")
+                else:
+                    if first_observation and statistics is not None:
+                        _reuse_live_terminal(item, observed, statistics=statistics)
             try:
                 digest = evidence._hash({"fixture": item, "statistics": statistics})
             except (ValueError, TypeError):
