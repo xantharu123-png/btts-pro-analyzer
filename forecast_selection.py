@@ -8,10 +8,19 @@ consumer's section, slot, occupancy or price filter.
 from datetime import datetime, timezone
 import math
 
-from challenge_engine import MARKET_BY_KEY
+from challenge_engine import (MARKET_BY_KEY, MODEL_SCOPE_CROSS_COMPETITION_PROVISIONAL_FORECAST,
+                              MODEL_SCOPE_CROSS_COMPETITION_UNVALIDATED)
 from forecast_analysis import (DOUBLE_CHANCE_EXCLUDED_RESULT, _clock, forecast_highlight_reason,
                                validated_double_chance_probabilities)
 from selection_coherence import _role_binding, consumer_event_identity, select_coherent_forecasts
+
+
+def unvalidated_football_transfer(row):
+    """A domestic-league transfer may inform comparison, never a tip action."""
+    return (str(getattr(row, 'sport', '')).strip().casefold() in {'fussball', 'football'}
+            and getattr(row, 'model_scope', None) in (
+                MODEL_SCOPE_CROSS_COMPETITION_PROVISIONAL_FORECAST,
+                MODEL_SCOPE_CROSS_COMPETITION_UNVALIDATED))
 
 
 def validated_selection_rank(value):

@@ -11,7 +11,7 @@ from math import isfinite, prod
 
 from daily_accumulator_prices import point_fetch
 from ev_signal_sources import ModelSignal
-from forecast_selection import select_consumer_forecasts
+from forecast_selection import select_consumer_forecasts, unvalidated_football_transfer
 from market_consensus import (
     ODDS_API_REFERENCE_SOURCE,
     REFERENCE_SOURCE,
@@ -136,6 +136,8 @@ def promo_choices(signals, *, mode, now, bookmaker_id=None) -> tuple[PromoChoice
               and (start := _parse_utc(row.scheduled_start)) is not None and now < start]
     result = []
     for signal in select_consumer_forecasts(inputs, now=now):
+        if unvalidated_football_transfer(signal):
+            continue
         if mode == PROMO_COLLECT and _name(signal.sport) not in _FOOTBALL:
             continue
         start = _parse_utc(signal.scheduled_start)

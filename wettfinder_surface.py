@@ -29,7 +29,8 @@ from ev_signal_sources import ModelSignal
 from daily3_comparison import Comparison, football_form_comparison
 from forecast_analysis import build_forecast_analysis, forecast_highlight_reason, format_model_clock
 from forecast_compact import CompactAnalysis, build_compact_analysis, football_double_chance_name, render_compact_analysis_html
-from forecast_selection import double_chance_supports_lead, select_consumer_forecasts, select_event_leads, validated_selection_rank
+from forecast_selection import (double_chance_supports_lead, select_consumer_forecasts,
+                                select_event_leads, unvalidated_football_transfer, validated_selection_rank)
 from tip_display_order import START_TIME, ordered_event_rows
 from forecast_price_checks import has_current_price_check
 from quote_publication import publication_quote
@@ -155,6 +156,10 @@ class WettfinderCard:
     def __post_init__(self):
         object.__setattr__(self, 'selection_rank', validated_selection_rank(self.selection_rank))
 
+    @property
+    def unvalidated_league_transfer(self) -> bool:
+        return unvalidated_football_transfer(self)
+
 
 @dataclass(frozen=True)
 class WettfinderFixtureGroup:
@@ -168,6 +173,13 @@ class WettfinderFixtureGroup:
     # Best same-revision ranked market in the already coherent offered pool.
     # This never replaces the original lead in stored catalog metadata.
     visible_lead: Optional[WettfinderCard] = None
+
+    @property
+    def comparison_only(self) -> bool:
+        # A filtered-out main market is not evidence for a different revision.
+        if self.lead is not None and self.lead.unvalidated_league_transfer:
+            return True
+        return self.visible_lead is None and any(card.unvalidated_league_transfer for card in self.cards)
 
 
 @dataclass(frozen=True)
@@ -640,7 +652,7 @@ def _round_robin_by_sport(cards: Iterable[WettfinderCard]) -> list[WettfinderCar
 
 
 def _can_feature(card: WettfinderCard) -> bool:
-    if card.display_only or not card.highlight_eligible:
+    if card.display_only or card.unvalidated_league_transfer or not card.highlight_eligible:
         return False
     if not card.price_check_completed and not floor_only_pricing():
         return False
@@ -736,6 +748,8 @@ def compose_wettfinder_catalog(
     event_leads = tuple(select_event_leads(coherent, require_comparable=True))
     ranked_events = {_fixture_identity(card) for card in event_leads}
     lead_keys = {card.key for card in event_leads}
+    comparison_events_without_anchor = {_fixture_identity(card) for card in coherent
+        if card.unvalidated_league_transfer and _fixture_identity(card) not in ranked_events}
     original = [card for card in coherent if not card.quote_floor_excluded]
     requested = _token(sport_filter)
     if requested in _ALL_SPORT_FILTERS:
@@ -745,7 +759,8 @@ def compose_wettfinder_catalog(
     if min_probability > 0:
         ordered = [card for card in ordered if meets_min_probability(card, min_probability)]
     featured = _select_featured(
-        (card for card in ordered if _fixture_identity(card) not in ranked_events or card.key in lead_keys),
+        (card for card in ordered if _fixture_identity(card) not in comparison_events_without_anchor
+         and (_fixture_identity(card) not in ranked_events or card.key in lead_keys)),
         max_featured=max_featured,
     )
     featured_keys = {card.key for card in featured}
@@ -851,7 +866,8 @@ def group_wettfinder_games(catalog: WettfinderCatalog) -> tuple[WettfinderFixtur
     leads = {_fixture_identity(card): card for card in catalog.event_leads}
     groups = _group_additional((*catalog.featured, *catalog.additional))
     visible_leads = {_fixture_identity(card): card for card in select_event_leads(
-        (card for group in groups for card in group.cards if not card.quote_floor_excluded),
+        (card for group in groups for card in group.cards
+         if not card.quote_floor_excluded and not card.unvalidated_league_transfer),
         revision_anchors=catalog.event_leads,
     )} if catalog.event_leads else {}
     return tuple(replace(group, lead=leads.get(group.fixture_identity),
@@ -898,7 +914,8 @@ def ordered_wettfinder_games(catalog, sort_mode=START_TIME):
 
 def page_event_lead_keys(groups):
     """Do not promote the first incidental row when no comparable lead survives."""
-    return tuple(group.visible_lead.key for group in groups if group.visible_lead is not None)
+    return tuple(group.visible_lead.key for group in groups if group.visible_lead is not None
+                 and not group.comparison_only and not group.visible_lead.unvalidated_league_transfer)
 
 
 def wettfinder_game_label(group: WettfinderFixtureGroup) -> str:

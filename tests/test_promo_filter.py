@@ -57,6 +57,14 @@ def test_quote_boundaries_are_inclusive(mode, odds, eligible):
     assert PROMO_MIN_STAKE_CHF == 20
 
 
+@pytest.mark.parametrize('mode', [PROMO_COLLECT, PROMO_FREEBET])
+def test_valid_price_does_not_promote_an_unvalidated_europapokal_model(mode):
+    signals = [_priced(football(i), (1.90,)) for i in (1, 2, 3)]
+    signals[1] = replace(signals[1], model_scope='cross_competition_provisional_forecast')
+    signals[2] = replace(signals[2], model_scope='cross_competition_unvalidated')
+    assert [choice.signal for choice in promo_choices(signals, mode=mode, now=NOW)] == signals[:1]
+
+
 def test_per_book_real_offer_not_median_or_best_and_freebet_is_not_football_only():
     signal = _priced(football(), (1.8, 2.55, 3.2))
     tennis_offer = _tennis(3.0)

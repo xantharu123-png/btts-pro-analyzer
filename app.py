@@ -4875,24 +4875,45 @@ def _wettfinder_game_key(group) -> str:
 
 
 def _render_wettfinder_game(group, row_by_key, featured_keys, *, compound_records=None) -> None:
-    """Keep the first ranked market open; group alternative tips in one drawer."""
+    """Render a proved model revision separately from unvalidated transfers."""
     suffix = _wettfinder_game_key(group).removeprefix('wettfinder_v2_game_')
 
-    def render_market(card):
+    def render_market(card, *, comparison=False):
         signal, card = row_by_key[card.key]
         with st.container(key=f'wettfinder_v2_game_market_{card.manual_quote_key}'):
             st.markdown(render_wettfinder_row_html(
                 card, competition=getattr(signal, 'competition', None) or card.competition,
-                featured=card.key in featured_keys, show_context=False,
+                featured=not comparison and card.key in featured_keys, show_context=comparison,
             ), unsafe_allow_html=True)
-            if signal is not None and not card.display_only:
+            if signal is not None and not card.display_only and not comparison:
                 render_tip_bookmark(
                     _automated_signal_candidate(signal),
                     key=f"wettfinder_v2_{card.manual_quote_key}",
                     source="Wettfinder",
                 )
 
-    first, *alternatives = group.cards
+    def render_comparison(cards):
+        with st.expander(f'Modellvergleich ({len(cards)})', expanded=False,
+                         key=f'wettfinder_game_comparison_{suffix}'):
+            for card in cards:
+                render_market(card, comparison=True)
+
+    if group.comparison_only:
+        from html import escape
+
+        first = group.cards[0]
+        meta = ' · '.join(filter(None, (first.sport, first.competition, first.scheduled_start_label)))
+        with st.container(key=f'wettfinder_game_row_{suffix}'):
+            st.markdown('<article class="rb-row wf-rb-row-comparison">'
+                        f'<span class="rb-row-meta">{escape(meta)}</span>'
+                        f'<strong>{escape(first.event_label)}</strong>'
+                        '<p>Kein Haupttipp · Ligavergleich nicht ausreichend belegt.</p></article>',
+                        unsafe_allow_html=True)
+            render_comparison(group.cards)
+        return
+
+    comparisons = tuple(card for card in group.cards if card.unvalidated_league_transfer)
+    first, *alternatives = (card for card in group.cards if not card.unvalidated_league_transfer)
     display_lead = group.visible_lead if group.lead is not None else first
     with st.container(key=f'wettfinder_game_row_{suffix}'):
         render_market(first)
@@ -4901,6 +4922,8 @@ def _render_wettfinder_game(group, row_by_key, featured_keys, *, compound_record
                              key=f'wettfinder_game_alternatives_{suffix}'):
                 for card in alternatives:
                     render_market(card)
+        if comparisons:
+            render_comparison(comparisons)
         compound_html = ''
         if compound_records and display_lead is not None and display_lead.sport == 'Fußball':
             from football_compound_publication import compound_fixture_identity, render_football_compound_html
