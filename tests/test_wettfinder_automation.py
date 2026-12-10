@@ -15,6 +15,7 @@ from challenge_engine import (
     MARKET_SPECS,
     MODEL_SCOPE_CROSS_COMPETITION_PROVISIONAL_FORECAST,
     MODEL_SCOPE_CROSS_COMPETITION_UNVALIDATED,
+    UNVALIDATED_TRANSFER_REASON,
     ChallengeCandidate,
     ValidationMetrics,
     select_quoted_ticket,
@@ -1963,6 +1964,31 @@ def test_context_due_includes_unchecked_far_persisted_fixture_ids():
         state,
         now=now + timedelta(minutes=10),
     ) == [2]
+
+
+def test_context_due_skips_only_explicitly_unvalidated_riskobet_transfer_rows():
+    now = datetime(2030, 1, 1, 10, 0, tzinfo=UTC)
+    regular = _challenge_candidate(now + timedelta(minutes=80)).to_dict()
+    risk = {
+        **regular, "fixture_id": 2, "validation": None,
+        "model_scope": MODEL_SCOPE_CROSS_COMPETITION_UNVALIDATED,
+        "blocked_reasons": [UNVALIDATED_TRANSFER_REASON],
+    }
+    missing_validation = {key: value for key, value in risk.items() if key != "validation"}
+    state = {
+        "discovery_candidates": [{**risk, "fixture_id": 3}],
+        "riskobet_source_candidates": [
+            risk,
+            {**missing_validation, "fixture_id": 4},
+            {**risk, "fixture_id": 5, "blocked_reasons": []},
+            {**risk, "fixture_id": 6, "model_scope": regular["model_scope"]},
+            {**risk, "fixture_id": 7, "validation": {}},
+            {**risk, "fixture_id": 1},
+            regular,  # A valid row on the same fixture still needs context.
+        ],
+    }
+
+    assert football_context_due_fixture_ids(state, now=now) == [3, 1, 4, 5, 6, 7]
 
 
 def test_context_due_batches_cover_the_complete_near_kickoff_pool():

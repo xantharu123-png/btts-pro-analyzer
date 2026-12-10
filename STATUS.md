@@ -4,7 +4,22 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 05.12.2026
+## Stand: 10.12.2026
+
+**Fußball-Nachtlauf:** Der Kontextplaner überspringt ausschließlich ausdrücklich
+nicht validierte RisikoBet-Transferzeilen mit `validation: null`. Am 10.12.
+blockierte gerade so eine Partie den weiteren Ablauf. Die gespeicherten
+Prognosen, Tipp- und Quotenregeln bleiben unverändert. Je 264 gezielte Tests
+unter `floor` und `gate` bestanden. Produktionsnachweis steht erst nach
+Veröffentlichung und dem nächsten regulären Nachtlauf an.
+[Nachweis](docs/audits/2026-12-10-fussball-nachtlauf-pool.md).
+
+**Team unter 2,5:** [Archivvergleich](docs/audits/2026-12-10-heimteam-drei-plus-tore.md).
+Auf gerenderten Hauptkarten 9/17 Treffer am 7.–9.12.; im Modellarchiv
+gab es den jüngsten 3+-Ausschlag vor allem bei Heimteams. Drei ältere
+Zeitblöcke zeigen das nicht. Keine Änderung an Modell oder Marktfreigabe.
+
+### Vorheriger Release #201
 
 **Live-Ticker: Messwerte für den Backtest.** Reguläre Live-Detailpakete
 liefern pro Team Schüsse, Schüsse aufs Tor und Ecken mit Spielminute.
