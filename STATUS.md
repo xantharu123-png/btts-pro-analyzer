@@ -14,6 +14,11 @@ unter `floor` und `gate` bestanden. Produktionsnachweis steht erst nach
 Veröffentlichung und dem nächsten regulären Nachtlauf an.
 [Nachweis](docs/audits/2026-12-10-fussball-nachtlauf-pool.md).
 
+**Team unter 2,5:** [Archivvergleich](docs/audits/2026-12-10-heimteam-drei-plus-tore.md).
+Auf gerenderten Hauptkarten 9/17 Treffer am 7.–9.12.; im Modellarchiv
+gab es den jüngsten 3+-Ausschlag vor allem bei Heimteams. Drei ältere
+Zeitblöcke zeigen das nicht. Keine Änderung an Modell oder Marktfreigabe.
+
 ### Vorheriger Release #201
 
 **Live-Ticker: Messwerte für den Backtest.** Reguläre Live-Detailpakete
