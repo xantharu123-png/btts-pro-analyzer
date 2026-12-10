@@ -3044,6 +3044,7 @@ def _analyze_ticker_fixture(fixture, analyzer):
 
 def _live_closed_window(fixture):
     """A current scoreboard can establish a closed model window, even without xG."""
+    from live_market_comparison import MIN_PUBLIC_LIVE_MINUTE
     from redcard_events import period_clock, score_pair
     status = fixture["fixture"]["status"]
     phase, minute = status.get("short"), status.get("elapsed")
@@ -3059,8 +3060,8 @@ def _live_closed_window(fixture):
         return "Elfmeterschießen – kein neuer Tipp" if phase == "P" else "Verlängerung – kein neuer Tipp"
     if period_clock(phase, minute, extra) is None:
         return "Spielzeit unklar"
-    if minute == 0:
-        return "Anpfiff – noch kein Tipp"
+    if phase == "1H" and minute < MIN_PUBLIC_LIVE_MINUTE:
+        return "Noch zu früh für einen Live-Tipp"
     if phase == "2H" and minute >= 90:
         return "Keine neuen Tipps ab Minute 90"
     return None
@@ -3068,7 +3069,7 @@ def _live_closed_window(fixture):
 
 def _live_analysis_gap(fixture):
     """Explain an observable missing input, never guess why a provider withheld it."""
-    from live_football_board import native_stat_pairs
+    from live_football_board import MISSING_XG_REASON, native_stat_pairs
     from live_recent_pressure import assess_recent_pressure
 
     if fixture["fixture"]["status"].get("short") == "HT":
@@ -3085,7 +3086,7 @@ def _live_analysis_gap(fixture):
         if phase_status == "inconsistent":
             return "Live-Daten passen nicht zusammen"
     if pairs is not None and None in pairs["xg"]:
-        return "Live-Torchancen (xG) fehlen"
+        return MISSING_XG_REASON
     if phase_status == "missing_stats":
         return "Live-Statistik unvollständig"
     return "Kein verlässlicher Live-Tipp"
@@ -3101,7 +3102,7 @@ def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode, recent_
     from live_football_source import confirmed_live_dismissals
     from live_football_board import live_percent, native_stat_pairs
     from live_market_comparison import (
-        LIVE_ONLY_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION, MIN_PUBLIC_LIVE_MINUTE,
+        LIVE_ONLY_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION,
         compare_live_markets, compare_recent_phase_markets, display_market,
     )
     from live_tip_surface import live_snapshot_fields
@@ -3131,8 +3132,6 @@ def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode, recent_
             or ordinary.get("home_team") != home["name"] or ordinary.get("away_team") != away["name"]
             or any(type(model_identity[k]) is not type(v) or model_identity[k] != v for k, v in native.items())):
         return None, "Live-Stand nicht eindeutig"
-    if native["minute"] < MIN_PUBLIC_LIVE_MINUTE:
-        return None, "Noch zu früh für einen Live-Tipp"
     recent_model = ordinary["model_version"] == LIVE_ONLY_MODEL_VERSION
     if recent_model:
         if phase["short"] == "HT":

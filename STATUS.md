@@ -6,6 +6,12 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 10.12.2026
 
+**Live-Wettfinder:** Bei gültiger, aktueller Spieluhr vor Minute 15 zeigt
+BetBoy «Noch zu früh für einen Live-Tipp». Ab Minute 15 gehört tatsächlich
+fehlendes xG nur in die Spielstatistik des ausgewählten Spiels. Modell,
+Ticker-Takt und Tippbelege bleiben unverändert.
+[Anzeigeregel und Regression](docs/audits/2026-12-10-live-xg-anzeige.md).
+
 **Wettfinder: unbestätigte Europapokal-Prognosen** bleiben bei allen
 betroffenen Spielen im geschlossenen «Modellvergleich». Der Preisfilter
 befördert keinen Ersatzmarkt aus einer nicht bestätigten Modellbasis.
