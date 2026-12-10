@@ -11,6 +11,8 @@ from tip_display_order import ordered_event_rows
 from wettfinder_surface import plain_markdown
 
 
+MISSING_XG_REASON = "Live-Torchancen (xG) fehlen"
+
 _REFRESH_MESSAGES = {
     LiveRefreshIssue.TICKER_LIMIT: "Tageslimit des Live-Tickers erreicht.",
     LiveRefreshIssue.PROTECTED_RESERVE: "Das verbleibende Abrufkontingent ist für die Tagesläufe reserviert.",
@@ -255,9 +257,10 @@ def _stat_cell(key, value, total):
     return f'<td{share}>{label}</td>'
 
 
-def _stat_table(game, now, *, revision_current):
+def _stat_table(game, now, *, revision_current, missing_xg):
     pairs = (native_stat_pairs(game.fixture, game.id)
              if revision_current and fresh_age(game.stats_at or game.detailed_at, now) is not None else None)
+    note = f'<p><small>{MISSING_XG_REASON}</small></p>' if missing_xg and pairs is not None else ""
     rows = []
     for key, label, _ in _STAT_FIELDS:
         home, away = pairs[key] if pairs else (None, None)
@@ -266,17 +269,17 @@ def _stat_table(game, now, *, revision_current):
         total = home + away if home is not None and away is not None else None
         rows.append(f'<tr>{_stat_cell(key, home, total)}<th scope="row">{label}</th>{_stat_cell(key, away, total)}</tr>')
     if not rows:
-        return '<div class="lv-stats-empty">Keine aktuellen Statistikdaten.</div>'
+        return '<div class="lv-stats-empty">Keine aktuellen Statistikdaten.</div>' + note
     home, away = _team_names(game.fixture)
     return ('<table class="lv-stats"><caption>Spielstatistik</caption><thead><tr>'
             f'<th scope="col">{escape(home)}</th><th scope="col">Kennzahl</th><th scope="col">{escape(away)}</th>'
-            '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table>')
+            '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table>' + note)
 
 
-def _inspector_footer(ui, game, now, format_time, *, revision_current):
+def _inspector_footer(ui, game, now, format_time, *, revision_current, missing_xg):
     _, league, _ = _competition(game)
     ui.markdown(f'<div class="lv-pitch" aria-hidden="true"><span class="lv-pitch-minute">{escape(game.clock)}</span></div>'
-                + _stat_table(game, now, revision_current=revision_current) +
+                + _stat_table(game, now, revision_current=revision_current, missing_xg=missing_xg) +
                 '<div class="lv-meta">' + ''.join(f'<div><small>{key}</small><b>{escape(val)}</b></div>'
                 for key, val in (("Stand", game.score), ("Zeit", game.clock), ("Liga", league))) + '</div>',
                 unsafe_allow_html=True)
@@ -298,7 +301,10 @@ def render_board(ui, games, candidates, *, preferred_id, format_time, publish_pi
     by_id = {game.id: game for game in games}
 
     def no_pick_reason(game_id):
-        return "Live-Stand wird aktualisiert" if game_id in candidates else reasons.get(game_id, "Kein aktueller Live-Tipp")
+        if game_id in candidates:
+            return "Live-Stand wird aktualisiert"
+        reason = reasons.get(game_id, "Kein aktueller Live-Tipp")
+        return "Kein verlässlicher Live-Tipp" if reason == MISSING_XG_REASON else reason
 
     key = "live_selected_fixture_id"
     selected = ui.session_state.get(key)
@@ -348,7 +354,8 @@ def render_board(ui, games, candidates, *, preferred_id, format_time, publish_pi
                 reason = no_pick_reason(selected)
                 ui.markdown(f'<div class="lv-no-pick"><small>Live-Tipp</small><strong>{escape(reason)}</strong></div>',
                             unsafe_allow_html=True)
-            _inspector_footer(ui, game, now, format_time, revision_current=revision_current)
+            _inspector_footer(ui, game, now, format_time, revision_current=revision_current,
+                              missing_xg=not has_candidate and reasons.get(selected) == MISSING_XG_REASON)
 
 
 def _select_game(state, game_id):

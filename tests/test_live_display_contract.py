@@ -72,7 +72,13 @@ def test_each_visible_pick_rechecks_snapshot_and_owner_but_row_and_inspector_sha
 
 @pytest.mark.parametrize("coverage,reason", [
     ("incomplete-live", "Live-Statistik unvollständig"),
-    ("no-xg", "Live-Torchancen (xG) fehlen"),
+    ("no-xg", "Kein verlässlicher Live-Tipp"),
+    ("no-xg-stale-stats", "Kein verlässlicher Live-Tipp"),
+    ("no-xg-at-15", "Kein verlässlicher Live-Tipp"),
+    ("no-xg-at-14", "Noch zu früh für einen Live-Tipp"),
+    ("empty-stats-at-2", "Noch zu früh für einen Live-Tipp"),
+    ("scoreboard-at-2", "Noch zu früh für einen Live-Tipp"),
+    ("kickoff", "Noch zu früh für einen Live-Tipp"),
     ("invalid-xg", "Live-Daten passen nicht zusammen"),
     ("events-conflict", "Live-Daten passen nicht zusammen"),
     ("halftime-no-stats", "Halbzeit – kein neuer Live-Trend"),
@@ -85,6 +91,16 @@ def test_real_coverage_names_what_is_missing_without_hiding_the_score(monkeypatc
     fixture = native()
     fixture["fixture"]["date"] = (now - timedelta(hours=1)).isoformat()
     fixture["events"] = [e for e in fixture["events"] if e["type"] != "Card"]
+    early_minute = {"no-xg-at-15": 15, "no-xg-at-14": 14, "empty-stats-at-2": 2,
+                    "scoreboard-at-2": 2, "kickoff": 0}.get(coverage)
+    if early_minute is not None:
+        fixture["fixture"]["date"] = (now - timedelta(minutes=early_minute)).isoformat()
+        fixture["fixture"]["status"].update(short="1H", elapsed=early_minute, extra=None)
+        fixture["score"]["halftime"] = {"home": None, "away": None}
+        fixture["events"][0]["time"]["elapsed"] = 1
+    if coverage == "kickoff":
+        fixture["goals"] = {"home": 0, "away": 0}
+        fixture["events"] = []
     for group in fixture["statistics"]:
         for stat in group["statistics"]:
             if stat["type"] == "Red Cards":
@@ -93,8 +109,10 @@ def test_real_coverage_names_what_is_missing_without_hiding_the_score(monkeypatc
                 stat["value"] = 1.00
             if coverage == "invalid-xg" and stat["type"] == "expected_goals":
                 stat["value"] = "-0.2"
-        if coverage == "no-xg":
+        if coverage.startswith("no-xg"):
             group["statistics"] = [s for s in group["statistics"] if s["type"] != "expected_goals"]
+    if coverage == "empty-stats-at-2":
+        fixture["statistics"] = []
     if coverage == "events-conflict":
         fixture["events"] = []
     if coverage == "halftime-no-stats":
@@ -103,14 +121,28 @@ def test_real_coverage_names_what_is_missing_without_hiding_the_score(monkeypatc
     fid = fixture["fixture"]["id"]
     ui = Screen({"workspace": "Live"})
     analyze = app._analyze_ticker_fixture
-    mount(monkeypatch, ui, {fid: {"fixture": fixture, "observed_at": now,
-                                  "detailed_at": None if coverage == "waiting" else now}})
+    row = {"fixture": fixture, "observed_at": now,
+           "detailed_at": None if coverage in {"waiting", "scoreboard-at-2"} else now}
+    if coverage == "no-xg-stale-stats":
+        row["stats_at"] = now - timedelta(seconds=121)
+    mount(monkeypatch, ui, {fid: row})
     monkeypatch.setattr(app, "_analyze_ticker_fixture", analyze)
     monkeypatch.setattr(app, "record_visible_analysis", lambda *a, **k: pytest.fail("No pick was calculated"))
     app._render_live_football(object(), viewer_active=lambda: True)
+    score = "0:0" if coverage == "kickoff" else "1:0"
     assert any(kind == "button" and live_football_board.plain_markdown(reason) in value[0]
-               and "1:0" in value[0] for kind, value in ui.messages)
+               and score in value[0] for kind, value in ui.messages)
     assert any(kind == "markdown" and 'class="lv-no-pick"' in value and reason in value for kind, value in ui.messages)
+    xg_notice = "Live-Torchancen (xG) fehlen"
+    assert not any(kind == "button" and xg_notice in value[0] for kind, value in ui.messages)
+    xg_messages = [value for kind, value in ui.messages if kind == "markdown" and xg_notice in value]
+    if coverage in {"no-xg", "no-xg-at-15"}:
+        detail, = xg_messages
+        assert "Spielstatistik" in detail and 'class="lv-no-pick"' not in detail
+    else:
+        assert not xg_messages
+    if coverage == "no-xg-stale-stats":
+        assert any(kind == "markdown" and "Keine aktuellen Statistikdaten" in value for kind, value in ui.messages)
 
 
 @pytest.mark.parametrize("receipt_offset,expect_pick", [(1, True), (-1, False)])
@@ -189,7 +221,7 @@ def test_masthead_uses_an_unambiguous_german_zurich_calendar_date(monkeypatch):
 
 
 @pytest.mark.parametrize("phase,minute,extra,home,label", [
-    ("1H", 0, None, 0, "Anpfiff"),
+    ("1H", 0, None, 0, "Noch zu früh für einen Live-Tipp"),
     ("BT", 105, None, 1, "Verlängerung"),
     ("ET", 111, None, 1, "Verlängerung"),
     ("INT", 65, None, 1, "Spiel unterbrochen"),
