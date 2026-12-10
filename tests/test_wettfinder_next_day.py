@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 import wettfinder_automation as automation
+from challenge_engine import MODEL_SCOPE_CROSS_COMPETITION_UNVALIDATED, UNVALIDATED_TRANSFER_REASON
 from config_loader import AppConfig
 import ev_signal_sources
 from ev_signal_sources import (
@@ -116,6 +117,39 @@ def test_small_match_day_lists_next_day_games_as_model_selections_only(tmp_path)
         row["key"] for row in document["model_candidates"] if row["fixture_id"] == 2]
     assert all(not listed_next_day_signal(signal, now=NOW)
                for signal in automated_wettfinder_signals(artifact, now=NOW))
+
+
+@pytest.mark.parametrize("risk_day", [TODAY, TOMORROW], ids=["today", "tomorrow"])
+def test_unvalidated_riskobet_transfer_does_not_break_daily_football(tmp_path, risk_day):
+    calls = []
+    scheduled_scan = _scanner(calls)
+
+    def scan(day):
+        snapshot = scheduled_scan(day)
+        if day == risk_day:
+            base = snapshot["discovery_candidates"][0]
+            snapshot["riskobet_source_candidates"] = [
+                replace(
+                    base, fixture_id=3, candidate_id="fixture-3-transfer-risk",
+                    validation=None, model_scope=MODEL_SCOPE_CROSS_COMPETITION_UNVALIDATED,
+                    blocked_reasons=[UNVALIDATED_TRANSFER_REASON], context={},
+                )
+            ]
+        return snapshot
+
+    _artifact, document = _run(tmp_path, scan, football_next_day=True)
+
+    assert calls == [TODAY, TOMORROW]
+    assert document["run_status"] == "completed"
+    assert document["football"]["status"] == "completed"
+    assert document["sources"]["football"]["next_day"]["status"] == "listed"
+    assert _fixture_ids(document["model_candidates"]) == {1, 2}
+    assert not {2, 3} & _fixture_ids(document["candidates"])
+    assert not {2, 3} & _fixture_ids(document["challenge_release_candidates"])
+    section = document["football"] if risk_day == TODAY else document["football_next_day"]
+    row, = section["riskobet_source_candidates"]
+    assert row["fixture_id"] == 3 and row["validation"] is None
+    assert "3" not in section["context_checks"]
 
 
 def test_full_match_day_also_lists_the_next_day(tmp_path):

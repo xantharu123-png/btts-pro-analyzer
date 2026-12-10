@@ -45,7 +45,9 @@ from challenge_engine import (
     CHALLENGE_MARKET_CATALOG_SIGNATURE,
     MARKET_BY_KEY,
     MARKET_SPECS,
+    MODEL_SCOPE_CROSS_COMPETITION_UNVALIDATED,
     MODEL_SCOPE_SAME_COMPETITION,
+    UNVALIDATED_TRANSFER_REASON,
     VALIDATION_FDR_ALPHA,
     ChallengeCandidate,
     ValidationMetrics,
@@ -1532,6 +1534,17 @@ def football_context_due_fixture_ids(
         due: dict[int, datetime] = {}
         for payload in state.get(field_name) or []:
             if not isinstance(payload, dict):
+                continue
+            # These pre-gate RisikoBet rows are intentionally stored without
+            # validation. Match context cannot validate a cross-league model.
+            # Keep malformed rows and all ordinary discovery checks fail-closed.
+            if (
+                field_name == "riskobet_source_candidates"
+                and payload.get("model_scope") == MODEL_SCOPE_CROSS_COMPETITION_UNVALIDATED
+                and "validation" in payload and payload["validation"] is None
+                and isinstance(payload.get("blocked_reasons"), list)
+                and UNVALIDATED_TRANSFER_REASON in payload["blocked_reasons"]
+            ):
                 continue
             fixture_id = payload.get("fixture_id")
             kickoff = _parse_iso(payload.get("kickoff"))
