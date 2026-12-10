@@ -122,6 +122,76 @@ def test_game_card_shows_context_once_inside_each_analysis_drawer(monkeypatch):
     assert all(('expander', 'Analyse anzeigen') in ctx for ctx in context_calls)
 
 
+@pytest.mark.parametrize('scope,competition,view', [
+    ('cross_competition_provisional_forecast', 'UEFA Europa League', 'overview'),
+    ('cross_competition_provisional_forecast', 'UEFA Champions League', 'high'),
+    ('cross_competition_unvalidated', 'UEFA Europa Conference League', 'market'),
+])
+def test_unvalidated_transfer_is_comparison_only_after_view_and_price_filters(monkeypatch, scope, competition, view):
+    from test_daily3_selection import NOW, football
+    from wettfinder_surface import (best_wettfinder_by_market, build_wettfinder_card, compose_wettfinder_catalog,
+                                    ordered_wettfinder_games, page_event_lead_keys, wettfinder_overview)
+
+    # Synthetic prices, same structure as the 90.9% → 21.8% failure.
+    base = replace(card(1, 'HOME_OVER_0_5'), model_scope=scope, competition=competition,
+                   model_probability=.90868, quote_floor_excluded=True)
+    alternative = card(1, 'AWAY_UNDER_2_5') if view == 'high' else build_wettfinder_card(
+        football(1, 'RESULT_TOTAL_X2_UNDER_3_5', .218076), now=NOW)
+    alternative = replace(alternative, model_scope=scope, competition=competition,
+                          quote_floor_excluded=False, model_probability=.825 if view == 'high' else .218076)
+    domestic = card(2, 'RESULT_HOME')
+    catalog = compose_wettfinder_catalog([alternative, domestic, base], min_probability=.70 if view == 'high' else 0)
+    if view == 'overview':
+        catalog = wettfinder_overview(catalog)
+    elif view == 'market':
+        catalog = best_wettfinder_by_market(catalog)
+
+    groups = ordered_wettfinder_games(catalog)
+    group = next(group for group in groups if group.cards[0].fixture_id == 1)
+    recording = _RecordingStreamlit()
+    bookmarks = []
+    monkeypatch.setattr(app, 'st', recording)
+    monkeypatch.setattr(app, '_automated_signal_candidate', lambda signal: signal)
+    monkeypatch.setattr(app, 'render_tip_bookmark', lambda *a, **kw: bookmarks.append(kw['key']))
+    app._render_wettfinder_game(group, {c.key: (SimpleNamespace(competition=competition), c) for c in group.cards},
+                                {alternative.key})
+
+    rows = [(html, context) for html, _, context in recording.markdown_calls if 'class="rb-row wf-rb-row"' in html]
+    assert len(rows) == 1
+    assert ('expander', 'Modellvergleich (1)') in rows[0][1]
+    assert 'data-featured="true"' not in rows[0][0]
+    assert bookmarks == []
+    assert any('Kein Haupttipp' in html and competition in html and not any(kind == 'expander' for kind, _ in context)
+               for html, _, context in recording.markdown_calls)
+    assert page_event_lead_keys(groups) == (domestic.key,)
+    assert group.cards == (alternative,)
+
+
+@pytest.mark.parametrize('has_normal_lead', [True, False])
+def test_mixed_revisions_never_render_provisional_market_open(monkeypatch, has_normal_lead):
+    from wettfinder_surface import WettfinderCatalog, ordered_wettfinder_games, page_event_lead_keys
+
+    valid = replace(card(1, 'RESULT_HOME'), model_scope='same_competition')
+    provisional = replace(card(1, 'DC_X2'), model_scope='cross_competition_provisional_forecast',
+                          competition='UEFA Europa League')
+    cards = (provisional, valid) if has_normal_lead else (provisional,)
+    group, = ordered_wettfinder_games(WettfinderCatalog((), cards, (), (valid,)))
+    recorder = _RecordingStreamlit()
+    saved = []
+    monkeypatch.setattr(app, 'st', recorder)
+    monkeypatch.setattr(app, '_automated_signal_candidate', lambda signal: signal)
+    monkeypatch.setattr(app, 'render_tip_bookmark', lambda *a, **kw: saved.append(kw['key']))
+    app._render_wettfinder_game(group, {c.key: (SimpleNamespace(competition=c.competition), c) for c in cards}, set())
+
+    rows = [context for html, _, context in recorder.markdown_calls if 'class="rb-row wf-rb-row"' in html]
+    assert len(rows) == len(cards)
+    assert ('expander', 'Modellvergleich (1)') in rows[-1]
+    assert page_event_lead_keys([group]) == ((valid.key,) if has_normal_lead else ())
+    assert saved == ([f'wettfinder_v2_{valid.manual_quote_key}'] if has_normal_lead else [])
+    if has_normal_lead:
+        assert not any(kind == 'expander' for kind, _ in rows[0])
+
+
 @pytest.mark.parametrize('row,expected', [
     ({'competition': 'NHL', 'league_id': 39}, 'NHL'),
     ({'league_id': 5}, 'UEFA Nations League'),

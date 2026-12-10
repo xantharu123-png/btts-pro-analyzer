@@ -6,6 +6,13 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 10.12.2026
 
+**Wettfinder: unbestätigte Europapokal-Prognosen** bleiben bei allen
+betroffenen Spielen im geschlossenen «Modellvergleich». Der Preisfilter
+befördert keinen Ersatzmarkt aus einer nicht bestätigten Modellbasis.
+Kein Merken, Promo-Angebot oder neuer Haupttipp-Beleg für diese Prognosen.
+Die bereits gespeicherten Prognosen und Quotenregeln bleiben unverändert.
+[Vertrag und Abnahme](docs/audits/2026-12-10-europapokal-modellvergleich.md).
+
 **Produktionsaudit und Reparaturen:** [Befund](docs/audits/2026-12-10-produktionsaudit-auswertung.md).
 Die Tennis-Fehlerdiagnose erhält Ursache und HTTP-Status beider Quellen
 beim Doppel-Ausfall; Ablauf, Abrufe und Fehlerstatus bleiben gleich.
