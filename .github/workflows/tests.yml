@@ -61,6 +61,7 @@ jobs:
           tests/test_forecast_evidence_settlement.py
           tests/test_market_all_sports.py
           tests/test_riskobet_settlement_automation.py
+          tests/test_tennis_audit_repairs.py
           tests/test_tennis_side_bets.py
           tests/test_n1_import.py
           tests/test_nhl_top_review.py

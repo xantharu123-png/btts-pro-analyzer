@@ -35,6 +35,7 @@ from riskobet_settlement_automation import (
     ObservedResult,
     ResultLoadBatch,
     SettlementRequest,
+    _readonly_connection,
     esports_result_loader,
     football_result_loader,
     run_riskobet_settlements,
@@ -46,6 +47,25 @@ from riskobet_store import FrozenRevisionError, RiskBetStore
 MODELED = datetime(2030, 1, 1, 10, tzinfo=timezone.utc)
 START = datetime(2030, 1, 1, 18, tzinfo=timezone.utc)
 NOW = datetime(2030, 1, 1, 21, tzinfo=timezone.utc)
+
+
+def test_readonly_settlement_database_accepts_path_with_uri_characters(tmp_path):
+    path = tmp_path / "native results #1%23.db"
+    writer = sqlite3.connect(path)
+    try:
+        writer.execute("CREATE TABLE scores (goals INTEGER)")
+        writer.execute("INSERT INTO scores VALUES (3)")
+        writer.commit()
+    finally:
+        writer.close()
+
+    reader = _readonly_connection(path)
+    try:
+        assert reader.execute("SELECT goals FROM scores").fetchone()["goals"] == 3
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            reader.execute("DELETE FROM scores")
+    finally:
+        reader.close()
 
 
 def _store(tmp_path: Path) -> RiskBetStore:

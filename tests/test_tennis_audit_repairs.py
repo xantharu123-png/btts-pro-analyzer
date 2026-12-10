@@ -106,6 +106,65 @@ def test_all_fixture_transports_failed_are_not_an_empty_day(monkeypatch):
         daily.fetch_fixtures('2026-10-02')
 
 
+def _http_failure(status):
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError('private request detail', response=response)
+
+
+def test_dual_fixture_failure_keeps_safe_statuses_from_both_providers(monkeypatch):
+    calls = []
+
+    def get(url, **kwargs):
+        source = 'sofa' if 'sofascore' in url else 'atp' if '/atp/' in url else 'wta'
+        calls.append(source)
+        raise _http_failure({'sofa': 403, 'atp': 429, 'wta': 503}[source])
+
+    monkeypatch.setattr(daily.requests, 'get', get)
+    with pytest.raises(daily.ProviderFetchError) as failure:
+        daily.fetch_fixtures('2026-10-02')
+
+    assert calls == ['sofa', 'atp', 'wta']
+    assert failure.value.fixtures == []
+    assert failure.value.issues == ['SofaScore: HTTP 403', 'ESPN atp: HTTP 429', 'ESPN wta: HTTP 503']
+    assert 'private request detail' not in str(failure.value)
+
+
+def test_fixture_fallback_keeps_partial_matches_and_both_failure_reasons(monkeypatch):
+    match = {'tour': 'ATP'}
+
+    def primary(*args, **kwargs):
+        raise requests.Timeout('private request detail')
+
+    def fallback(*args, **kwargs):
+        raise daily.ProviderFetchError(['ESPN wta: HTTP 429'], fixtures=[match])
+
+    monkeypatch.setattr(daily, 'fetch_fixtures_sofascore', primary)
+    monkeypatch.setattr(daily, 'fetch_fixtures_espn', fallback)
+    with pytest.raises(daily.ProviderFetchError) as failure:
+        daily.fetch_fixtures('2026-10-02')
+    assert failure.value.fixtures == [match]
+    assert failure.value.issues == ['SofaScore: Timeout', 'ESPN wta: HTTP 429']
+
+    monkeypatch.setattr(daily, 'fetch_fixtures_espn', lambda *a, **k: [match])
+    assert daily.fetch_fixtures('2026-10-02') == [match]
+
+
+@pytest.mark.parametrize('loader,args,expected', [
+    (daily.fetch_results_sofascore, ('2026-10-02',), 'SofaScore: HTTP 503'),
+    (daily.fetch_results_espn, ('2026-10-02', 'ATP'), 'ESPN atp: HTTP 503'),
+])
+def test_result_source_failure_keeps_status_without_request_details(monkeypatch, loader, args, expected):
+    def get(*args, **kwargs):
+        raise _http_failure(503)
+
+    monkeypatch.setattr(daily.requests, 'get', get)
+    with pytest.raises(daily.ProviderFetchError) as failure:
+        loader(*args)
+    assert failure.value.issues == [expected]
+    assert 'private request detail' not in str(failure.value)
+
+
 def test_valid_empty_primary_is_a_success_without_another_provider(monkeypatch):
     monkeypatch.setattr(daily, 'fetch_fixtures_sofascore', lambda *a, **k: [])
     monkeypatch.setattr(daily, 'fetch_fixtures_espn', lambda *a, **k: pytest.fail('extra provider'))

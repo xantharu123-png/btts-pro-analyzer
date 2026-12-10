@@ -6,12 +6,20 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 10.12.2026
 
+**Produktionsaudit und Reparaturen:** [Befund](docs/audits/2026-12-10-produktionsaudit-auswertung.md).
+Die Tennis-Fehlerdiagnose erhält Ursache und HTTP-Status beider Quellen
+beim Doppel-Ausfall; Ablauf, Abrufe und Fehlerstatus bleiben gleich.
+RisikoBet öffnet die Tennis-/E-Sport-Ergebnisdatei auch bei URI-Sonderzeichen
+im Pfad weiterhin schreibgeschützt. Kein nachgewiesener Vorteils- oder
+Modellwechsel. Offen: Anbieterantworten im nächsten Tennis-Lauf, Fußball
+am 11.12. um 03:35 und erste echte Live-Eingabe für das Forschungsarchiv.
+
 **Fußball-Nachtlauf:** Der Kontextplaner überspringt ausschließlich ausdrücklich
 nicht validierte RisikoBet-Transferzeilen mit `validation: null`. Am 10.12.
 blockierte gerade so eine Partie den weiteren Ablauf. Die gespeicherten
 Prognosen, Tipp- und Quotenregeln bleiben unverändert. Je 264 gezielte Tests
-unter `floor` und `gate` bestanden. Produktionsnachweis steht erst nach
-Veröffentlichung und dem nächsten regulären Nachtlauf an.
+unter `floor` und `gate` bestanden. Seit 10.12. 09:15 Uhr mit `c1a7d45`
+live. Der fachliche Gesamtlauf steht noch aus.
 [Nachweis](docs/audits/2026-12-10-fussball-nachtlauf-pool.md).
 
 **Team unter 2,5:** [Archivvergleich](docs/audits/2026-12-10-heimteam-drei-plus-tore.md).

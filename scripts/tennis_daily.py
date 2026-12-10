@@ -5,8 +5,8 @@ tournament to its surface, runs the full model stack (Surface-Elo +
 serve simulator + calibrator) and stores every prediction in the
 tennis shadow DB BEFORE the matches.
 
-Fixture sources: SofaScore scheduled events (blocked on many hosts)
-with ESPN scoreboard fallback (works).  Sponsor tournament names
+Fixture sources: SofaScore scheduled events with ESPN scoreboard fallback.
+Either source can fail. Sponsor tournament names
 ('Mifel Tennis Open by Telcel Oppo') are resolved to official names
 via TOURNAMENT_ALIASES — unknown surfaces fail the surface gate
 honestly (NO BET), never guessed.
@@ -137,6 +137,15 @@ class ProviderFetchError(RuntimeError):
         self.issues = list(issues)
         self.fixtures = list(fixtures)
         super().__init__("; ".join(self.issues))
+
+
+def _provider_issue(source: str, error: Exception) -> str:
+    """Keep a bounded status or type without URLs, bodies or exception details."""
+    if isinstance(error, requests.HTTPError):
+        status = getattr(error.response, "status_code", None)
+        if type(status) is int and 400 <= status <= 599:
+            return f"{source}: HTTP {status}"
+    return f"{source}: {type(error).__name__}"
 
 
 class SettlementBatchError(RuntimeError):
@@ -361,7 +370,7 @@ def _fetch_espn_events(tour: str, date: str) -> list:
     except (requests.RequestException, ValueError) as exc:
         from context_sources.tennis_capture import observe_espn_failure
         observe_espn_failure(tour)
-        raise ProviderFetchError([f"ESPN {tour}: {type(exc).__name__}"]) from exc
+        raise ProviderFetchError([_provider_issue(f"ESPN {tour}", exc)]) from None
 
 
 def fetch_results_sofascore(date: str) -> list:
@@ -375,7 +384,7 @@ def fetch_results_sofascore(date: str) -> list:
             raise ProviderFetchError(["SofaScore: invalid results scoreboard"])
         events = payload["events"]
     except (requests.RequestException, ValueError) as exc:
-        raise ProviderFetchError([f"SofaScore: {type(exc).__name__}"]) from exc
+        raise ProviderFetchError([_provider_issue("SofaScore", exc)]) from None
     result_observed_at = datetime.now(timezone.utc).isoformat()
     results = []
     for event in events:
@@ -812,9 +821,14 @@ def auto_settle_completed(today: str | None = None) -> int:
 def fetch_fixtures(date: str, *, observe_status=None) -> list:
     try:
         return fetch_fixtures_sofascore(date, observe_status=observe_status)
-    except (requests.RequestException, ValueError, ProviderFetchError):
-        pass
-    return fetch_fixtures_espn(date, observe_status=observe_status)
+    except ProviderFetchError as exc:
+        primary_issues = exc.issues
+    except (requests.RequestException, ValueError) as exc:
+        primary_issues = [_provider_issue("SofaScore", exc)]
+    try:
+        return fetch_fixtures_espn(date, observe_status=observe_status)
+    except ProviderFetchError as exc:
+        raise ProviderFetchError(primary_issues + exc.issues, fixtures=exc.fixtures) from None
 
 
 def _refresh_now() -> datetime:
