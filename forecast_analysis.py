@@ -527,11 +527,16 @@ def _sport_analysis(signal, sport, now):
     from team_sport_forecasts import SOURCE, valid_research_row, research_signal_row
     if signal.source == SOURCE and valid_research_row(research_signal_row(signal), now=now):
         basis = signal.team_sport_snapshot['team_sport_forecast']
-        from team_customer_facts import team_customer_explanation
+        from team_customer_facts import team_customer_explanation, team_display_names
         facts = team_customer_explanation(signal)
+        shown = signal.selected_competitor
+        if sport == 'basketball' and shown in (signal.competitor_a, signal.competitor_b):
+            a, b = team_display_names(signal)
+            shown = a if shown == signal.competitor_a else b
+        selection = shown if signal.selection == signal.selected_competitor else signal.selection
         return ForecastAnalysis(
             (' '.join(facts['reasons']) if sport in {'eishockey', 'ice_hockey'} and facts['reasons'] else
-             (f'{signal.selected_competitor} ist die Außenseiter-Auswahl. ' if signal.probability < .5 else '')+f'Bewertung für {signal.selected_competitor}: '+(' '.join(facts['reasons']) or f'Das sportspezifische Modell bewertet {signal.selection} mit {_percent(signal.probability)}. {signal.market}.')),
+             (f'{shown} ist die Außenseiter-Auswahl. ' if signal.probability < .5 else '')+f'Bewertung für {shown}: '+(' '.join(facts['reasons']) or f'Das sportspezifische Modell bewertet {selection} mit {_percent(signal.probability)}. {signal.market}.')),
             (facts['counterpoint'] or '')+' Modell noch nicht unabhängig bestätigt. Verletzungen und Müdigkeit sind nicht als numerische Effekte angewendet.',
             f"Basis: {basis['training_games']} abgeschlossene Spiele; Heimteam {basis['home_games']}, Auswärtsteam {basis['away_games']}. Zeitlich getrennte Auswertung: {basis['evaluation']['count']} Spiele.",
             supported=True)

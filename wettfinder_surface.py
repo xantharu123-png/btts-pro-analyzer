@@ -160,6 +160,13 @@ class WettfinderCard:
     def unvalidated_league_transfer(self) -> bool:
         return unvalidated_football_transfer(self)
 
+    @property
+    def public_event_label(self) -> str:
+        if (self.competitor_a and self.competitor_b
+                and self.event_label == f'{self.competitor_a} vs {self.competitor_b}'):
+            return f'{self.display_home_name or self.competitor_a} vs {self.display_away_name or self.competitor_b}'
+        return self.event_label
+
 
 @dataclass(frozen=True)
 class WettfinderFixtureGroup:
@@ -581,6 +588,17 @@ def build_wettfinder_card(
     display_selection = (football_double_chance_name(signal.market_key, _clean_text(signal.home_team, 'Heimteam'),
                          _clean_text(signal.away_team, 'Gastteam'), with_code=True)
                          if _token(signal.sport) in {'fussball', 'football'} else None)
+    display_home_name = display_away_name = None
+    if _token(signal.sport) == 'basketball':
+        from team_customer_facts import team_display_names
+        a, b = team_display_names(signal)
+        display_home_name = a if a != signal.competitor_a else None
+        display_away_name = b if b != signal.competitor_b else None
+        if signal.selection == signal.selected_competitor:
+            if signal.selection == signal.competitor_a:
+                display_selection = display_home_name
+            elif signal.selection == signal.competitor_b:
+                display_selection = display_away_name
     highlight_reason = forecast_highlight_reason(signal, now=now, analysis=analysis)
     return WettfinderCard(
         key=signal.key,
@@ -634,6 +652,8 @@ def build_wettfinder_card(
         highlight_reason=highlight_reason,
         analysis_data_age=analysis.data_age,
         compact_analysis=compact_analysis,
+        display_home_name=display_home_name,
+        display_away_name=display_away_name,
         display_selection=display_selection,
         result_probabilities=compact_analysis.result_probabilities,
         highlight_comparison=(football_form_comparison(signal, now=now)
@@ -719,7 +739,9 @@ def _group_additional(
     return tuple(
         WettfinderFixtureGroup(
             fixture_identity=identity,
-            label=consumer_fixture_label(group_cards[0]),
+            label=(group_cards[0].public_event_label[:160]
+                   if group_cards[0].public_event_label != group_cards[0].event_label
+                   else consumer_fixture_label(group_cards[0])),
             cards=tuple(group_cards),
         )
         for identity, group_cards in groups.items()
@@ -1051,10 +1073,11 @@ def _top_card_markup(card: WettfinderCard, *, show_price: bool = True) -> str:
             f'<p class="wf-price-note wf-price-note-{escape(card.price_tone, quote=True)}" '
             f'data-price-code="{escape(card.price_code, quote=True)}">{escape(price_note)}</p>'
         )
-    event_label = escape(card.event_label)
+    event_label = escape(card.public_event_label)
+    selection = card.display_selection if _token(card.sport) == 'basketball' and card.display_selection else card.selection
     return (
         f'<article class="wf-top-card" data-key="{escape(card.key, quote=True)}" '
-        f'aria-label="Modellprognose für {escape(card.event_label, quote=True)}">'
+        f'aria-label="Modellprognose für {escape(card.public_event_label, quote=True)}">'
         f"{_status_badges(card, featured=True, show_price=show_price)}"
         '<p class="wf-meta">'
         f'<span class="wf-sport">{escape(card.sport)}</span>'
@@ -1062,7 +1085,7 @@ def _top_card_markup(card: WettfinderCard, *, show_price: bool = True) -> str:
         f'<span class="wf-start">{escape(card.scheduled_start_label)}</span></p>'
         f'<h3 class="wf-event">{event_label}</h3>'
         f'<p class="wf-market">{escape(card.market)}</p>'
-        f'<p class="wf-selection">{escape(card.selection)}</p>'
+        f'<p class="wf-selection">{escape(selection)}</p>'
         '<div class="wf-primary-probability">'
         '<span>Modellwahrscheinlichkeit</span>'
         f'<strong>{escape(format_probability(card.model_probability))}</strong>'
@@ -1077,10 +1100,11 @@ def _top_card_markup(card: WettfinderCard, *, show_price: bool = True) -> str:
 def _compact_row_markup(card: WettfinderCard, *, grouped: bool = False, featured: bool = False, show_price: bool = True) -> str:
     """Render one flat comparison row without duplicating full-card copy."""
 
+    selection = card.display_selection if _token(card.sport) == 'basketball' and card.display_selection else card.selection
     event = '' if grouped else (
         '<div class="wf-row-event"><span class="wf-row-meta">'
         f'{escape(card.sport)} · {escape(card.scheduled_start_label)}</span>'
-        f'<strong>{escape(card.event_label)}</strong></div>'
+        f'<strong>{escape(card.public_event_label)}</strong></div>'
     )
     group_attribute = ' data-grouped="true"' if grouped else ''
     price_columns = ''
@@ -1100,11 +1124,11 @@ def _compact_row_markup(card: WettfinderCard, *, grouped: bool = False, featured
     price_attribute = f' data-price-code="{escape(card.price_code, quote=True)}"' if show_price else ''
     return (
         f'<article class="wf-row"{group_attribute} data-key="{escape(card.key, quote=True)}"{price_attribute} '
-        f'aria-label="Modellprognose für {escape(card.event_label, quote=True)}">'
+        f'aria-label="Modellprognose für {escape(card.public_event_label, quote=True)}">'
         f'{event}'
         '<div class="wf-row-pick">'
         f'<span class="wf-row-label">{escape(card.market)}</span>'
-        f"<strong>{escape(card.selection)}</strong></div>"
+        f"<strong>{escape(selection)}</strong></div>"
         f'{_row_value("Modell", format_probability(card.model_probability))}'
         f'{price_columns}'
         f"{_status_badges(card, featured=featured, show_price=show_price)}"
@@ -1178,7 +1202,7 @@ def render_match_header_html(card: WettfinderCard) -> str:
     first = card.display_home_name or card.home_team or card.competitor_a
     second = card.display_away_name or card.away_team or card.competitor_b
     if not first or not second:
-        return f'<p class="se-event">{escape(card.event_label)}</p>'
+        return f'<p class="se-event">{escape(card.public_event_label)}</p>'
     sport = _token(card.sport)
     image_kind = {'tennis': 'tennis', 'fussball': 'football', 'football': 'football',
                   'soccer': 'football', 'basketball': 'basketball', 'eishockey': 'ice_hockey',
@@ -1269,7 +1293,7 @@ def render_editorial_card_html(card: WettfinderCard, *, grouped=False, featured=
     return (
         f'<article class="wf-row se-card" data-key="{escape(card.key, quote=True)}"'
         + (' data-grouped="true"' if grouped else '')
-        + f' aria-label="Modellprognose für {escape(card.event_label, quote=True)}">'
+        + f' aria-label="Modellprognose für {escape(card.public_event_label, quote=True)}">'
         + ('<div class="se-card-top">' + head if has_match else '<div class="se-card-top se-card-top-market">')
         + '<div class="se-pick-and-reason"><div class="se-pick"><div class="se-pick-label">'
         f'<span>{escape(card.market)}</span><strong>{escape(card.display_selection or card.selection)}</strong></div>'
@@ -1293,7 +1317,7 @@ def render_wettfinder_row_html(card: WettfinderCard, *, competition: object = No
     compact = card.compact_analysis
     basis = _clean_text(compact.summary if compact is not None else card.analysis_basis, "")
     caution = _clean_text(card.analysis_caution, "")
-    event_label = card.event_label
+    event_label = card.public_event_label
     selection = card.display_selection or card.selection
     first, second = card.competitor_a, card.competitor_b
     if _token(card.sport) in {"eishockey", "ice_hockey"} and first and second and first != second:

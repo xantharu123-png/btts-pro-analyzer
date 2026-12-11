@@ -422,6 +422,43 @@ def test_euroleague_logo_uses_exact_reviewed_club_code_and_source(no_real_networ
     assert media.participant_image("basketball", "Barcelona", team_id="BAR", fixture_source="EuroLeague") is None
 
 
+@pytest.mark.parametrize("code,club", [
+    ("PAR", "Partizan Mozzart Bet Belgrade"), ("BAR", "FC Barcelona"),
+    ("VIR", "Virtus Bologna"), ("MTA", "Maccabi Rapyd Tel Aviv"),
+    ("VBC", "Valencia Basket"), ("CZV", "Crvena Zvezda Meridianbet Belgrade"),
+    ("PAO", "Panathinaikos AKTOR Athens"), ("OLY", "Olympiacos Piraeus"),
+    ("DUB", "Dubai Basketball"), ("BJK", "Besiktas Fuzul Istanbul"),
+    ("PBB", "Paris Basketball"), ("RMB", "Real Madrid"),
+    ("MIL", "Armani Olimpia Milan"), ("BAY", "FC Bayern Munich"),
+    ("ZAL", "Zalgiris Kaunas"), ("KBA", "Kosner Baskonia Vitoria-Gasteiz"),
+    ("HTA", "Hapoel IBI Tel Aviv"), ("ASV", "LDLC ASVEL Villeurbanne"),
+    ("FBT", "Fenerbahce Tarfin Istanbul"), ("EFS", "Anadolu Efes Istanbul"),
+    ("BES", "Besiktas Fuzul Istanbul"), ("PAN", "Panathinaikos AKTOR Athens"),
+    ("TEL", "Maccabi Rapyd Tel Aviv"),
+])
+def test_display_name_expands_reviewed_euroleague_club_without_a_logo_manifest(code, club):
+    for key in (code, f"euroleague:basketball:team:{code}"):
+        assert media.participant_display_name("basketball", code, team_id=key,
+                                             fixture_source="EuroLeague", competition="Euroleague") == club
+
+
+@pytest.mark.parametrize("name,team_id,provider,competition", [
+    ("PAR", "PBB", "EuroLeague", "Euroleague"),
+    ("BAR", "PAR", "EuroLeague", "Euroleague"),
+    ("Paris Basketball", "PAR", "EuroLeague", "Euroleague"),
+    ("PAR", None, "EuroLeague", "Euroleague"),
+    ("BAR", "espn:basketball:team:BAR", "EuroLeague", "Euroleague"),
+    ("BAR", "euroleague:ice_hockey:team:BAR", "EuroLeague", "Euroleague"),
+    ("BAR", "BAR", "ESPN", "Euroleague"),
+    ("BAR", "BAR", "EuroLeague", "EuroCup"),
+    ("BAR", "BAR", "EuroLeague", None),
+    ("UNKNOWN", "UNKNOWN", "EuroLeague", "Euroleague"),
+])
+def test_display_name_does_not_guess_foreign_or_unverified_euroleague_labels(name, team_id, provider, competition):
+    assert media.participant_display_name("basketball", name, team_id=team_id,
+                                         fixture_source=provider, competition=competition) == name
+
+
 def test_cricket_country_can_match_only_unique_reviewed_provider_identity(no_real_network, monkeypatch, tmp_path):
     row = {"sport": "cricket", "provider": "cricbuzz", "team_id": "2", "names": ["India", "IND"],
            "url": CRICKET_LOGO, "source": "https://www.cricbuzz.com/cricket-team/india/2"}

@@ -69,6 +69,8 @@ jobs:
           tests/test_nhl_entry_capture.py
           tests/test_nba_zurich_schedule.py
           tests/test_team_sports_capture.py
+          tests/test_sports_identity_media.py
+          tests/test_customer_explanation_surfaces.py
           tests/test_api_hockey_scanner.py
           tests/test_api_handball.py
           tests/test_handball_pilot.py
