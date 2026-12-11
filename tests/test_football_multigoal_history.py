@@ -130,7 +130,6 @@ def test_wrong_fixture_history_never_leaks_into_the_range_statistics():
 
 
 def test_manual_multiple_markets_render_history_once_per_game_not_once_per_market(monkeypatch):
-    from types import SimpleNamespace
     from manual_search_filters import SearchFilters
     from test_manual_football_filters import _render
     from test_manual_statistical_selection import candidate
@@ -140,8 +139,8 @@ def test_manual_multiple_markets_render_history_once_per_game_not_once_per_marke
     render, surface, snapshot = _render(monkeypatch, rows)
     surface.markdown = lambda text, **_: surface.messages.append(text)
     monkeypatch.setattr(football_customer_facts, 'manual_football_customer_analysis',
-        lambda *_args, **_kwargs: SimpleNamespace(summary='Kurzcheck', counterargument='Gegner',
-            facts=(), fact_details=(), details=()))
+        lambda *_args, **_kwargs: football_customer_facts.FootballCustomerAnalysis(
+            summary='Kurzcheck', counterargument='Gegner', counter_risk='Remis oder Niederlage'))
     monkeypatch.setattr(sports_form, 'manual_football_forms', lambda *_args, **_kwargs: forms())
     before = deepcopy(snapshot)
     rendered = render(SearchFilters())
