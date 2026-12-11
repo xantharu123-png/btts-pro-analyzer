@@ -92,17 +92,25 @@ def test_reference_layout_keeps_match_and_pick_together_and_opponents_visible():
     assert 'Alle 5 Spiele' in html and 'Alle 10 Spiele' in html
 
 
-def test_second_market_stays_visible_without_repeating_the_whole_match():
+@pytest.mark.parametrize('policy', ['gate', 'floor'])
+def test_second_market_stays_visible_without_repeating_the_whole_match(monkeypatch, policy):
+    monkeypatch.setenv('BETBOY_PRICE_POLICY', policy)
     card = build_wettfinder_card(editorial_football(key='TOTAL_OVER_2_5'), now=NOW)
     html = render_editorial_card_html(card, grouped=True, show_form=False)
     headline, details = html.split('<details class="se-market-details">', 1)
-    assert card.selection in headline and 'Modellchance' in headline and 'Quote' in headline
+    assert card.selection in headline and 'Modellchance' in headline
+    assert ('Quote' in headline) == (policy == 'gate')
     assert 'class="se-match"' not in html and 'class="sports-form"' not in html
     assert 'class="wf-analysis-short"' in details and 'Gegenrisiko' in details
     assert 'Statistik &amp; Details' not in details
 
 
-@pytest.mark.parametrize('signal_factory', [editorial_football, editorial_tennis])
+def editorial_away_win():
+    # Same form for both teams, but the higher goal forecast opposes the away win.
+    return editorial_football(key='RESULT_AWAY')
+
+
+@pytest.mark.parametrize('signal_factory', [editorial_football, editorial_away_win, editorial_tennis])
 @pytest.mark.parametrize('stage', ['RELEASED', 'SHADOW', 'RESEARCH'])
 @pytest.mark.parametrize('renderer', ['editorial', 'top', 'compact'])
 def test_customer_renderers_keep_sport_facts_and_do_not_export_internal_model_notes(signal_factory, stage, renderer):
@@ -124,7 +132,12 @@ def test_customer_renderers_keep_sport_facts_and_do_not_export_internal_model_no
     assert 'sports-form' in markup and 'Gegner & Ergebnisse' in markup
     assert card.compact_analysis.forms[0].results[0].opponent in markup
     if signal_factory is editorial_football:
+        assert 'Gegenrisiko' in markup
+        assert 'Gegenargument' not in markup
+    if signal_factory is editorial_away_win:
+        assert 'Gegenrisiko' in markup
         assert 'Gegenargument' in markup
+        assert 'FC Nordstadt hat die höhere Torprognose' in markup
     assert sentinel in card.compact_analysis.explanation
     assert card == replace(before_card, compact_analysis=compact)
     assert vars(signal) == before_signal
@@ -482,9 +495,10 @@ def test_rank_or_location_only_remains_a_real_observation_not_an_empty_row():
     assert '2S · 1N · 3 Spiele' in html
 
 
-def test_card_first_level_shows_minimum_odds_and_price_status():
+def test_card_first_level_shows_minimum_odds_and_price_status(monkeypatch):
     from dataclasses import replace
     from test_publication_odds_floor import priced
+    monkeypatch.setenv('BETBOY_PRICE_POLICY', 'gate')
     signal = priced(editorial_football(), (1.8,)*3)  # Forecast minimum 2.00, best offer 1.80.
     card = build_wettfinder_card(signal, signal.reference_quote, now=NOW)
     html = render_editorial_card_html(card)
@@ -498,3 +512,15 @@ def test_card_first_level_shows_minimum_odds_and_price_status():
     html = render_editorial_card_html(unpriced)
     assert 'Mindestquote</span><strong>–' in html
     assert html.count('Quote fehlt') == 1 and 'eigene Quote prüfen' in html
+
+
+def test_floor_card_omits_prices_and_status_for_priced_and_unpriced_selections(monkeypatch):
+    from test_publication_odds_floor import priced
+    monkeypatch.setenv('BETBOY_PRICE_POLICY', 'floor')
+    offered = priced(editorial_football(), (1.8,)*3)
+    for signal in (offered, replace(offered, minimum_odds=None, reference_quote=None)):
+        card = build_wettfinder_card(signal, signal.reference_quote, now=NOW)
+        html = render_editorial_card_html(card)
+        assert card.selection in html and html.count('Modellchance') == 1
+        assert 'se-price-status' not in html and 'se-number-threshold' not in html
+        assert 'Quote' not in html and 'Mindestquote' not in html and '1.80' not in html
