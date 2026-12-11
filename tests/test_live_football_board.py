@@ -130,6 +130,46 @@ def test_dismissal_is_bound_to_the_team_with_no_pick_and_disappears_after_correc
     assert '🟥' not in buttons['live_fixture_81'] and 'Rot 52′' not in header
 
 
+def test_reconnecting_live_view_gets_its_first_tick_without_reloading(monkeypatch):
+    ui = Screen({"workspace": "Live"})
+    connected = False
+    ticks, _ = mount(monkeypatch, ui, {}, connected=lambda: connected)
+    fragments = []
+    def register(**kwargs):
+        def retain(fn):
+            fragments.append(fn)
+            return fn
+        return retain
+    ui.fragment = register
+    app.render_live(None)
+    assert not ticks
+    assert len(fragments) == 1
+    connected = True
+    fragments[0]()
+    assert len(ticks) == 1
+    ui.session_state["workspace"] = "Wettfinder"
+    fragments[0]()
+    assert len(ticks) == 1
+
+
+def test_live_journal_distinguishes_local_pause_and_recovery_once_without_account_data(monkeypatch, capsys):
+    from live_football_feed import LiveFeedView, LiveRefreshIssue
+    from customer_access import ACCESS_KEY
+    ui = Screen({"workspace": "Live", ACCESS_KEY: {"account_id": "private-owner"}})
+    mount(monkeypatch, ui, {})
+    issue = LiveRefreshIssue.JOBS_DEFERRED
+    ticker = SimpleNamespace(awaiting_discovery=lambda now: False,
+                             tick_view=lambda *args, **kwargs: LiveFeedView({}, issue, False))
+    monkeypatch.setattr(app, "_live_ticker_resources", lambda key: (ticker, object()))
+    for _ in range(2):
+        app.render_live(None)
+    issue = None
+    app.render_live(None)
+    lines = [s for s in capsys.readouterr().out.splitlines() if s.startswith("Live-Ticker:")]
+    assert lines == ["Live-Ticker: jobs_deferred", "Live-Ticker: empty"]
+    assert "Live-Ticker:" not in str(ui.messages)
+
+
 def test_inactive_disconnected_or_revoked_view_cannot_tick(monkeypatch):
     import customer_access
     analyzer = SimpleNamespace()
