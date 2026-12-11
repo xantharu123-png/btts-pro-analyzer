@@ -85,7 +85,7 @@ def test_sporting_facts_stay_visible_and_raw_model_notes_stay_internal():
 
 def test_team_goal_estimate_has_explicit_unit_not_ambiguous_decimal():
     result = compact(_row('AWAY_UNDER_2_5', .896))
-    assert result.summary == 'Beta: 1,13 erwartete Tore'
+    assert result.summary == 'Torprognose Beta: 1,13 Tore · Spielvergleich nicht belegt'
 
 
 @pytest.mark.parametrize('legacy_note', [

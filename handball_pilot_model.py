@@ -2,7 +2,8 @@
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from math import erfc, isfinite, sqrt
+from math import erfc, isclose, isfinite, sqrt
+from statistics import NormalDist
 
 import numpy as np
 
@@ -10,6 +11,25 @@ MIN_LEAGUE_GAMES = 40
 MIN_TEAM_GAMES = 8
 _RIDGE = 6.0
 _MIN_MARGIN_SD = 4.0
+_STANDARD_NORMAL = NormalDist()
+
+
+def goal_margin_from_1x2(probabilities: tuple[float, float, float]) -> float | None:
+    """Recover the existing model's home-minus-away margin for display only."""
+    if (not isinstance(probabilities, tuple) or len(probabilities) != 3
+            or any(type(p) not in (float, int) or not 1e-12 < p < 1. - 1e-12 for p in probabilities)
+            or not isclose(sum(probabilities), 1., rel_tol=0., abs_tol=1e-10)):
+        return None
+    home, _, away = probabilities
+    # The normal tails are Phi((mean - .5) / sd) and Phi((-mean - .5) / sd).
+    z_home = _STANDARD_NORMAL.inv_cdf(home)
+    z_away = _STANDARD_NORMAL.inv_cdf(away)
+    inverse_sd = -(z_home + z_away)
+    # A vanishing sum makes the inverse unstable. The producing model also
+    # cannot output a distribution tighter than its four-goal scale floor.
+    if not 1e-6 <= inverse_sd <= 1. / _MIN_MARGIN_SD + 1e-9:
+        return None
+    return (z_home - z_away) / (2. * inverse_sd)
 
 
 def predict_1x2(

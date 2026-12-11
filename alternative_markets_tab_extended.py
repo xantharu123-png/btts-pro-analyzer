@@ -965,8 +965,10 @@ def create_alternative_markets_tab_extended(
                     forms = manual_football_forms(raw_candidate, recent.get(str(raw_candidate.fixture_id)),
                         model_clock=snapshot.get('scanned_at'))
                     fact_details = dict(customer.fact_details)
+                    counter = ((Fact('Gegenargument', 'Spielvergleich', (customer.counter_evidence,)),)
+                               if customer.counter_evidence else ())
                     compact = CompactAnalysis(customer.summary,
-                        (Fact('Gegenargument', 'Spielvergleich', (customer.counterargument,)),)
+                        (Fact('Gegenrisiko', customer.counter_risk),) + counter
                         + tuple(Fact(label, value, fact_details.get(label, ()))
                                 for label, value in customer.facts),
                         (), (customer.counterargument, *customer.details),

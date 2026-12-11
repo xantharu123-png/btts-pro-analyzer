@@ -85,7 +85,7 @@ def test_nhl_row_keeps_unbound_or_foreign_participant_labels(changes, competitio
 
 
 def test_caution_is_the_contra_line_and_highlights_get_no_visible_badge():
-    c = replace(card(), analysis_caution='Gegner stark in Form')
+    c = replace(card(), sport='Tennis', compact_analysis=None, analysis_caution='Gegner stark in Form')
     html = render_wettfinder_row_html(c, featured=True)
     assert '<b>Contra:</b> Gegner stark in Form' in html
     assert 'data-featured="true"' in html

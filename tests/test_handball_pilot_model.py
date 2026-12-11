@@ -30,6 +30,26 @@ def test_home_advantage_does_not_become_a_team_strength_difference():
     assert predict_1x2(history, home_id=2, away_id=1)["home"] == pytest.approx(expected_home)
 
 
+@pytest.mark.parametrize("margin", [-8, -1, 0, 1, 3, 8])
+def test_goal_margin_roundtrips_from_frozen_1x2(margin):
+    from handball_pilot_model import goal_margin_from_1x2, predict_1x2
+
+    chances = predict_1x2(_balanced_history(margin), home_id=1, away_id=2)
+    vector = tuple(chances[side] for side in ("home", "draw", "away"))
+    assert goal_margin_from_1x2(vector) == pytest.approx(margin, abs=1e-10)
+
+
+@pytest.mark.parametrize("vector", [
+    (1., 0., 0.), (0.9, 0., 0.1), (0.45, 1e-12, 0.55-1e-12),
+    (0.45, float("nan"), 0.55), (0.45, 0.25, 0.3), (0.8, 0.25, 0.1),
+    (True, 0., 0.), (0.45, 0.55), None,
+])
+def test_unstable_or_incompatible_1x2_does_not_claim_a_margin(vector):
+    from handball_pilot_model import goal_margin_from_1x2
+
+    assert goal_margin_from_1x2(vector) is None
+
+
 def test_stronger_opponents_explain_why_team_with_no_wins_is_favoured():
     from handball_pilot_model import predict_1x2
 

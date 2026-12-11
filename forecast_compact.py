@@ -164,19 +164,24 @@ def build_compact_analysis(signal, analysis, *, now, explain_double_chance=False
             from football_customer_facts import football_customer_analysis
             customer = football_customer_analysis(signal, now=now)
             if customer:
-                facts.append(Fact('Gegenargument', 'Spielvergleich', (customer.counterargument,)))
+                if customer.counter_evidence:
+                    facts.append(Fact('Gegenargument', 'Spielvergleich', (customer.counter_evidence,)))
                 fact_details = dict(customer.fact_details)
-                leading_market_fact = customer.market_facts[0] if customer.market_facts else None
-                if leading_market_fact:
+                team_goals = spec is not None and spec.kind in {'team_total', 'team_range'}
+                leading_market_facts = customer.market_facts[:2 if team_goals else 1]
+                if leading_market_facts:
                     # Put the selected market's actual record in the short
                     # check, not just a mean that looks unrelated to the pick.
                     # Keep the fitted mean separate; counts are not a new fit.
-                    label, value = leading_market_fact
                     facts.append(Fact('Torprognose', summary))
-                    summary = f'{label}: {value}'
+                    summary = '  |  '.join(f'{label}: {value}' for label, value in leading_market_facts)
+                elif team_goals and (mean := basis.get('expected_home_goals' if spec.side.startswith('home')
+                                                       else 'expected_away_goals')) is not None:
+                    team = home if spec.side.startswith('home') else away
+                    summary = f'Torprognose {team}: {_decimal(mean)} Tore · Spielvergleich nicht belegt'
                 facts.extend(Fact(label, value, fact_details.get(label, ()))
                              for label, value in customer.facts
-                             if (label, value) != leading_market_fact)
+                             if (label, value) not in leading_market_facts)
         if explain_double_chance and spec and spec.kind == 'double_chance':
             summary = _double_chance_summary(signal, home, away, result_probabilities)
         def fresh(axis):

@@ -58,6 +58,15 @@ def test_counterargument_remains_exact_for_the_selected_market(key, counter):
     assert '53,6 %' in result.counterargument
 
 
+def test_equal_goal_means_do_not_invent_a_weaker_side_for_btts():
+    row = _row('BTTS_YES')
+    row['analysis_evidence'] = project_football_analysis(row, model_basis={
+        **_basis(row), 'expected_home_goals': 1.4, 'expected_away_goals': 1.4})
+    result = api().football_customer_analysis(_signal(row), now=NOW)
+    assert result.counter_evidence == ''
+    assert result.counter_risk.startswith('mindestens ein Team ohne Tor')
+
+
 def test_display_analysis_does_not_mutate_signal_or_evidence():
     s = signal()
     before = deepcopy(vars(s))

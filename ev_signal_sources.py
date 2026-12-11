@@ -1886,10 +1886,39 @@ def _automated_model_version(row: dict) -> Optional[str]:
     return model if model is not None else prediction
 
 
-def _automated_analysis_fields(row: dict, *, now: datetime) -> dict:
+def _saved_football_history_lookup(state, *, search_date: date):
+    """Reuse this document's per-fixture display data, never current provider history."""
+    if not isinstance(state, dict) or state.get('search_date') != search_date.isoformat():
+        return None
+    results = state.get('football_recent_results')
+    if not isinstance(results, dict) or not results:
+        return None
+    cache = {}
+
+    def lookup(identity):
+        from football_customer_facts import validated_football_recent_results
+        # Many markets use the same fixture and model cutoff; validate and
+        # copy the bounded list once per identity in this document read.
+        key = tuple(identity.get(field) for field in (
+            'fixture_id', 'home_id', 'away_id', 'scheduled_start', 'model_scope', 'input_cutoff_at',
+        ))
+        if key not in cache:
+            cache[key] = validated_football_recent_results(results.get(str(key[0])), identity=identity)
+        return cache[key]
+
+    return lookup
+
+
+def _automated_analysis_fields(row: dict, *, now: datetime, saved_football_history=None) -> dict:
     """Optional presentation metadata never changes model/release eligibility."""
+    analysis = read_football_analysis(row, now=now)
+    if (analysis is not None and row.get('source') == 'football_challenge'
+            and saved_football_history is not None and 'customer_recent_results' not in analysis['basis']):
+        recent = saved_football_history(analysis['identity'])
+        if recent is not None:
+            analysis['basis']['customer_recent_results'] = recent
     return {
-        "analysis_evidence": read_football_analysis(row, now=now),
+        "analysis_evidence": analysis,
         "home_team_id": row.get("home_id"),
         "away_team_id": row.get("away_id"),
         "model_scope": row.get("model_scope"),
@@ -2086,6 +2115,9 @@ def automated_wettfinder_forecasts(
         if next_day is not None
         else None
     )
+    saved_history = _saved_football_history_lookup(football, search_date=target)
+    next_history = (_saved_football_history_lookup(document.get("football_next_day"), search_date=next_day)
+                    if next_day is not None else None)
 
     def next_day_row(row: object) -> bool:
         scheduled = _parse_iso(row.get("scheduled_start")) if isinstance(row, dict) else None
@@ -2133,7 +2165,8 @@ def automated_wettfinder_forecasts(
             or normalized_sport == "fussball"
         )
         fixture_id = row.get("fixture_id")
-        row_statuses = next_statuses if next_day_row(row) else football_statuses
+        is_next_day = next_day_row(row)
+        row_statuses = next_statuses if is_next_day else football_statuses
         if is_football and (
             not football_context_available
             or row_statuses is None
@@ -2229,7 +2262,8 @@ def automated_wettfinder_forecasts(
                         else None
                     ),
                     context_complete=_model_row_context_complete(row),
-                    **_automated_analysis_fields(row, now=current),
+                    **_automated_analysis_fields(row, now=current,
+                                                 saved_football_history=next_history if is_next_day else saved_history),
                     statistical_release_passed=(
                         row.get("statistical_release_passed")
                         if isinstance(
@@ -2288,6 +2322,7 @@ def automated_wettfinder_signals(
     target_date = date.fromisoformat(str(document["target_search_date"]))
     football_state = document.get("football")
     football_state = football_state if isinstance(football_state, dict) else {}
+    saved_history = _saved_football_history_lookup(football_state, search_date=target_date)
     football_context_statuses = _validated_football_context_statuses(
         football_state
     )
@@ -2470,7 +2505,7 @@ def automated_wettfinder_signals(
                         else None
                     ),
                     context_complete=_model_row_context_complete(row),
-                    **_automated_analysis_fields(row, now=current),
+                    **_automated_analysis_fields(row, now=current, saved_football_history=saved_history),
                     statistical_release_passed=(
                         True if row_is_football else None
                     ),
