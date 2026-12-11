@@ -90,6 +90,8 @@ def test_featured_fallback_still_requires_coverage_of_modal_outcome(key, p, cove
 
 
 def test_normal_catalog_keeps_off_modal_alternative_but_best_by_market_does_not_nominate_it():
+    from forecast_compact import compact_analysis_lines
+
     def offered(signal):
         card = build_wettfinder_card(replace(signal, key=signal.market_key), now=NOW)
         return replace(card, quote_floor_excluded=False)
@@ -102,7 +104,11 @@ def test_normal_catalog_keeps_off_modal_alternative_but_best_by_market_does_not_
     catalog = compose_wettfinder_catalog([off_modal, total])
     assert catalog.event_leads == (total,)
     assert off_modal in catalog.additional and off_modal not in catalog.featured
-    assert 'Kaderstand' in render_wettfinder_row_html(off_modal)
+    page_row = render_wettfinder_row_html(off_modal)
+    assert '<b>Gegenrisiko:</b> Heimsieg: 51,0 %' in page_row
+    assert '<b>Contra:</b> Alpha &amp; Nord hat die höhere Torprognose' in page_row
+    assert 'Kaderstand' not in page_row
+    assert any(line.startswith('Kaderstand: ') for line in compact_analysis_lines(off_modal.compact_analysis))
     assert best_wettfinder_by_market(catalog, family='Doppelte Chance').additional == ()
     assert best_wettfinder_by_market(catalog).additional == (total,)
 
