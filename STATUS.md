@@ -6,6 +6,11 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 11.12.2026
 
+**EuroLeague:** Wettfinder-Karten schreiben geprüfte Clubnamen im Titel,
+in der Auswahl und in den Begründungen aus. Kennungen für Modell,
+Quoten und Abrechnung bleiben unverändert.
+[Quelle und Prüfung](docs/audits/2026-12-11-euroleague-klarnamen.md).
+
 **Kartenbegründungen:** Der Wettfinder übernimmt passende, vor der
 Berechnung belegte Fußballergebnisse aus dem gespeicherten Tagesstand.
 Teamtore zeigen Trefferhäufigkeiten für beide Teams; das Gegenrisiko steht

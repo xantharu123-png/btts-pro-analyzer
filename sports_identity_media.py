@@ -33,6 +33,35 @@ _TEAM_SPORT_PROVIDERS = {
     "cricket": frozenset({"cricbuzz", "cricketdata"}),
     "esports": frozenset({"pandascore"}),
 }
+# Display only: official 2026–27 Round 16 game kits (games 19140–19149)
+# establish the club-code bindings. BES/PAN/TEL are the saved schedule
+# provider's alternate codes for the same fixtures, not global aliases.
+# https://mediacentre.euroleague.net/uploads/EuroleagueCore/pastmatchups/game19140.pdf
+_EUROLEAGUE_CLUB_NAMES = {
+    "ASV": "LDLC ASVEL Villeurbanne",
+    "BAR": "FC Barcelona",
+    "BAY": "FC Bayern Munich",
+    "BES": "Besiktas Fuzul Istanbul",
+    "BJK": "Besiktas Fuzul Istanbul",
+    "CZV": "Crvena Zvezda Meridianbet Belgrade",
+    "DUB": "Dubai Basketball",
+    "EFS": "Anadolu Efes Istanbul",
+    "FBT": "Fenerbahce Tarfin Istanbul",
+    "HTA": "Hapoel IBI Tel Aviv",
+    "KBA": "Kosner Baskonia Vitoria-Gasteiz",
+    "MIL": "Armani Olimpia Milan",
+    "MTA": "Maccabi Rapyd Tel Aviv",
+    "OLY": "Olympiacos Piraeus",
+    "PAN": "Panathinaikos AKTOR Athens",
+    "PAO": "Panathinaikos AKTOR Athens",
+    "PAR": "Partizan Mozzart Bet Belgrade",
+    "PBB": "Paris Basketball",
+    "RMB": "Real Madrid",
+    "TEL": "Maccabi Rapyd Tel Aviv",
+    "VBC": "Valencia Basket",
+    "VIR": "Virtus Bologna",
+    "ZAL": "Zalgiris Kaunas",
+}
 # Exact, reviewed public team thumbnails, not a wildcard CDN grant.
 _REVIEWED_ESPORT_IMAGE_URLS = frozenset({
     "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f5/Team_Spirit_new_em.svg/330px-Team_Spirit_new_em.svg.png",
@@ -258,12 +287,17 @@ def _team_logos() -> tuple[_TeamLogo, ...]:
 def participant_display_name(kind: str, name: str, *, team_id: object = None,
                              fixture_source: str | None = None,
                              competition: str | None = None) -> str:
-    """Expand only an exact reviewed NHL identity; preserve all other labels.
+    """Expand an exact reviewed NHL or EuroLeague identity for display.
 
-    This is display metadata, not a model identity or a provider lookup. The
-    local manifest's first full label is used only in the NHL namespace and
-    competition; missing or ambiguous identities never trigger name guessing.
+    Missing or ambiguous identities preserve the input label. Model and
+    provider keys are not rewritten, and nothing is fetched.
     """
+    if (kind == "basketball" and _provider(fixture_source) == "euroleague"
+            and _provider(competition) == "euroleague"):
+        native_id = _team_key(team_id, "euroleague", kind)
+        if native_id is None or _team_name(name) != _team_name(native_id):
+            return name
+        return _EUROLEAGUE_CLUB_NAMES.get(native_id.upper(), name)
     if (kind != "ice_hockey" or _provider(fixture_source) != "nhl"
             or _provider(competition) != "nhl"):
         return name

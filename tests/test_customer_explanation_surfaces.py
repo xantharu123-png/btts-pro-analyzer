@@ -4,6 +4,55 @@ from forecast_analysis import build_forecast_analysis
 from forecast_compact import build_compact_analysis
 
 
+def test_euroleague_card_spells_names_in_title_pick_basis_and_counter_without_rekeying():
+    from dataclasses import replace
+    import re
+
+    from ev_signal_sources import ModelSignal
+    from riskobet_candidates import adapt_research_matchwinner
+    from team_sport_forecasts import research_signal_row, team_sport_forecast_rows, valid_research_row
+    from test_sports_prematch import NOW, event, history
+    from wettfinder_surface import (
+        _group_additional, build_wettfinder_card, render_compact_row_html, render_match_header_html,
+        render_wettfinder_row_html, wettfinder_game_label,
+    )
+
+    identities = dict(zip(map(str, range(1, 9)), ('PAR', 'DUB', 'PAN', 'OLY', 'VIR', 'TEL', 'BES', 'BAR')))
+    games = history()
+    for game in games:
+        game.update(provider='EuroLeague', competition='Euroleague')
+        for side in ('home', 'away'):
+            code = identities[game[f'{side}_team_id']]
+            game.update({f'{side}_team_id': code, f'{side}_team': code})
+    match = event(provider='EuroLeague', competition='Euroleague', home_team='PAR', away_team='BAR',
+                  home_team_id='PAR', away_team_id='BAR', source_observed_at=NOW.isoformat())
+    snapshot = adapt_research_matchwinner('basketball', match, games, modeled_at=NOW).snapshot
+    forecast = replace(snapshot.team_sport_forecast, p_home=.5602004432036177, p_away=.4397995567963823,
+        factors=('Gegnerbereinigte erwartete Punktedifferenz Heim–Gast: 1.67; einschließlich Overtime.',
+                 'Aus den Punktedifferenzen geschätzte Streuung: 11.00 Punkte.',
+                 'Gemeinsamer Stärkenvergleich Heim–Gast (Punktedifferenz): Spielstärke -1.006316; Spielort 2.671935.'))
+    snapshot = replace(snapshot, team_sport_forecast=forecast, customer_recent_results=None)
+    row = team_sport_forecast_rows(SimpleNamespace(snapshots=(snapshot,)), now=NOW, target_date=NOW.date())[0]
+    signal = ModelSignal(**{k: v for k, v in row.items() if k in ModelSignal.__dataclass_fields__},
+                         event_label=row['event'])
+    before = research_signal_row(signal)
+    card = build_wettfinder_card(signal, now=NOW)
+    html = render_wettfinder_row_html(card)
+    assert '<strong>Partizan Mozzart Bet Belgrade vs FC Barcelona</strong>' in html
+    assert '<strong>Partizan Mozzart Bet Belgrade</strong>' in html
+    assert 'Bewertung für Partizan Mozzart Bet Belgrade' in html
+    assert 'Spielstärke spricht für FC Barcelona; Heimvorteil für Partizan Mozzart Bet Belgrade' in html
+    assert 'FC Barcelona: 44,0 % modellierte Gegenchance' in html
+    assert not re.search(r'\b(?:PAR|BAR)\b', html)
+    assert 'Partizan Mozzart Bet Belgrade' in render_match_header_html(card)
+    assert 'Partizan Mozzart Bet Belgrade vs FC Barcelona' in render_compact_row_html(card)
+    group, = _group_additional((card,))
+    assert 'Partizan Mozzart Bet Belgrade vs FC Barcelona' in wettfinder_game_label(group)
+    assert card.event_label == 'PAR vs BAR' and card.selection == 'PAR'
+    assert card.model_probability == .5602004432036177 and research_signal_row(signal) == before
+    assert valid_research_row(before, now=NOW)
+
+
 def test_team_adapter_freezes_recent_results_in_existing_display_factors():
     from test_team_sport_forecasts import _snapshot, _signal_and_input, NOW
     from team_sport_forecasts import team_sport_forecast_rows

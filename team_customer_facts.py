@@ -449,6 +449,33 @@ def _joint_strength_reason(factors, sport, a, b, chosen):
     return ('; '.join(parts)+'.', '; '.join(opposing)+'.' if opposing else None)
 
 
+def team_display_names(signal):
+    """Display aliases for a pair; keep the input identity untouched."""
+    names = (_get(signal, 'competitor_a'), _get(signal, 'competitor_b'))
+    sport = str(_get(signal, 'sport', '')).casefold().replace('_', '').replace('-', '').replace(' ', '')
+    kind = {'basketball': 'basketball', 'eishockey': 'ice_hockey', 'icehockey': 'ice_hockey'}.get(sport)
+    if kind is None or not all(isinstance(name, str) and name for name in names):
+        return names
+    from sports_identity_media import participant_display_name
+    display = tuple(participant_display_name(kind, name, team_id=_get(signal, field),
+        fixture_source=_get(signal, 'fixture_source'), competition=_get(signal, 'competition'))
+        for name, field in zip(names, ('competitor_a_id', 'competitor_b_id')))
+    return display if display[0] != display[1] else names
+
+
+def _basketball_display_results(facts, signal, names):
+    """Name only verified, typed display records after identity validation."""
+    from sports_identity_media import participant_display_name
+    view = {**facts, 'competitor_a': names[0], 'competitor_b': names[1]}
+    for field in ('a_results', 'b_results'):
+        rows = facts.get(field)
+        if isinstance(rows, (list, tuple)) and all(isinstance(row, Mapping) for row in rows):
+            view[field] = [{**row, 'opponent': participant_display_name('basketball', row.get('opponent'),
+                team_id=row.get('opponent_id'), fixture_source=_get(signal, 'fixture_source'),
+                competition=_get(signal, 'competition'))} for row in rows]
+    return view
+
+
 def team_customer_explanation(signal, probability=None, *, recent_facts=None):
     """Return reasons/counterpoint/recent tuples for public card formatters."""
     empty = {'reasons': (), 'counterpoint': None, 'recent': ()}
@@ -461,13 +488,7 @@ def team_customer_explanation(signal, probability=None, *, recent_facts=None):
         return empty
     if not _number(p) or not 0 <= p <= 1:
         return empty
-    display_a, display_b = a, b
-    if sport in {'eishockey', 'icehockey'}:
-        from sports_identity_media import participant_display_name
-        display_a, display_b = (participant_display_name('ice_hockey', name,
-            team_id=_get(signal, field), fixture_source=_get(signal, 'fixture_source'),
-            competition=_get(signal, 'competition'))
-            for name, field in ((a, 'competitor_a_id'), (b, 'competitor_b_id')))
+    display_a, display_b = team_display_names(signal)
     display_chosen = display_a if chosen == a else display_b
     counter = f'{display_b if chosen == a else display_a}: {_decimal((1-p)*100)} % modellierte Gegenchance.'
     reasons, recent = (), ()
@@ -538,8 +559,10 @@ def team_customer_explanation(signal, probability=None, *, recent_facts=None):
             except (ValueError, TypeError, AttributeError):
                 facts = {}
             else:
-                recent = _recent_lines(validated, team=True)
-                recent_counter = team_recent_counters(validated).get('home' if chosen == a else 'away')
+                visible = (_basketball_display_results(validated, signal, (display_a, display_b))
+                           if expected_sport == 'basketball' else validated)
+                recent = _recent_lines(visible, team=True)
+                recent_counter = team_recent_counters(visible).get('home' if chosen == a else 'away')
                 if recent_counter:
                     counter = recent_counter+' '+counter
         if (facts.get('schema') == 'team-recent-results-v1' and facts.get('sport') == expected_sport
@@ -547,9 +570,11 @@ def team_customer_explanation(signal, probability=None, *, recent_facts=None):
                 and facts.get('provider_event_id') == forecast.get('provider_event_id')
                 and _clock(facts.get('modeled_at')) == _clock(forecast.get('modeled_at'))
                 and facts.get('competitor_a') == a and facts.get('competitor_b') == b):
-            recent = _recent_lines(facts, team=True)
+            visible = (_basketball_display_results(facts, signal, (display_a, display_b))
+                       if expected_sport == 'basketball' else facts)
+            recent = _recent_lines(visible, team=True)
             if recent:
-                recent_counter = team_recent_counters(facts).get('home' if chosen == a else 'away')
+                recent_counter = team_recent_counters(visible).get('home' if chosen == a else 'away')
                 if recent_counter:
                     counter = recent_counter+' '+counter
         if not recent:
