@@ -466,8 +466,23 @@ def _evidence_copy(signal: ModelSignal, confirmed_tip: bool) -> tuple[str, str]:
 
 def build_handball_wettfinder_card(selection) -> WettfinderCard:
     """Present one admitted 1X2 selection without creating a recommendation signal."""
+    from handball_pilot_model import goal_margin_from_1x2
+
     key = f"handball:{selection.event_id}"
     side = {"home": selection.home, "draw": "Unentschieden", "away": selection.away}[selection.side]
+    probabilities = selection.outcome_probabilities
+    margin = goal_margin_from_1x2(probabilities)
+    basis = ""
+    if margin is not None and abs(margin) >= .05 and selection.side == ("home" if margin > 0 else "away"):
+        difference = f"{abs(margin):.1f}".rstrip("0").rstrip(".").replace(".", ",")
+        unit = "Tor" if difference == "1" else "Tore"
+        basis = (f"{side} liegt im Modell rund {difference} {unit} vorn. "
+                 "Basis: Ligaergebnisse mit Gegnerstärke und Heimvorteil.")
+    elif probabilities is not None:
+        basis = "Reguläre Spielzeit: " + " · ".join(
+            f"{label} {format_probability(p)}"
+            for label, p in zip((selection.home, "Remis", selection.away), probabilities, strict=True)
+        )
     return WettfinderCard(
         key=key, sport="Handball", competition=selection.league,
         scheduled_start_label=format_scheduled_start(selection.starts_at.isoformat()),
@@ -478,7 +493,7 @@ def build_handball_wettfinder_card(selection) -> WettfinderCard:
         model_probability=selection.probability, cautious_probability=None, value_threshold=None,
         observed_odds=None, bookmaker=None, reference_quote=None, price_code="", price_label="", price_tone="",
         evidence_label="Modell-Auswahl", evidence_tone="muted", context_label="", detail="",
-        analysis_basis="Modell-Auswahl für die reguläre Spielzeit.",
+        analysis_basis=basis,
         confirmed_tip=False, manual_quote_key=key, can_check_manual_quote=False, display_only=True,
     )
 
@@ -1303,7 +1318,17 @@ def render_wettfinder_row_html(card: WettfinderCard, *, competition: object = No
     reasons = ""
     if basis:
         reasons += '<span class="rb-row-pro"><b>Grundlage:</b> ' + escape(basis) + "</span>"
-    if caution:
+    if compact is not None and compact.football_goal_history:
+        # Keep the mathematical complement separate from contrary evidence.
+        # Data gaps are already available in the context and match details.
+        risk = next((fact.value for fact in compact.facts if fact.label == 'Gegenrisiko'), '')
+        contrary = next((fact.details[0] for fact in compact.facts
+                         if fact.label == 'Gegenargument' and fact.details), '')
+        if risk:
+            reasons += '<span class="rb-row-risk"><b>Gegenrisiko:</b> ' + escape(risk) + "</span>"
+        if contrary:
+            reasons += '<span class="rb-row-contra"><b>Contra:</b> ' + escape(contrary) + "</span>"
+    elif caution:
         reasons += '<span class="rb-row-contra"><b>Contra:</b> ' + escape(caution) + "</span>"
     if show_context and card.context_label and card.context_label != "ausstehend":
         reasons += '<span class="rb-row-missing">Kontext: ' + escape(card.context_label) + "</span>"

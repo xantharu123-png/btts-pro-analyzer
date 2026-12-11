@@ -4,7 +4,14 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 10.12.2026
+## Stand: 11.12.2026
+
+**Kartenbegründungen:** Der Wettfinder übernimmt passende, vor der
+Berechnung belegte Fußballergebnisse aus dem gespeicherten Tagesstand.
+Teamtore zeigen Trefferhäufigkeiten für beide Teams; das Gegenrisiko steht
+getrennt von einem tatsächlichen Contra. Handball erklärt den modellierten
+Torabstand auf Basis der Ligaergebnisse. Modelle und Tippauswahl bleiben gleich.
+[Prüfbeispiele und Abnahme](docs/audits/2026-12-11-kartenbegruendung.md).
 
 **Live-Wettfinder:** Bei gültiger, aktueller Spieluhr vor Minute 15 zeigt
 BetBoy «Noch zu früh für einen Live-Tipp». Ab Minute 15 gehört tatsächlich

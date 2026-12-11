@@ -20,6 +20,8 @@ class FootballCustomerAnalysis:
     details: tuple[str, ...] = ()
     fact_details: tuple[tuple[str, tuple[str, ...]], ...] = ()
     market_facts: tuple[tuple[str, str], ...] = ()
+    counter_risk: str = ''
+    counter_evidence: str = ''
 
 
 _RECENT_FIELDS = {'schema', 'fixture_id', 'home_id', 'away_id', 'scheduled_start',
@@ -210,11 +212,11 @@ def recent_football_goal_market_facts(recent, spec, *, home, away):
         opposing_side = 'away' if own_side == 'home' else 'home'
         own, opponent = (home, away) if own_side == 'home' else (away, home)
         contract = contract.rsplit(' für ', 1)[0]
-        subjects = ((own_side, 'scored', f'{own} · {contract}'),
-                    (opposing_side, 'conceded', f'{opponent} · Gegentore: {contract}'))
+        subjects = ((own_side, 'scored', own, contract),
+                    (opposing_side, 'conceded', opponent, contract.replace('Tore', 'Gegentore').replace('1 Tor', '1 Gegentor')))
     else:
-        subjects = (('home', 'total', f'{home}-Spiele · {contract}'),
-                    ('away', 'total', f'{away}-Spiele · {contract}'))
+        subjects = (('home', 'total', f'{home}-Spiele', contract),
+                    ('away', 'total', f'{away}-Spiele', contract))
 
     def matches(row, field):
         if spec.kind == 'btts':
@@ -226,15 +228,27 @@ def recent_football_goal_market_facts(recent, spec, *, home, away):
         return goals > spec.threshold if spec.side.endswith('over') else goals < spec.threshold
 
     facts, details = [], []
-    for side, field, label in subjects:
+    for side, field, name, condition in subjects:
         rows = recent[side]
         if not rows:
             continue
+        venue_filtered = False
+        if field != 'total' and recent['model_scope'] == 'same_competition':
+            venue_rows = [row for row in rows if row['venue'] == side]
+            # Filter the stored last-ten list, not the larger model input.
+            # With fewer than five such rows keep the clearly labelled overall record.
+            if len(venue_rows) >= 5:
+                rows = venue_rows
+                name += ' zuhause' if side == 'home' else ' auswärts'
+                venue_filtered = True
+            else:
+                name += ' (alle Spielorte)'
+        label = f'{name} · {condition}'
         short = rows[:5]
         count = sum(matches(row, field) for row in short)
         value = f'{count}/{len(short)} zuletzt' if len(short) == 5 else f'{count}/{len(short)} erfasst'
-        if len(rows) == 10:
-            value += f' · {sum(matches(row, field) for row in rows)}/10'
+        if len(rows) == 10 or (venue_filtered and len(rows) > 5):
+            value += f' · {sum(matches(row, field) for row in rows)}/{len(rows)}'
         facts.append((label, value))
         team = home if side == 'home' else away
         details.append((label, (
@@ -292,7 +306,8 @@ def football_customer_analysis(signal, *, now):
         return None
     contract, counter = _contract(spec, home, away)
     summary = f'{rates}; {contract}: {_percent(signal.probability)} im Modell.'
-    caution = f'Gegenargument – {counter}: {_percent(1-signal.probability)} im Modell.'
+    counter_risk = f'{counter}: {_percent(1-signal.probability)} im Modell'
+    opposition = ''
     left, right = basis.get('expected_home_goals'), basis.get('expected_away_goals')
     # Describe the actual opposing model feature, not just the event complement.
     # Side orientation is essential for X2/1X and weaker outright winners.
@@ -301,16 +316,14 @@ def football_customer_analysis(signal, *, now):
     if opposing_side and left is not None and right is not None:
         other, own, opponent = (left, right, home) if opposing_side == 'home' else (right, left, away)
         if other > own:
-            caution = (f'{opponent} hat die höhere Torprognose '
-                       f'({_decimal(other)} gegenüber {_decimal(own)}); {caution}')
-        else:
-            caution = f'{opponent} bleibt mit {_decimal(other)} erwarteten Toren im Modell berücksichtigt; {caution}'
+            opposition = (f'{opponent} hat die höhere Torprognose '
+                          f'({_decimal(other)} gegenüber {_decimal(own)}).')
     elif spec.key == 'RESULT_DRAW' and left is not None and right is not None and left != right:
         stronger, expected = (home, left) if left > right else (away, right)
-        caution = f'Die Torprognosen sind nicht gleich; {stronger} liegt mit {_decimal(expected)} höher. {caution}'
-    elif spec.key == 'BTTS_YES' and left is not None and right is not None:
+        opposition = f'Die Torprognosen sind nicht gleich; {stronger} liegt mit {_decimal(expected)} höher.'
+    elif spec.key == 'BTTS_YES' and left is not None and right is not None and left != right:
         lower, expected = (home, left) if left <= right else (away, right)
-        caution = f'{lower} hat die niedrigere Torprognose ({_decimal(expected)}); ein torloses Team genügt zum Scheitern. {caution}'
+        opposition = f'{lower} hat die niedrigere Torprognose ({_decimal(expected)}).'
     facts = []
     form = basis.get('form_samples')
     if form:
@@ -338,9 +351,12 @@ def football_customer_analysis(signal, *, now):
                 their_wins = sum(r['scored'] > r['conceded'] for r in theirs)
                 if their_wins > our_wins:
                     other_team, own_team = (home, away) if opposing_side == 'home' else (away, home)
-                    caution = f'{other_team} gewann {their_wins} der letzten 5 erfassten Spiele, {own_team} gewann {our_wins}. ' + caution
+                    opposition = f'{other_team} gewann {their_wins} der letzten 5 erfassten Spiele, {own_team} gewann {our_wins}. ' + opposition
     if not details:
         details = ['Sieg-/Remis-/Niederlagenbilanz nicht hinterlegt; Gegner der letzten Spiele sind in diesem Kartenstand nicht gespeichert.']
     else:
         details.append('Erfasste Ergebnisse aus dem geladenen Modellumfang; keine vollständige teamübergreifende Gegnerstärke-Bewertung.')
-    return FootballCustomerAnalysis(summary, caution, tuple(facts), tuple(details), tuple(fact_details), market_facts)
+    opposition = opposition.strip()
+    caution = ' '.join(filter(None, (opposition, f'Gegenrisiko – {counter_risk}.')))
+    return FootballCustomerAnalysis(summary, caution, tuple(facts), tuple(details), tuple(fact_details),
+                                    market_facts, counter_risk, opposition)

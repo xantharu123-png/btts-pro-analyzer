@@ -10,11 +10,13 @@ from test_workflow_integrity import _RecordingStreamlit, _automatic_status
 
 
 def _selection(game_id='DE:39:2030:101', *, home='Nordstadt', league='Bundesliga',
-               side='home', probability=.64, start_minutes=40, expires_minutes=20):
+               away='Südstadt', side='home', probability=.64, start_minutes=40,
+               expires_minutes=20, outcome_probabilities=None):
     return SimpleNamespace(
-        event_id=game_id, league=league, home=home, away='Südstadt',
+        event_id=game_id, league=league, home=home, away=away,
         starts_at=NOW + timedelta(minutes=start_minutes), side=side,
         probability=probability, expires_at=NOW + timedelta(minutes=expires_minutes),
+        outcome_probabilities=outcome_probabilities,
     )
 
 
@@ -95,6 +97,26 @@ def test_mixed_default_records_handball_as_model_only_not_a_tip_or_bookmark(monk
     assert page.receipts == [('wettfinder_automatic', (player.key,), ())]
     assert page.exposure == [(('ES:58:2030:101', 'DE:39:2030:101'), NOW)]
     assert page.rails == [((player.key,), (player.key,))]
+
+
+def test_handball_basis_relates_the_expected_margin_to_the_teams(monkeypatch):
+    # Exact (unrounded) 1X2 vector from the saved NB I example. Reconstruct
+    # the model's expected margin, not raw historical head-to-head scores.
+    game = _selection(home='Ferencvaros', away='Csurgoi', league='NB I', side='away',
+                      probability=.5373084971995562,
+                      outcome_probabilities=(.397040274, .0656512288004438, .5373084971995562))
+    page = _render(monkeypatch, [game], filters={'wettfinder_automatic_sport_v2': 'Handball'})
+    assert 'Csurgoi liegt im Modell rund 1,1 Tore vorn' in page.html
+    assert 'Gegnerstärke' in page.html and 'Heimvorteil' in page.html
+    assert 'Modell-Auswahl für die reguläre Spielzeit.' not in page.html
+    assert not page.bookmarks and not page.receipts
+
+
+def test_handball_basis_shows_the_split_without_claiming_an_unstable_margin(monkeypatch):
+    game = _selection(side='away', probability=.75, outcome_probabilities=(.25, 0., .75))
+    page = _render(monkeypatch, [game])
+    assert 'Nordstadt 25.0 %' in page.html and 'Remis 0.0 %' in page.html and 'Südstadt 75.0 %' in page.html
+    assert 'Tore vorn' not in page.html
 
 
 def test_tennis_tomorrow_is_visible_above_70_but_never_bookmarked_or_archived(monkeypatch):

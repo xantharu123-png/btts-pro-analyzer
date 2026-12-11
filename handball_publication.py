@@ -29,6 +29,7 @@ class HandballSelection:
     expires_at: datetime
     fixture: tuple[int, int, int, int, str] | None = None
     decided_at: datetime | None = None
+    outcome_probabilities: tuple[float, float, float] | None = None
 
 
 def _time(value):
@@ -88,11 +89,13 @@ def _model_pick(profile, league_id, season, key, forecast, receipt, now=None):
         revised = _time(forecast['revision_confirmed_at'])
         if revised is None or not revised <= min(observed, decided):
             return None
-    side = _modal_side(forecast.get('p'))
+    probabilities = forecast.get('p')
+    side = _modal_side(probabilities)
     if side is None:
         return None
     return HandballSelection(f'{profile.code}:{league_id}:{season}:{game_id}', profile.name, home, away,
-                             start, side, forecast['p'][side], start, tuple(fixture), decided)
+                             start, side, probabilities[side], start, tuple(fixture), decided,
+                             outcome_probabilities=(probabilities['home'], probabilities['draw'], probabilities['away']))
 
 
 def build_handball_model_publication(league, *, season, games, forecasts, observed_at):

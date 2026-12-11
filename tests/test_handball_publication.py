@@ -183,6 +183,8 @@ def test_model_cards_are_bound_before_pricing_and_survive_missing_or_unusable_of
             assert len(model) == 1
             assert model[0].fixture == (LEAGUE_IDS[profile.code], season, 1, 2, self.kickoff.isoformat())
             assert model[0].decided_at == now
+            assert model[0].outcome_probabilities[0] == model[0].probability
+            assert sum(model[0].outcome_probabilities) == pytest.approx(1.)
             return super().league_prices(profile, season, now=now)
 
     monkeypatch.setenv('BETBOY_HANDBALL_PILOT', '1')

@@ -31,16 +31,51 @@ def facts(key, history=None):
 def test_under_market_uses_scored_for_selected_side_and_conceded_for_opponent():
     result, details = facts('AWAY_UNDER_2_5')
     assert dict(result) == {'Beta · höchstens 2 Tore': '5/5 zuletzt · 7/10',
-                            'Alpha · Gegentore: höchstens 2 Tore': '5/5 zuletzt · 9/10'}
+                            'Alpha · höchstens 2 Gegentore': '5/5 zuletzt · 9/10'}
     assert '7:1' in ' '.join(dict(details)['Beta · höchstens 2 Tore'])
     assert '1:7' not in ' '.join(dict(details)['Beta · höchstens 2 Tore'])
     assert 'Beobachtete Ergebnisse' in ' '.join(dict(details)['Beta · höchstens 2 Tore'])
 
 
+def test_team_total_row_pairs_venue_specific_counts_and_labels_complement_as_risk():
+    from wettfinder_surface import build_wettfinder_card, render_wettfinder_row_html
+
+    row = _row('AWAY_UNDER_2_5', .673364)
+    row['model_scope'] = 'same_competition'
+    # Each club also has five matches at the opposite venue. Including those
+    # would give different counts and muddy the match-up explanation.
+    history = [game(100+i, home=40, away=12, score=(1, n), age=i+1)
+               for i, n in enumerate([1, 3, 0, 1, 2])]
+    history += [game(110+i, home=12, away=40, score=(4, 1), age=i+6) for i in range(5)]
+    history += [game(200+i, home=11, away=40, score=(1, n), age=i+1)
+                for i, n in enumerate([2, 0, 1, 3, 4])]
+    history += [game(210+i, home=40, away=11, score=(4, 1), age=i+6) for i in range(5)]
+    row['analysis_evidence'] = project_football_analysis(
+        row, model_basis={**_basis(row), 'customer_recent_results': builder(history, row)})
+    card = build_wettfinder_card(_signal(row), now=NOW+timedelta(hours=3))
+    html = render_wettfinder_row_html(card)
+    assert 'Beta auswärts · höchstens 2 Tore: 4/5' in html
+    assert 'Alpha zuhause · höchstens 2 Gegentore: 3/5' in html
+    assert '<b>Gegenrisiko:</b> mindestens 3 Tore für Beta: 32,7 %' in html
+    assert '<b>Contra:</b>' not in html
+    assert card.model_probability == pytest.approx(.673364)
+
+
+def test_validated_football_row_without_observed_results_says_counts_are_missing():
+    from wettfinder_surface import build_wettfinder_card, render_wettfinder_row_html
+
+    row = _row('AWAY_UNDER_2_5', .673364)
+    row['analysis_evidence'] = project_football_analysis(row, model_basis=_basis(row))
+    html = render_wettfinder_row_html(build_wettfinder_card(_signal(row), now=NOW+timedelta(hours=3)))
+    assert 'Torprognose Beta: 1,13' in html
+    assert 'Spielvergleich nicht belegt' in html
+    assert '<b>Gegenrisiko:</b>' in html and '<b>Contra:</b>' not in html
+
+
 def test_home_market_reverses_team_roles_not_scores():
     result, _ = facts('HOME_UNDER_2_5')
     assert dict(result) == {'Alpha · höchstens 2 Tore': '5/5 zuletzt · 10/10',
-                            'Beta · Gegentore: höchstens 2 Tore': '5/5 zuletzt · 10/10'}
+                            'Beta · höchstens 2 Gegentore': '5/5 zuletzt · 10/10'}
 
 
 @pytest.mark.parametrize('key,expected', [
@@ -90,7 +125,8 @@ def test_exact_bound_card_keeps_model_probability_and_adds_short_observed_facts(
     customer = football_customer_analysis(signal, now=now)
     compact = build_compact_analysis(signal, build_forecast_analysis(signal, now=now), now=now)
     assert dict(customer.facts)['Beta · höchstens 2 Tore'] == '5/5 zuletzt · 7/10'
-    assert compact.summary == 'Beta · höchstens 2 Tore: 5/5 zuletzt · 7/10'
+    assert compact.summary == ('Beta · höchstens 2 Tore: 5/5 zuletzt · 7/10  |  '
+                               'Alpha · höchstens 2 Gegentore: 5/5 zuletzt · 9/10')
     assert not any(f.label == 'Beta · höchstens 2 Tore' for f in compact.facts)
     assert next(f for f in compact.facts if f.label == 'Torprognose').value == 'Beta: 1,13 erwartete Tore'
     assert signal.probability == .72
