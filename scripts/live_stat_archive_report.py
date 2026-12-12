@@ -110,6 +110,15 @@ def _add_fixture(report, fixture, samples):
     report["fixtures_with_xg"] += xg
     report["fixtures_without_xg"] += no_xg
     report["samples"] += len(samples)
+    # Raw viewing coverage only. Reaching a checkpoint does not prove a
+    # continuous 5–10 minute window, a valid counter or a final result.
+    windows = report["windows"]
+    windows["max_samples_per_fixture"] = max(windows["max_samples_per_fixture"], len(samples))
+    windows["before_minute_30_only"] += all(row["minute"] < _ANCHORS[0][0] for row in samples)
+    checkpoints = [row for row in samples if row["extra"] == 0 and any(
+        start <= row["minute"] <= end for start, end in _ANCHORS)]
+    windows["fixtures_at_checkpoint"] += bool(checkpoints)
+    windows["fixtures_at_checkpoint_without_xg"] += any(row["has_xg"] == 0 for row in checkpoints)
     for name in _BRANCHES:
         corners = name == "corners"
         without_xg = name == "goals_without_xg"
@@ -139,6 +148,8 @@ def _add_fixture(report, fixture, samples):
 def _report(path):
     report = dict(archive_exists=False, pages=0, first_sample_at=None, last_sample_at=None,
                   goal_result_sources={}, corner_result_sources={},
+                  windows=dict(before_minute_30_only=0, fixtures_at_checkpoint=0,
+                               fixtures_at_checkpoint_without_xg=0, max_samples_per_fixture=0),
                   fixtures_observed=0, fixtures_with_xg=0, fixtures_without_xg=0, samples=0,
                   caps=dict(fixtures=MAX_FIXTURES, samples_per_fixture=MAX_SAMPLES_PER_FIXTURE, pages=MAX_PAGES),
                   **{name: dict.fromkeys(_COUNTS, 0) for name in _BRANCHES})

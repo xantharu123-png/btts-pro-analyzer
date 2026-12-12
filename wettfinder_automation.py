@@ -3545,6 +3545,7 @@ def _scanner_completed_history_loader(
     sport: str,
     *,
     target_date: date,
+    basketball_league: str = "All",
 ) -> Optional[Callable[..., Iterable[Mapping[str, object]]]]:
     """Expose a real scanner history method when that scanner provides one.
 
@@ -3558,7 +3559,7 @@ def _scanner_completed_history_loader(
     method_specs: dict[str, tuple[str, tuple[object, ...]]] = {
         "basketball": (
             "get_completed_games",
-            ("All", start_date, target_date),
+            (basketball_league, start_date, target_date),
         ),
         "ice_hockey": (
             "get_completed_nhl_games",
@@ -3691,15 +3692,33 @@ def _default_basketball_risk_source(
     history_loader: Optional[
         Callable[..., Iterable[Mapping[str, object]]]
     ] = None,
+    *,
+    clock: Optional[Callable[[], datetime]] = None,
+    next_day: bool = False,
+    schedule_denials: Optional[dict[str, str]] = None,
 ) -> RiskSourceBatch:
+    """One run's two date windows share denials, never games or timestamps."""
     from scanners.basketball_scanner import BasketballScanner
 
     scanner = BasketballScanner()
-    events = scanner.get_upcoming_games("All", target_date, target_date)
+    end = target_date + timedelta(days=1) if next_day else target_date
+    blocked = (schedule_denials or {}).get("nba_schedule")
+    events = scanner.get_upcoming_games("Euroleague" if blocked else "All", target_date, end)
+    if blocked:
+        scanner.errors["nba_schedule"] = blocked
+    # Only a definite refusal of the scoreboard, not a temporary transport
+    # failure or a partial day response, may stop subsequent ESPN reads.
+    denial = scanner.errors.get("nba_schedule")
+    euro_only = denial in ("HTTP 401", "HTTP 403", "HTTP 429") and not any(
+        event.get("source") == "ESPN" for event in events
+    )
+    if euro_only and schedule_denials is not None:
+        schedule_denials["nba_schedule"] = denial
     resolved_history_loader = history_loader or _scanner_completed_history_loader(
         scanner,
         "basketball",
         target_date=target_date,
+        basketball_league="Euroleague" if euro_only else "All",
     )
     return _riskobet_research_batch(
         "basketball",
@@ -3708,6 +3727,8 @@ def _default_basketball_risk_source(
         now=now,
         source_errors=scanner.errors.values(),
         history_loader=resolved_history_loader,
+        clock=clock,
+        event_day_filter=_next_day_team_event_filter(target_date, "basketball") if next_day else None,
     )
 
 
@@ -3802,33 +3823,6 @@ def _next_day_team_event_filter(target_date: date, sport: str):
     return keep
 
 
-def _next_day_basketball_source(
-    target_date: date,
-    now: datetime,
-    history_loader: Optional[Callable[..., Iterable[Mapping[str, object]]]] = None,
-) -> RiskSourceBatch:
-    """Tomorrow's basketball research (owner step 3a, 11.11.2026), never stored in RisikoBet.
-
-    ESPN lists a game under its North American date, so tonight's games (after
-    midnight in Zurich) come with today's date: the window reads both days, one
-    request each, and keeps the next Zurich day only.
-    """
-    from scanners.basketball_scanner import BasketballScanner
-
-    scanner = BasketballScanner()
-    events = scanner.get_upcoming_games("All", target_date, target_date + timedelta(days=1))
-    return _riskobet_research_batch(
-        "basketball",
-        events,
-        adapt_basketball_research,
-        now=now,
-        source_errors=scanner.errors.values(),
-        history_loader=history_loader or _scanner_completed_history_loader(
-            scanner, "basketball", target_date=target_date),
-        event_day_filter=_next_day_team_event_filter(target_date, "basketball"),
-    )
-
-
 def _next_day_ice_hockey_source(
     target_date: date,
     now: datetime,
@@ -3909,12 +3903,14 @@ def _riskobet_default_sources(
         "cricket": research_due,
     }
     if research_due:
+        basketball_denials: dict[str, str] = {}
         sources.update(
             {
                 "basketball": lambda: _default_basketball_risk_source(
                     target_date,
                     now,
                     research_history_loaders.get("basketball"),
+                    clock=clock, schedule_denials=basketball_denials,
                 ),
                 "ice_hockey": lambda: _default_ice_hockey_risk_source(
                     target_date,
@@ -3932,8 +3928,9 @@ def _riskobet_default_sources(
                 # Owner step 3a (11.11.2026): tomorrow's Wettfinder model rows. The run
                 # takes these out before RisikoBet, whose catalog stays on today.
                 "next_day": {
-                    "basketball": lambda: _next_day_basketball_source(
+                    "basketball": lambda: _default_basketball_risk_source(
                         target_date, now, research_history_loaders.get("basketball"),
+                        clock=clock, next_day=True, schedule_denials=basketball_denials,
                     ),
                     "ice_hockey": lambda: _next_day_ice_hockey_source(
                         target_date, now, research_history_loaders.get("ice_hockey"), clock=clock,
