@@ -1,5 +1,5 @@
 """Offline regressions for the 02 October scanner/mathematical audit."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -110,6 +110,90 @@ def _http_failure(status):
     response = requests.Response()
     response.status_code = status
     return requests.HTTPError('private request detail', response=response)
+
+
+def _offline_day(monkeypatch, rows, get):
+    monkeypatch.setattr(daily.requests, 'get', get)
+    monkeypatch.setattr(daily.shadow, 'recover_open_side_settlements', lambda: 0)
+    monkeypatch.setattr(daily.shadow, 'pending_predictions', lambda: rows)
+    monkeypatch.setattr(daily.shadow, 'settle', lambda *a, **kw: pytest.fail('no terminal'))
+    monkeypatch.setattr(daily.shadow, 'workload_history', lambda *_: [])
+    monkeypatch.setattr(daily.shadow, 'summary', lambda: {})
+    monkeypatch.setattr(daily, 'tournament_surface_map', lambda *_: {})
+    return daily._run_daily(SimpleNamespace(date='2026-12-11', allow_legacy_model=False))
+
+
+def _pending(tour, day, source='ESPN'):
+    return dict(match_date=day, tour=tour, fixture_source=source,
+                provider_event_id='1', player_a='Alpha', player_b='Beta')
+
+
+def _empty_scoreboard():
+    return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {'events': []})
+
+
+def test_daily_access_denial_prioritizes_today_and_counts_dates_not_predictions(monkeypatch, capsys):
+    rows = [_pending(tour, (date(2026, 1, 1) + timedelta(days=i)).isoformat())
+            for tour, n in [('ATP', 28), ('WTA', 41)] for i in range(n)]
+    rows += rows + rows[:59]  # 197 predictions, 69 different tour/date requests
+    calls = []
+
+    def denied(url, **kwargs):
+        calls.append(url)
+        raise _http_failure(403)
+
+    for _ in range(2):  # a failed day must not disable the next run
+        calls.clear()
+        assert _offline_day(monkeypatch, rows, denied) == 1
+        assert len(calls) == 3
+        assert calls[0].endswith('/2026-12-11')
+        assert all('dates=20261211' in url for url in calls[1:])
+        out, err = capsys.readouterr()
+        tail = (out + err)[-2500:]
+        for source in ('SofaScore', 'ESPN atp', 'ESPN wta'):
+            assert f'fixtures:{source}:403' in tail
+        assert '"results:ESPN atp:deferred": 28' in tail
+        assert '"results:ESPN wta:deferred": 41' in tail
+        assert 'private request detail' not in out + err
+        assert 'http' not in err.lower()
+
+
+@pytest.mark.parametrize('status', [401, 403, 429, 503])
+def test_history_denial_is_local_to_one_tour_not_a_blanket_stop(monkeypatch, status):
+    calls = []
+    rows = [_pending(tour, day) for day in ('2026-01-01', '2026-01-02') for tour in ('ATP', 'WTA')]
+
+    def get(url, **kwargs):
+        calls.append(url)
+        if '/atp/' in url:
+            raise _http_failure(status)
+        return _empty_scoreboard()
+
+    assert _offline_day(monkeypatch, rows, get) == 1
+    assert calls[0].endswith('/2026-12-11')
+    assert 'dates=20260102' in calls[1]  # newest result first, not the oldest backlog
+    assert sum('/atp/' in url for url in calls) == (2 if status == 503 else 1)
+    assert sum('/wta/' in url for url in calls) == 2
+
+
+def test_denied_primary_with_valid_fallback_still_reports_deferred_terminals(monkeypatch, capsys):
+    def get(url, **kwargs):
+        if 'sofascore' in url:
+            raise _http_failure(403)
+        return _empty_scoreboard()
+
+    assert _offline_day(monkeypatch, [], get) == 0
+    assert _offline_day(monkeypatch, [_pending('ATP', '2026-01-01', 'SofaScore')], get) == 1
+    assert 'result_source_deferred' in capsys.readouterr().out
+
+
+def test_espn_does_not_send_another_providers_referrer(monkeypatch):
+    def get(url, **kwargs):
+        assert 'Referer' not in kwargs['headers']
+        return _empty_scoreboard()
+
+    monkeypatch.setattr(daily.requests, 'get', get)
+    assert daily.fetch_results_espn('2026-01-01', 'ATP') == []
 
 
 def test_dual_fixture_failure_keeps_safe_statuses_from_both_providers(monkeypatch):

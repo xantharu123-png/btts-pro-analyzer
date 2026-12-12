@@ -3,6 +3,7 @@ from copy import deepcopy
 from dataclasses import asdict
 import json
 import math
+from pathlib import Path
 import subprocess
 import sys
 from types import ModuleType
@@ -81,7 +82,8 @@ def test_two_to_three_preserves_all_previous_95_probabilities_settlements_and_ca
         fixture, history, curves, original_capture=originals.append)
     # Execute the actual immutable 95-market predecessor in this numerical
     # runtime. Its 90-market original and calibrated q are still the owners.
-    sources = {name: subprocess.check_output(["git", "show", f"{PREVIOUS_REVISION}:{name}.py"])
+    root = Path(__file__).resolve().parents[1]
+    sources = {name: subprocess.check_output(["git", "show", f"{PREVIOUS_REVISION}:{name}.py"], cwd=root)
                for name in ("challenge_engine", "football_joint_calibration")}
     with monkeypatch.context() as patch:
         modules = {name: ModuleType(name) for name in sources}

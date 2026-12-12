@@ -121,6 +121,62 @@ def test_expired_empty_cache_is_not_a_result_for_the_inflight_rediscovery(reader
     assert set(warm.rows) == {2} and not warm.loading and warm.issue is None
 
 
+@pytest.mark.parametrize("blocked_at", ["discover", "details"])
+def test_local_job_pause_does_not_spend_a_provider_interval(monkeypatch, blocked_at):
+    from live_football_feed import LiveRefreshIssue
+    from live_football_source import LiveFootballSource
+    from test_live_football_source import native, response
+
+    ready = blocked_at != "discover"
+    attempts = []
+    fixture = native()
+
+    def get(url, *, label, params, **kwargs):
+        nonlocal ready
+        attempts.append(label)
+        if label == "live-ticker:discover" and blocked_at == "details":
+            ready = False
+        return response([fixture], params)
+
+    monkeypatch.setattr(api_budget, "api_football_get", get)
+    ticker, source = feed(), LiveFootballSource("offline", ready=lambda: ready)
+    assert ticker.tick_view(source, now=at(0)).issue == LiveRefreshIssue.JOBS_DEFERRED
+    assert attempts == ([] if blocked_at == "discover" else ["live-ticker:discover"])
+    ready = True
+    assert not ticker.tick(source, now=at(15), viewer_active=lambda: False)
+    view = ticker.tick_view(source, now=at(15))
+    assert view.issue is None and view.rows[81]["detailed_at"] == at(15)
+    for second in (15, 30, 60, 74):
+        ticker.tick(source, now=at(second))
+    assert attempts == ["live-ticker:discover", "live-ticker:details"]
+    ticker.tick(source, now=at(75))
+    assert attempts == ["live-ticker:discover", "live-ticker:details", "live-ticker:details"]
+
+
+def test_local_job_pause_between_detail_groups_reuses_first_twenty():
+    from live_football_feed import LiveRefreshIssue, LiveSourceError
+
+    class PausedSource(Source):
+        blocked = True
+
+        def details(self, ids):
+            if self.blocked and 21 in ids:
+                raise LiveSourceError(LiveRefreshIssue.JOBS_DEFERRED)
+            return super().details(ids)
+
+    ticker, source = feed(), PausedSource(41)
+    first = ticker.tick_view(source, now=at(0))
+    assert first.issue == LiveRefreshIssue.JOBS_DEFERRED
+    assert source.calls == ["discovery", tuple(range(1, 21))]
+    source.blocked = False
+    assert ticker.tick_view(source, now=at(14)).issue == LiveRefreshIssue.JOBS_DEFERRED
+    resumed = ticker.tick_view(source, now=at(15))
+    assert resumed.issue is None
+    assert resumed.rows[20]["detailed_at"] == at(0)
+    assert resumed.rows[21]["detailed_at"] == resumed.rows[41]["detailed_at"] == at(15)
+    assert source.calls == ["discovery", tuple(range(1, 21)), tuple(range(21, 41)), (41,)]
+
+
 def test_discovery_error_stays_visible_until_a_new_attempt_is_due():
     ticker, source = feed(), Source(0)
     from live_football_feed import LiveRefreshIssue

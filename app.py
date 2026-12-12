@@ -3236,12 +3236,20 @@ def _record_ticker_pressure_study(feed, game, ordinary, history, *, received_at,
         logging.getLogger(__name__).warning("Live pressure evidence skipped: %s", type(exc).__name__)
 
 
+def _live_status(state):
+    """Only transitions of fixed codes; never log credentials, fixtures or viewers."""
+    if st.session_state.get("_live_status") != state:
+        st.session_state["_live_status"] = state
+        print(f"Live-Ticker: {state}", flush=True)
+
+
 def _render_live_football(analyzer, *, viewer_active):
     from live_football_board import fresh_age, games_in_start_order, render_board
     from live_market_comparison import LIVE_ONLY_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION
     from live_recent_pressure import assess_recent_pressure
     config = load_app_config(st)
     if not config.api_football_key:
+        _live_status("not_configured")
         st.info("Der Live-Spielstand ist vorübergehend nicht verfügbar.")
         return
     feed, source = _live_ticker_resources(config.api_football_key)
@@ -3253,11 +3261,14 @@ def _render_live_football(analyzer, *, viewer_active):
         board.info(loading_text)
     view = feed.tick_view(source, now=now, viewer_active=viewer_active)
     if not viewer_active():
+        _live_status("inactive")
         board.info("Live-Zugang nicht verfügbar.")
         return
     if view.loading:
+        _live_status("loading")
         board.info(loading_text)
         return
+    _live_status(view.issue.value if view.issue else ("ready" if view.rows else "empty"))
     games = games_in_start_order(view.rows)
     admitted, reasons = {}, {}
     study, paired_observations = _live_pressure_study_on(), []
@@ -3719,13 +3730,12 @@ def render_live(analyzer) -> None:
     owner = st.session_state.get(ACCESS_KEY, {}).get("account_id")
     def viewer_active():
         return _live_viewer_active(owner)
-    if not viewer_active():
-        st.info("Live-Zugang nicht verfügbar.")
-        return
 
     from editorial_theme import live_pitch_css
     st.markdown(live_pitch_css(), unsafe_allow_html=True)
 
+    # Register before checking connectivity: a transient disconnect at the
+    # first render must not permanently prevent the next authorized tick.
     @st.fragment(run_every=15)
     def open_ticker():
         denied = False
@@ -3735,6 +3745,7 @@ def render_live(analyzer) -> None:
                 denied = not viewer_active()
             return not denied
         if not can_show():
+            _live_status("inactive")
             st.info("Live-Zugang nicht verfügbar.")
             return
         today = zurich_today()
@@ -5558,6 +5569,7 @@ def main() -> None:
     workspace = _render_sidebar(analyzer)
     if workspace != "Live":
         st.session_state.pop("live_selected_fixture_id", None)
+        st.session_state.pop("_live_status", None)
     # Render the shared selector before any feature guard can stop the page.
     # A denied paid area must still let the customer choose another area.
     _render_editorial_header(workspace)

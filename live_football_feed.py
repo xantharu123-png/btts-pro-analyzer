@@ -15,6 +15,7 @@ from redcard_events import period_clock
 
 DISCOVERY_INTERVAL = timedelta(minutes=5)
 DETAIL_INTERVAL = timedelta(minutes=1)
+LOCAL_RECHECK = timedelta(seconds=15)  # existing viewer fragment; no provider call while a job runs
 ERROR_BACKOFF = timedelta(minutes=2)
 MAX_DETAIL_AGE = timedelta(seconds=MAX_SNAPSHOT_AGE_SECONDS)
 RECENT_PLAY_MINUTES = 10
@@ -476,8 +477,13 @@ class LiveFootballFeed:
                 try:
                     self._discover(source, now)
                 except Exception as error:
-                    self._retry_after = current() + ERROR_BACKOFF
-                    self._invalidate(self._rows, _refresh_issue(error),
+                    issue = _refresh_issue(error)
+                    if issue == LiveRefreshIssue.JOBS_DEFERRED:
+                        # The worker check runs before budget reservation / HTTP.
+                        self._discover_due = self._retry_after = now + LOCAL_RECHECK
+                    else:
+                        self._retry_after = current() + ERROR_BACKOFF
+                    self._invalidate(self._rows, issue,
                                      discovery_retry_at=max(self._retry_after, self._discover_due))
                     return self._snapshot(now)
                 self._details_due = {i: due for i, due in self._details_due.items() if i in self._rows}
@@ -493,8 +499,14 @@ class LiveFootballFeed:
                 try:
                     self._details(source, group, stamp, receipt_clock=current)
                 except Exception as error:
-                    self._invalidate(ids[offset:], _refresh_issue(error))
-                    self._retry_after = current() + ERROR_BACKOFF
+                    issue = _refresh_issue(error)
+                    self._invalidate(ids[offset:], issue)
+                    if issue == LiveRefreshIssue.JOBS_DEFERRED:
+                        self._retry_after = stamp + LOCAL_RECHECK
+                        # Do not resubmit any earlier, already fetched batch.
+                        self._details_due.update(dict.fromkeys(group, self._retry_after))
+                    else:
+                        self._retry_after = current() + ERROR_BACKOFF
                     break
             return self._snapshot(current()) if viewer_active() else LiveFeedView({}, None, True)
         finally:

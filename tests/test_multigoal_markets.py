@@ -3,6 +3,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 import math
+from pathlib import Path
 import subprocess
 import sys
 from types import ModuleType
@@ -49,7 +50,8 @@ def test_extended_catalog_projects_same_calibrated_q_without_changing_old_market
     # Compare the actual pre-extension v14 sources in this SAME numerical
     # runtime. A cross-runtime SLSQP/BLAS output hash is not a source baseline.
     revision = '6c106d56dea4b09da4b448dad3ef064ce4b6d826'
-    sources = {name: subprocess.check_output(['git', 'show', f'{revision}:{name}.py'])
+    root = Path(__file__).resolve().parents[1]
+    sources = {name: subprocess.check_output(['git', 'show', f'{revision}:{name}.py'], cwd=root)
                for name in ('challenge_engine', 'football_joint_calibration')}
     with monkeypatch.context() as patch:
         modules = {name: ModuleType(name) for name in sources}

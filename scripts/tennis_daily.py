@@ -26,7 +26,9 @@ import sys
 import unicodedata
 import re
 import time
+from collections import Counter
 from collections.abc import Mapping
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -44,9 +46,8 @@ from tennis.tour_state import load_tour_state  # noqa: E402
 import pandas as pd  # noqa: E402
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    "User-Agent": "BetBoy/1.0",
     "Accept": "application/json",
-    "Referer": "https://www.sofascore.com/",
 }
 ZURICH_TZ = ZoneInfo("Europe/Zurich")
 
@@ -139,6 +140,38 @@ class ProviderFetchError(RuntimeError):
         super().__init__("; ".join(self.issues))
 
 
+class _DailySources:
+    """One worker run only. The two ESPN tours have separate scoreboards."""
+
+    def __init__(self):
+        self.phase = "fixtures"
+        self.blocked: set[str] = set()
+        self.counts: Counter[str] = Counter()
+
+
+_DAILY_SOURCES: ContextVar[_DailySources | None] = ContextVar("daily_sources", default=None)
+
+
+def _scoreboard_json(source: str, url: str):
+    run = _DAILY_SOURCES.get()
+    try:
+        response = requests.get(url, headers=HEADERS, timeout=20)
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError) as exc:
+        if run is not None:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if type(status) is not int or not 400 <= status <= 599:
+                status = "invalid_json" if isinstance(exc, ValueError) else "transport"
+            run.counts[f"{run.phase}:{source}:{status}"] += 1
+            if status in (401, 403, 429):
+                run.blocked.add(source)
+        raise
+    if run is not None:
+        run.counts[f"{run.phase}:{source}:json"] += 1
+    return payload
+
+
 def _provider_issue(source: str, error: Exception) -> str:
     """Keep a bounded status or type without URLs, bodies or exception details."""
     if isinstance(error, requests.HTTPError):
@@ -224,9 +257,7 @@ def _sofascore_fixture_status(event: dict) -> str | None:
 
 def fetch_fixtures_sofascore(date: str, *, observe_status=None) -> list:
     url = f"https://api.sofascore.com/api/v1/sport/tennis/scheduled-events/{date}"
-    response = requests.get(url, headers=HEADERS, timeout=20)
-    response.raise_for_status()
-    payload = response.json()
+    payload = _scoreboard_json("SofaScore", url)
     if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
         raise ProviderFetchError(["SofaScore: invalid scoreboard"])
     received_at = _refresh_now()
@@ -359,9 +390,7 @@ def _fetch_espn_events(tour: str, date: str) -> list:
         f"{tour}/scoreboard?dates={yyyymmdd}&limit=400"
     )
     try:
-        response = requests.get(url, headers=HEADERS, timeout=20)
-        response.raise_for_status()
-        payload = response.json()
+        payload = _scoreboard_json(f"ESPN {tour}", url)
         from context_sources.tennis_capture import observe_espn_response
         observe_espn_response(tour, payload)
         if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
@@ -377,9 +406,7 @@ def fetch_results_sofascore(date: str) -> list:
     """Return strictly evidenced SofaScore terminals for one schedule date."""
     url = f"https://api.sofascore.com/api/v1/sport/tennis/scheduled-events/{date}"
     try:
-        response = requests.get(url, headers=HEADERS, timeout=20)
-        response.raise_for_status()
-        payload = response.json()
+        payload = _scoreboard_json("SofaScore", url)
         if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
             raise ProviderFetchError(["SofaScore: invalid results scoreboard"])
         events = payload["events"]
@@ -684,30 +711,34 @@ def auto_settle_completed(today: str | None = None) -> int:
     result_cache = {}
     settled = 0
     errors = []
-    for row in pending:
+    run = _DAILY_SOURCES.get()
+    for row in sorted(pending, key=lambda item: item["match_date"], reverse=True):
         fixture_source = str(row.get("fixture_source") or "").strip().casefold()
         if fixture_source == "sofascore":
-            cache_key = ("sofascore", row["match_date"])
-            if cache_key not in result_cache:
-                try:
-                    result_cache[cache_key] = fetch_results_sofascore(row["match_date"])
-                except ProviderFetchError as exc:
-                    result_cache[cache_key] = []
-                    errors.append({"reason": "result_source_failed", "issues": exc.issues})
-        elif fixture_source == "espn":
-            cache_key = (
-                "espn",
-                row["match_date"],
-                str(row["tour"]).upper(),
-            )
-            if cache_key not in result_cache:
-                try:
-                    result_cache[cache_key] = fetch_results_espn(row["match_date"], str(row["tour"]).upper())
-                except ProviderFetchError as exc:
-                    result_cache[cache_key] = []
-                    errors.append({"reason": "result_source_failed", "issues": exc.issues})
+            source = "SofaScore"
+        elif fixture_source == "espn" and str(row["tour"]).upper() in {"ATP", "WTA"}:
+            source = f"ESPN {str(row['tour']).lower()}"
         else:
             continue
+        cache_key = (source, row["match_date"])
+        if cache_key not in result_cache:
+            if run is not None and source in run.blocked:
+                # Count once per unfetched scoreboard, not once per prediction.
+                counter = f"results:{source}:deferred"
+                run.counts[counter] += 1
+                if run.counts[counter] == 1:
+                    errors.append({"reason": "result_source_deferred", "source": source})
+                result_cache[cache_key] = []
+                continue
+            try:
+                result_cache[cache_key] = (
+                    fetch_results_sofascore(row["match_date"])
+                    if fixture_source == "sofascore"
+                    else fetch_results_espn(row["match_date"], str(row["tour"]).upper())
+                )
+            except ProviderFetchError as exc:
+                result_cache[cache_key] = []
+                errors.append({"reason": "result_source_failed", "issues": exc.issues})
         row_players = {
             normalize_player_name(row["player_a"]),
             normalize_player_name(row["player_b"]),
@@ -1275,23 +1306,31 @@ def main() -> int:
 
 
 def _run_daily(args) -> int:
-    """Existing daily sequence, executed inside the explicit capture scope."""
+    """Give today's schedule priority, then settle before reading workload."""
     date = args.date
     print(f"=== TENNIS DAILY SCAN {date} ===")
     operational_errors = []
+    run = _DailySources()
+    token = _DAILY_SOURCES.set(run)
     try:
-        settled = auto_settle_completed()
-    except SettlementBatchError as exc:
-        settled = exc.settled
-        operational_errors.extend(exc.issues)
+        try:
+            fixtures = fetch_fixtures(date, observe_status=shadow.record_fixture_status)
+        except ProviderFetchError as exc:
+            fixtures = exc.fixtures
+            operational_errors.append({"reason": "fixture_source_failed", "issues": exc.issues})
+        run.phase = "results"
+        try:
+            settled = auto_settle_completed()
+        except SettlementBatchError as exc:
+            settled = exc.settled
+            operational_errors.extend(exc.issues)
+    finally:
+        _DAILY_SOURCES.reset(token)
+        # The pipeline keeps only the last 2500 chars of stdout + stderr.
+        print("Tennis-Quellen: " + json.dumps(run.counts, sort_keys=True), file=sys.stderr, flush=True)
     print(f"Automatisch erfasste Terminalergebnisse (nicht auswertbare Fälle separat): {settled}")
 
     surfaces = tournament_surface_map(int(date[:4]))
-    try:
-        fixtures = fetch_fixtures(date, observe_status=shadow.record_fixture_status)
-    except ProviderFetchError as exc:
-        fixtures = exc.fixtures
-        operational_errors.append({"reason": "fixture_source_failed", "issues": exc.issues})
     print(f"Fixtures (ATP/WTA Singles, noch nicht gestartet): {len(fixtures)}\n")
     result = scan_fixtures(
         date,

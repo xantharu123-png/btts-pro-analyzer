@@ -20,18 +20,22 @@ import shadow_clv_automation as shadow
 from clv_tracker import CLVTracker
 from tests.test_shadow_markets import _odds_response
 
-NOW = datetime.now(timezone.utc).replace(microsecond=0)
+
+@pytest.fixture
+def now():
+    # The closing window is shorter than the full suite's collection-to-run delay.
+    return datetime.now(timezone.utc).replace(microsecond=0)
 
 
 def _tracker(tmp_path):
     return CLVTracker(db_path=str(tmp_path / "clv.db"))
 
 
-def _record(tracker, *, kickoff, opening_age, fixture_id=42, created=None):
+def _record(tracker, now, *, kickoff, opening_age, fixture_id=42, created=None):
     return tracker.record_prediction(
         fixture_id=fixture_id, home_team="Home", away_team="Away", market_type="BTTS_YES", prediction="Ja",
         odds=1.75, model_probability=55.0, bookmaker=shadow.BOOKMAKER_NAME, quote_source=shadow.QUOTE_SOURCE,
-        fixture_kickoff=kickoff, quoted_at=NOW - opening_age,
+        fixture_kickoff=kickoff, quoted_at=now - opening_age,
         model_version=shadow.SHADOW_MODEL_VERSION, policy_version=shadow.SHADOW_POLICY_VERSION)
 
 
@@ -48,42 +52,42 @@ def test_contract_constants():
     assert shadow.SHADOW_POLICY_VERSION == "shadow-model-first-v12"  # v10 age rule, v11/v12 unpriced tips
 
 
-def test_tracker_stores_the_last_market_state_with_capture_clock_and_age(tmp_path):
+def test_tracker_stores_the_last_market_state_with_capture_clock_and_age(tmp_path, now):
     tracker = _tracker(tmp_path)
-    kickoff = NOW + timedelta(minutes=10)
-    prediction_id = _record(tracker, kickoff=kickoff, opening_age=timedelta(minutes=150))
-    stamp = NOW - timedelta(minutes=95)  # a later market state than the opening, older than 15 minutes
+    kickoff = now + timedelta(minutes=10)
+    prediction_id = _record(tracker, now, kickoff=kickoff, opening_age=timedelta(minutes=150))
+    stamp = now - timedelta(minutes=95)  # a later market state than the opening, older than 15 minutes
     tracker.update_closing_odds(prediction_id, 1.70, bookmaker=shadow.BOOKMAKER_NAME,
-                                quote_source=shadow.QUOTE_SOURCE, quoted_at=stamp, captured_at=NOW)
+                                quote_source=shadow.QUOTE_SOURCE, quoted_at=stamp, captured_at=now)
     closing, _, closing_stamp, captured, age = _row(tmp_path / "clv.db", prediction_id)
-    assert closing == 1.70 and closing_stamp == stamp.isoformat() and captured == NOW.isoformat()
+    assert closing == 1.70 and closing_stamp == stamp.isoformat() and captured == now.isoformat()
     assert age == 95 * 60
 
 
-def test_tracker_refuses_stale_states_and_captures_outside_the_window(tmp_path):
+def test_tracker_refuses_stale_states_and_captures_outside_the_window(tmp_path, now):
     tracker = _tracker(tmp_path)
-    kickoff = NOW + timedelta(minutes=10)
-    first = _record(tracker, kickoff=kickoff, opening_age=timedelta(minutes=170), fixture_id=1)
+    kickoff = now + timedelta(minutes=10)
+    first = _record(tracker, now, kickoff=kickoff, opening_age=timedelta(minutes=170), fixture_id=1)
     with sqlite3.connect(tmp_path / "clv.db") as connection:  # an opening logged long ago (real clocks cannot)
         connection.execute("UPDATE predictions SET quoted_at = ? WHERE id = ?",
-                           ((NOW - timedelta(minutes=1480)).isoformat(), first))
+                           ((now - timedelta(minutes=1480)).isoformat(), first))
     with pytest.raises(ValueError, match="older than 24 hours"):
         tracker.update_closing_odds(first, 1.70, bookmaker=shadow.BOOKMAKER_NAME, quote_source=shadow.QUOTE_SOURCE,
-                                    quoted_at=NOW - timedelta(minutes=1445), captured_at=NOW)
+                                    quoted_at=now - timedelta(minutes=1445), captured_at=now)
     with pytest.raises(ValueError, match="before kickoff|in the future"):
         tracker.update_closing_odds(first, 1.70, bookmaker=shadow.BOOKMAKER_NAME, quote_source=shadow.QUOTE_SOURCE,
-                                    quoted_at=NOW - timedelta(minutes=30), captured_at=kickoff)
-    early = _record(tracker, kickoff=NOW + timedelta(minutes=40), opening_age=timedelta(minutes=60), fixture_id=2)
+                                    quoted_at=now - timedelta(minutes=30), captured_at=kickoff)
+    early = _record(tracker, now, kickoff=now + timedelta(minutes=40), opening_age=timedelta(minutes=60), fixture_id=2)
     with pytest.raises(ValueError, match="15-minute closing window"):
         tracker.update_closing_odds(early, 1.70, bookmaker=shadow.BOOKMAKER_NAME, quote_source=shadow.QUOTE_SOURCE,
-                                    quoted_at=NOW - timedelta(minutes=30), captured_at=NOW)
+                                    quoted_at=now - timedelta(minutes=30), captured_at=now)
     # Without a capture clock the old rule stays: the stamp itself must be inside the final 15 minutes.
-    legacy = _record(tracker, kickoff=kickoff, opening_age=timedelta(minutes=60), fixture_id=3)
+    legacy = _record(tracker, now, kickoff=kickoff, opening_age=timedelta(minutes=60), fixture_id=3)
     with pytest.raises(ValueError, match="15-minute closing window"):
         tracker.update_closing_odds(legacy, 1.70, bookmaker=shadow.BOOKMAKER_NAME, quote_source=shadow.QUOTE_SOURCE,
-                                    quoted_at=NOW - timedelta(minutes=30))
+                                    quoted_at=now - timedelta(minutes=30))
     tracker.update_closing_odds(legacy, 1.70, bookmaker=shadow.BOOKMAKER_NAME, quote_source=shadow.QUOTE_SOURCE,
-                                quoted_at=NOW)
+                                quoted_at=now)
     assert _row(tmp_path / "clv.db", legacy)[3:] == (None, None)
 
 
@@ -100,19 +104,19 @@ def _settled(db_path, prediction_id, *, opening, closing, captured, kickoff, cre
              kickoff.isoformat(), (kickoff + timedelta(hours=2)).isoformat(), prediction_id))
 
 
-def test_statistics_use_new_market_states_and_count_repeated_ones_apart(tmp_path):
+def test_statistics_use_new_market_states_and_count_repeated_ones_apart(tmp_path, now):
     db_path = tmp_path / "clv.db"
     tracker = _tracker(tmp_path)
-    kickoff = NOW - timedelta(hours=4)
+    kickoff = now - timedelta(hours=4)
     created = kickoff - timedelta(minutes=65)
     opening = created - timedelta(minutes=120)
     capture = kickoff - timedelta(minutes=8)
-    later = _record(tracker, kickoff=NOW + timedelta(hours=4), opening_age=timedelta(minutes=5), fixture_id=11)
+    later = _record(tracker, now, kickoff=now + timedelta(hours=4), opening_age=timedelta(minutes=5), fixture_id=11)
     _settled(db_path, later, opening=opening, closing=kickoff - timedelta(minutes=50), captured=capture,
              kickoff=kickoff, created=created)
-    repeated = _record(tracker, kickoff=NOW + timedelta(hours=4), opening_age=timedelta(minutes=5), fixture_id=12)
+    repeated = _record(tracker, now, kickoff=now + timedelta(hours=4), opening_age=timedelta(minutes=5), fixture_id=12)
     _settled(db_path, repeated, opening=opening, closing=opening, captured=capture, kickoff=kickoff, created=created)
-    legacy = _record(tracker, kickoff=NOW + timedelta(hours=4), opening_age=timedelta(minutes=5), fixture_id=13)
+    legacy = _record(tracker, now, kickoff=now + timedelta(hours=4), opening_age=timedelta(minutes=5), fixture_id=13)
     _settled(db_path, legacy, opening=opening, closing=kickoff - timedelta(minutes=5), captured=None,
              kickoff=kickoff, created=created)
     stats = tracker.get_clv_statistics(days=30, model_version=shadow.SHADOW_MODEL_VERSION,
@@ -127,7 +131,7 @@ def test_statistics_use_new_market_states_and_count_repeated_ones_apart(tmp_path
     assert recent[12]["closing_new_market_state"] is False and recent[12]["clv"] is None
     assert recent[13]["clv"] is not None  # old rule, stamp inside the final 15 minutes
     # A stored closing age that contradicts the clocks invalidates the evidence.
-    broken = _record(tracker, kickoff=NOW + timedelta(hours=4), opening_age=timedelta(minutes=5), fixture_id=14)
+    broken = _record(tracker, now, kickoff=now + timedelta(hours=4), opening_age=timedelta(minutes=5), fixture_id=14)
     _settled(db_path, broken, opening=opening, closing=kickoff - timedelta(minutes=50), captured=capture,
              kickoff=kickoff, created=created, age=10)
     stats = tracker.get_clv_statistics(days=30, model_version=shadow.SHADOW_MODEL_VERSION,
@@ -143,23 +147,23 @@ def shadow_db(tmp_path, monkeypatch):
     return SimpleNamespace(tracker=CLVTracker(db_path=str(db_path)), db_path=db_path)
 
 
-def test_shadow_captures_the_last_state_even_when_older_than_fifteen_minutes(shadow_db):
-    kickoff = NOW + timedelta(minutes=10)
-    prediction_id = _record(shadow_db.tracker, kickoff=kickoff, opening_age=timedelta(minutes=150))
-    stamp = NOW - timedelta(minutes=95)
+def test_shadow_captures_the_last_state_even_when_older_than_fifteen_minutes(shadow_db, now):
+    kickoff = now + timedelta(minutes=10)
+    prediction_id = _record(shadow_db.tracker, now, kickoff=kickoff, opening_age=timedelta(minutes=150))
+    stamp = now - timedelta(minutes=95)
     provider = SimpleNamespace(odds=lambda *a, **k: _odds_response(updated_at=stamp.isoformat()))
-    assert shadow.step_closing(shadow_db.tracker, provider, NOW) == 1
+    assert shadow.step_closing(shadow_db.tracker, provider, now) == 1
     closing, _, closing_stamp, captured, age = _row(shadow_db.db_path, prediction_id)
-    assert closing == 1.75 and closing_stamp == stamp.isoformat() and captured == NOW.isoformat() and age == 95 * 60
+    assert closing == 1.75 and closing_stamp == stamp.isoformat() and captured == now.isoformat() and age == 95 * 60
     assert shadow.errors == []
 
 
-def test_shadow_marks_a_repeated_state_and_skips_a_stale_one_as_data_status(shadow_db):
-    kickoff = NOW + timedelta(minutes=10)
-    repeated = _record(shadow_db.tracker, kickoff=kickoff, opening_age=timedelta(minutes=100), fixture_id=21)
+def test_shadow_marks_a_repeated_state_and_skips_a_stale_one_as_data_status(shadow_db, now):
+    kickoff = now + timedelta(minutes=10)
+    repeated = _record(shadow_db.tracker, now, kickoff=kickoff, opening_age=timedelta(minutes=100), fixture_id=21)
     opening_stamp = _row(shadow_db.db_path, repeated)[1]
     provider = SimpleNamespace(odds=lambda *a, **k: _odds_response(updated_at=opening_stamp))
-    assert shadow.step_closing(shadow_db.tracker, provider, NOW) == 1
+    assert shadow.step_closing(shadow_db.tracker, provider, now) == 1
     assert _row(shadow_db.db_path, repeated)[2] == opening_stamp  # stored, CLV evidence excludes it
     stale_db = shadow_db.db_path.with_name("stale.db")
     tracker = CLVTracker(db_path=str(stale_db))
@@ -167,32 +171,32 @@ def test_shadow_marks_a_repeated_state_and_skips_a_stale_one_as_data_status(shad
     stale = tracker.record_prediction(
         fixture_id=22, home_team="Home", away_team="Away", market_type="BTTS_YES", prediction="Ja", odds=1.75,
         model_probability=55.0, bookmaker=shadow.BOOKMAKER_NAME, quote_source=shadow.QUOTE_SOURCE,
-        fixture_kickoff=kickoff, quoted_at=NOW - timedelta(minutes=1439),
+        fixture_kickoff=kickoff, quoted_at=now - timedelta(minutes=1439),
         model_version=shadow.SHADOW_MODEL_VERSION, policy_version=shadow.SHADOW_POLICY_VERSION)
     with sqlite3.connect(stale_db) as connection:  # an opening logged long ago (real clocks cannot)
         connection.execute("UPDATE predictions SET quoted_at = ? WHERE id = ?",
-                           ((NOW - timedelta(minutes=1450)).isoformat(), stale))
+                           ((now - timedelta(minutes=1450)).isoformat(), stale))
     provider = SimpleNamespace(odds=lambda *a, **k: _odds_response(
-        updated_at=(NOW - timedelta(minutes=1445)).isoformat()))
+        updated_at=(now - timedelta(minutes=1445)).isoformat()))
     shadow.errors.clear()
-    assert shadow.step_closing(tracker, provider, NOW) == 0
+    assert shadow.step_closing(tracker, provider, now) == 0
     assert _row(stale_db, stale)[0] is None
     assert shadow.errors and all(shadow.is_data_status(message) for message in shadow.errors)
 
 
-def test_v8_keeps_the_28_october_closing_older_than_three_hours(shadow_db):
+def test_v8_keeps_the_28_october_closing_older_than_three_hours(shadow_db, now):
     # Fixture 1638113 on 28.10.2026: stamp 12:04 UTC, logged 14:52, kick-off 16:00, closing call 15:52.
-    kickoff = NOW + timedelta(minutes=8)
-    prediction_id = _record(shadow_db.tracker, kickoff=kickoff, opening_age=timedelta(minutes=168))
+    kickoff = now + timedelta(minutes=8)
+    prediction_id = _record(shadow_db.tracker, now, kickoff=kickoff, opening_age=timedelta(minutes=168))
     with sqlite3.connect(shadow_db.db_path) as connection:  # the opening was logged an hour before the call
         connection.execute("UPDATE predictions SET quoted_at = ?, created_at = ? WHERE id = ?",
-                           ((NOW - timedelta(minutes=228)).isoformat(), (NOW - timedelta(minutes=60)).isoformat(),
+                           ((now - timedelta(minutes=228)).isoformat(), (now - timedelta(minutes=60)).isoformat(),
                             prediction_id))
     opening_stamp = _row(shadow_db.db_path, prediction_id)[1]
     provider = SimpleNamespace(odds=lambda *a, **k: _odds_response(updated_at=opening_stamp))
-    assert shadow.step_closing(shadow_db.tracker, provider, NOW) == 1
+    assert shadow.step_closing(shadow_db.tracker, provider, now) == 1
     closing, _, closing_stamp, captured, age = _row(shadow_db.db_path, prediction_id)
-    assert closing == 1.75 and closing_stamp == opening_stamp and captured == NOW.isoformat()
+    assert closing == 1.75 and closing_stamp == opening_stamp and captured == now.isoformat()
     assert age == 228 * 60 and shadow.errors == []
 
 

@@ -814,11 +814,13 @@ def test_manual_surface_promotes_useful_market_and_keeps_all_others(
 
     # Removing the generic method footer must not remove the real opposing
     # sporting argument from manual cards, where it used to live only there.
+    from football_customer_facts import FootballCustomerAnalysis
     counterargument = 'Die Gegenseite hat die bessere Bilanz der letzten fünf Spiele.'
     monkeypatch.setattr('football_customer_facts.manual_football_customer_analysis',
-        lambda *_args, **_kwargs: SimpleNamespace(
+        lambda *_args, **_kwargs: FootballCustomerAnalysis(
             summary='Erwartete Tore: 1,6 : 1,2',
             facts=(('Basis', '12 Heim · 12 Gast'),), fact_details=(),
+            counter_evidence=counterargument, counter_risk='Gegenseite: 32 %',
             counterargument=counterargument, details=('INTERNAL_MANUAL_AUDIT_NOTE',)))
 
     monkeypatch.setattr(market_tab, "st", recording_st)
