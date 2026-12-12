@@ -56,6 +56,21 @@ def test_incompatible_database_fails_instead_of_reporting_no_coverage(tmp_path):
     assert path.read_bytes() == before
 
 
+def test_distinguish_early_viewing_from_broken_windows_and_xg_coverage(tmp_path):
+    path = tmp_path / "stats.db"
+    _add(path, 501, 16)
+    _add(path, 502, 30)
+    for minute in range(55, 61):
+        _add(path, 503, minute, phase="2H", elapsed=minute + 15, xg=True)
+    report = _report(path)
+    assert report["windows"] == {
+        "before_minute_30_only": 1, "fixtures_at_checkpoint": 2,
+        "fixtures_at_checkpoint_without_xg": 1, "max_samples_per_fixture": 6,
+    }
+    assert report["goals_without_xg"]["eligible_fixtures"] == 0
+    assert report["corners"]["eligible_fixtures"] == 1
+
+
 def test_readiness_requires_usable_window_and_distinguishes_missing_results(tmp_path):
     path = tmp_path / "stats.db"
     for minute in range(25, 31):

@@ -2,6 +2,8 @@ from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
+import pytest
+
 from context_sources import team_sports_capture, team_sports_status
 from scanners import basketball_scanner
 
@@ -103,6 +105,109 @@ def test_basketball_schedule_failures_keep_provider_and_status_in_service_log(mo
     assert "ESPN" in caplog.text and "HTTP 403" in caplog.text
     assert "EuroLeague" in caplog.text and "HTTP 429" in caplog.text
     assert "private provider response" not in caplog.text
+
+
+@pytest.mark.parametrize("status", [401, 403, 429])
+def test_nba_denial_is_not_retried_by_other_day_or_leaked_into_next_run(monkeypatch, status):
+    from wettfinder_automation import _riskobet_default_sources
+
+    now = datetime(2026, 12, 12, 3, tzinfo=timezone.utc)
+    attempted = []
+
+    def fetch(url, **kwargs):
+        if url.endswith("/basketball/nba/scoreboard"):
+            attempted.append("NBA")
+            return SimpleNamespace(status_code=status)
+        assert "euroleague.net" in url
+        attempted.append("EuroLeague")
+        return SimpleNamespace(status_code=200, json=lambda: {"data": []})
+
+    monkeypatch.setattr(basketball_scanner.requests, "get", fetch)
+    for _ in range(2):
+        sources, _due = _riskobet_default_sources({}, now=now, target_date=now.date(), research_due=True)
+        for group in (sources["next_day"], sources):
+            with pytest.raises(RuntimeError, match=f"HTTP {status}"):
+                group["basketball"]()
+    assert attempted == ["NBA", "EuroLeague", "EuroLeague"] * 2
+
+
+def test_espn_denial_does_not_discard_euroleague_or_backdate_receipts(monkeypatch):
+    from wettfinder_automation import _riskobet_default_sources
+
+    now = datetime(2026, 12, 12, 3, tzinfo=timezone.utc)
+    after_fetch = now.replace(minute=12)
+    calls, history = [], []
+
+    def fetch(url, **kwargs):
+        if "espn.com" in url:
+            calls.append("NBA")
+            return SimpleNamespace(status_code=403)
+        calls.append("EuroLeague")
+        games = [{"id": f"E2026_{day}", "played": False, "utcDate": f"2026-12-{day}T18:00:00Z",
+                  "local": {"club": {"code": "MAD"}}, "road": {"club": {"code": "OLY"}},
+                  "isNeutralVenue": False} for day in (12, 13)]
+        return SimpleNamespace(status_code=200, json=lambda: {"data": games})
+
+    def completed(self, league, start, end, *, as_of=None):
+        history.append((league, as_of))
+        return []
+
+    monkeypatch.setattr(basketball_scanner.requests, "get", fetch)
+    monkeypatch.setattr(basketball_scanner.BasketballScanner, "get_completed_games", completed)
+    sources, _ = _riskobet_default_sources({}, now=now, target_date=now.date(), research_due=True,
+                                           clock=lambda: after_fetch)
+    for group, day in ((sources["next_day"], 13), (sources, 12)):
+        batch = group["basketball"]()
+        assert [s.starts_at.day for s in batch.snapshots] == [day]
+        assert batch.errors and "403" in str(batch.errors)
+        assert batch.snapshots[0].modeled_at == after_fetch
+    assert history == [("Euroleague", after_fetch)] * 2
+    assert calls == ["NBA", "EuroLeague", "EuroLeague"]
+
+
+def test_unavailable_preview_is_not_an_espn_denial(monkeypatch):
+    from wettfinder_automation import _riskobet_default_sources
+
+    now = datetime(2026, 12, 12, 3, tzinfo=timezone.utc)
+    attempts = []
+
+    def fetch(url, **kwargs):
+        if "espn.com" in url:
+            attempts.append(kwargs["params"]["dates"])
+            if len(attempts) == 1:
+                return SimpleNamespace(status_code=503)
+            game = _espn_game("501", "2026-12-12T18:00:00Z")
+            return SimpleNamespace(status_code=200, json=lambda: {"events": [game]})
+        return SimpleNamespace(status_code=200, json=lambda: {"data": []})
+
+    monkeypatch.setattr(basketball_scanner.requests, "get", fetch)
+    sources, _ = _riskobet_default_sources({}, now=now, target_date=now.date(), research_due=True,
+                                           history_loaders={"basketball": lambda **_: ()})
+    with pytest.raises(RuntimeError, match="503"):
+        sources["next_day"]["basketball"]()
+    assert len(sources["basketball"]().snapshots) == 1
+    assert attempts == ["20261211-20261213", "20261211-20261212"]
+
+
+def test_basketball_game_started_while_loading_history_is_not_published(monkeypatch):
+    from wettfinder_automation import _riskobet_default_sources
+
+    now = datetime(2026, 12, 12, 3, tzinfo=timezone.utc)
+    clock = [now]
+
+    def fetch(url, **kwargs):
+        games = [_espn_game("510", "2026-12-12T03:05:00Z"), _espn_game("511", "2026-12-12T04:00:00Z")]
+        return SimpleNamespace(status_code=200, json=lambda: {"events": games, "data": []})
+
+    def history(**kwargs):
+        clock[0] = now.replace(minute=6)
+        return ()
+
+    monkeypatch.setattr(basketball_scanner.requests, "get", fetch)
+    sources, _ = _riskobet_default_sources({}, now=now, target_date=now.date(), research_due=True,
+                                           history_loaders={"basketball": history}, clock=lambda: clock[0])
+    batch = sources["basketball"]()
+    assert [(s.starts_at, s.modeled_at) for s in batch.snapshots] == [(now.replace(hour=4), now.replace(minute=6))]
 
 
 def test_espn_single_day_history_must_bind_to_exact_native_day():
