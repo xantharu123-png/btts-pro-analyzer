@@ -49,6 +49,11 @@ def _clean(value: Any) -> Optional[str]:
     return text
 
 
+def load_puckapi_key() -> Optional[str]:
+    """Free NHL injury reports only. No fallback to other accounts."""
+    return _clean(os.environ.get("PUCKAPI_KEY"))
+
+
 def load_handball_api_key() -> Optional[str]:
     """The opt-in pilot never reads a football key or a legacy secrets file."""
     return _clean(os.environ.get('API_HANDBALL_KEY'))

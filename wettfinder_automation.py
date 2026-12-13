@@ -6393,6 +6393,22 @@ def _report_disk_headroom() -> bool:
     return problem is not None
 
 
+def _scheduled_nhl_reports(args, process_started):
+    """Only the two regular systemd invocations, after their primary work."""
+    if (not os.getenv("INVOCATION_ID") or args.force_football
+            or (args.quotes_only and args.quote_sport != "all")
+            or not _same_artifact_path(Path(args.state_path), STATE_PATH)):
+        return None
+    try:
+        from nhl_feed import scheduled
+
+        # The existing units have 12 and 60 minutes respectively.
+        deadline = process_started + (650 if args.quotes_only else 3480)
+        return scheduled(STATE_PATH.parent, deadline)
+    except Exception as exc:
+        return {"status": "unavailable", "error_type": type(exc).__name__}
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     process_started = monotonic()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -6409,6 +6425,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         except Exception as exc:
             print(json.dumps({'status':'error', 'error_type':type(exc).__name__}))
             return 1
+        reports = _scheduled_nhl_reports(args, process_started) if argv is None else None
+        if reports is not None:
+            summary["nhl_personnel"] = reports
         print(json.dumps(summary))
         disk_low = _report_disk_headroom()
         return 0 if not summary.get('operational_errors', summary['errors']) and not disk_low else 1
@@ -6441,6 +6460,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 handball = scheduled_handball_pilot(canonical=True, forced=False)
             except Exception as exc:
                 handball = {'status': 'unavailable', 'error_type': type(exc).__name__}
+    reports = _scheduled_nhl_reports(args, process_started) if argv is None else None
     print(
         json.dumps(
             {
@@ -6458,6 +6478,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 ],
                 "bookmaker_data_used": document["bookmaker_data_used"],
                 "nhl_comparison": (document.get("nhl_context_capture") or {}).get("comparison", {}),
+                **({"nhl_personnel": reports} if reports is not None else {}),
                 **({"handball_pilot": handball} if handball is not None else {}),
             },
             ensure_ascii=True,

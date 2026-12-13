@@ -107,13 +107,21 @@ def test_actual_store_roundtrip_and_content_collision(tmp_path):
         store.append_snapshot(collision, run.run_id)
 
 
-def test_normal_artifact_reader_card_and_strict_isolation(tmp_path):
+TEAM_CARD_THRESHOLDS = [
+    pytest.param(None, marks=pytest.mark.price_policy("gate"), id="gate"),
+    pytest.param(1.20, marks=pytest.mark.price_policy("floor"), id="floor"),
+]
+
+
+@pytest.mark.parametrize("threshold", TEAM_CARD_THRESHOLDS)
+@pytest.mark.parametrize("sport", ["basketball", "ice_hockey"])
+def test_normal_artifact_reader_card_and_strict_isolation(tmp_path, threshold, sport):
     from config_loader import AppConfig
     from riskobet_domain import RiskRunSnapshot, RunStatus
     from wettfinder_automation import run_wettfinder
     from ev_signal_sources import automated_wettfinder_forecasts, automated_wettfinder_signals
     from wettfinder_surface import build_wettfinder_card, wettfinder_recommendation_candidate
-    snapshot = _snapshot()
+    snapshot = _snapshot(sport)
     run = RiskRunSnapshot(started_at=NOW, completed_at=NOW, status=RunStatus.COMPLETE, snapshots=(snapshot,))
     path = tmp_path/'normal.json'
     document = run_wettfinder(now=NOW, state_path=path, config=AppConfig(),
@@ -126,7 +134,7 @@ def test_normal_artifact_reader_card_and_strict_isolation(tmp_path):
     assert automated_wettfinder_signals(path, now=NOW) == []
     card = build_wettfinder_card(signals[0], now=NOW)
     assert card.cautious_probability is None
-    assert card.value_threshold is None and not card.confirmed_tip and not card.highlight_eligible
+    assert card.value_threshold == threshold and not card.confirmed_tip and not card.highlight_eligible
     assert '84' in card.analysis_samples
     assert 'Verletzungen' in card.analysis_caution and 'Müdigkeit' in card.analysis_caution
     candidate = wettfinder_recommendation_candidate(signals[0])
@@ -310,8 +318,10 @@ def test_actual_runner_reuses_original_snapshot_without_calls_and_survives_sourc
     assert team_sport_forecast_rows(failed_run, now=later, target_date=NOW.date()) == original
 
 
+@pytest.mark.parametrize("threshold", TEAM_CARD_THRESHOLDS)
+@pytest.mark.parametrize("sport", ["basketball", "ice_hockey"])
 @pytest.mark.parametrize('odds', [None, 1.01, 99.0, 'malformed'])
-def test_optional_price_cannot_hide_research_or_make_it_released(tmp_path, monkeypatch, odds):
+def test_optional_price_cannot_hide_research_or_make_it_released(tmp_path, monkeypatch, odds, threshold, sport):
     import json
     from config_loader import AppConfig
     from riskobet_domain import RiskRunSnapshot, RunStatus
@@ -322,7 +332,7 @@ def test_optional_price_cannot_hide_research_or_make_it_released(tmp_path, monke
     from market_consensus import MarketConsensus, QuotePoint, ODDS_API_REFERENCE_SOURCE
     import forecast_evidence
     monkeypatch.setattr(forecast_evidence, '_now', lambda: NOW)
-    snapshot = _snapshot()
+    snapshot = _snapshot(sport)
     run = RiskRunSnapshot(started_at=NOW, completed_at=NOW, status=RunStatus.COMPLETE, snapshots=(snapshot,))
     path = tmp_path/'normal.json'
     document = run_wettfinder(now=NOW, state_path=path, config=AppConfig(),
@@ -350,7 +360,7 @@ def test_optional_price_cannot_hide_research_or_make_it_released(tmp_path, monke
     for signal in after.forecasts:
         assert signal.reference_quote is None
         card = build_wettfinder_card(signal, now=NOW)
-        assert not card.confirmed_tip and card.value_threshold is None
+        assert not card.confirmed_tip and card.value_threshold == threshold
         assert card.model_probability == next(s.probability for s in before.forecasts if s.key == signal.key)
         assert wettfinder_recommendation_candidate(signal).risk_adjusted_probability is None
 

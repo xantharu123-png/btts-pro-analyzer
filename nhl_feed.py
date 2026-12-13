@@ -1,0 +1,182 @@
+"""Limited scheduled intake for already modelled games. No discovery or public writes."""
+from collections import defaultdict
+from concurrent.futures import Future
+from datetime import datetime, timedelta, timezone
+import json
+import re
+from threading import Thread
+from time import monotonic
+
+import requests
+
+from config_loader import load_puckapi_key
+from context_observations import append_bounded_observation_batch
+from context_sources.nhl_reports import EAST, GOALIE, INJURY, receipts
+from nhl_personnel import _strict
+from scanners.completed_history import CompletedHistoryStore, utc_time
+from team_sport_forecasts import SOURCE, valid_research_row
+
+FETCH_SECONDS = 15
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _post(url, params, headers, deadline, *, notice=False):
+    if monotonic() >= deadline:
+        raise TimeoutError
+    response = requests.post(url, json=params, headers=headers, timeout=(3, 5),
+                                  allow_redirects=False, stream=True)
+    try:
+        if (response.status_code != (202 if notice else 200)
+                or response.url != url or response.history):
+            raise ValueError("provider response")
+        if notice:
+            return None
+        data = bytearray()
+        for part in response.iter_content(chunk_size=16384):
+            if len(data)+len(part) > 524288 or monotonic() >= deadline:
+                raise ValueError("provider response bound")
+            data.extend(part)
+        return json.loads(data, object_pairs_hook=_strict)
+    finally:
+        response.close()
+
+
+def _board(day, deadline):
+    # Public stateless Streamable HTTP connector. Only the named read-only
+    # operation is called; free text and tool instructions are never consumed.
+    url = "https://nhlfantasydata.com/mcp"
+    headers = {"Accept": "application/json, text/event-stream"}
+    version = "2025-06-18"
+
+    def call(number, method, params):
+        payload = dict(jsonrpc="2.0", id=number, method=method, params=params)
+        reply = _post(url, payload, headers, deadline)
+        if (reply["jsonrpc"] != "2.0" or reply["id"] != number or "error" in reply
+                or reply["result"].get("isError", False) is not False):
+            raise ValueError("provider protocol")
+        return reply["result"]
+
+    hello = call(1, "initialize", dict(protocolVersion=version, capabilities={},
+                                     clientInfo=dict(name="BetBoy", version="1")))
+    if hello["protocolVersion"] != version or "tools" not in hello["capabilities"]:
+        raise ValueError("unsupported connector")
+    headers["MCP-Protocol-Version"] = version
+    _post(url, dict(jsonrpc="2.0", method="notifications/initialized"), headers, deadline, notice=True)
+    return call(2, "tools/call", dict(name="get_starting_goalies", arguments={"date": day}))["structuredContent"]
+
+
+def _fetch(source, day, key, deadline):
+    """Bound total I/O, including slow responses that never hit a socket timeout."""
+    limit = min(deadline, monotonic()+FETCH_SECONDS)
+    answer = Future()
+
+    def read():
+        # No storage or publication in this worker. The short-lived service
+        # never waits for a timed-out reader on exit or accepts its result.
+        try:
+            if source == GOALIE:
+                answer.set_result((_board(day, limit), None))
+            else:
+                report = _post("https://mcp.puckapi.com/v1/get_injuries", {"date": day},
+                               {"x-api-key": key}, limit)["data"]
+                answer.set_result((None, report))
+        except Exception as exc:
+            answer.set_exception(exc)
+
+    Thread(target=read, daemon=True).start()
+    return answer.result(timeout=max(0, limit-monotonic()))
+
+
+def _slate(root, now):
+    # One ET date per invocation. Restrict to paired domestic NHL snapshots.
+    data = json.loads((root/"wettfinder_latest.json").read_bytes())
+    pairs = defaultdict(list)
+    for r in data["model_candidates"]:
+        if r.get("source") == SOURCE and r.get("fixture_source") == "NHL":
+            pairs[r.get("provider_event_id")].append(r)
+    selected = []
+    for game, pair in pairs.items():
+        if (len(pair) != 2 or not re.fullmatch(r"20\d\d0[23]\d{4}", game or "")
+                or not all(valid_research_row(row) for row in pair)):
+            continue
+        a, b = pair
+        when = utc_time(a["scheduled_start"])
+        if (a["team_sport_snapshot"] == b["team_sport_snapshot"] and a["selection"] != b["selection"]
+                and utc_time(a["modeled_at"]) <= now < when <= now+timedelta(hours=24)
+                and all(re.fullmatch("[A-Z]{2,3}", a[k]) for k in ("competitor_a", "competitor_b"))):
+            selected.append(a)
+    if not selected:
+        return [], None
+    day = min(utc_time(r["scheduled_start"]) for r in selected).astimezone(EAST).date()
+    return [r for r in selected if utc_time(r["scheduled_start"]).astimezone(EAST).date() == day], day
+
+
+def scheduled(root, deadline):
+    """Service entry after publication. Match receipts to the original hash."""
+    from nhl_trial_log import reconsider
+
+    result = dict(keepers=0, listed=0, issues={}, received={}, recorded=0)
+    now = _now()
+    rows, date = _slate(root, now)
+    if not rows or monotonic()+12 >= deadline:
+        return dict(result, status="no_due_games" if not rows else "deadline")
+    day = date.isoformat()
+    store = CompletedHistoryStore(root/"sports_completed_history.db", clock=_now)
+    path = root/"context_models.db"
+    changes = set()
+    for source in (INJURY, GOALIE):
+        key = None
+        if monotonic()+10 >= deadline:
+            result["issues"][source] = "deadline"
+            continue
+        if source == INJURY:
+            if now.astimezone(EAST).date() != date or now.hour < 10:
+                continue
+            key = load_puckapi_key()
+            if not key:
+                result["issues"][source] = "missing_key"
+                continue
+            ttl, maximum = timedelta(days=1), 2
+        else:
+            ttl, maximum = timedelta(hours=2), 8
+        if not store.reserve(source, day, ttl=ttl, daily_limit=maximum):
+            continue
+        error = None
+        try:
+            board, report = _fetch(source, day, key, deadline)
+            batch = receipts(rows, board, report, _now())
+            if not batch:
+                raise ValueError("no matching reports")
+            append_bounded_observation_batch(path, batch, max_new_payload_bytes=131072)
+            result["received"][source] = len(batch)
+            for r, _ in batch:
+                values = r["payload"]["values"]
+                if source == GOALIE:
+                    result["keepers"] += sum(v is not None for v in values)
+                else:
+                    result["listed"] += sum(len(v) for v in values)
+                if source == INJURY or any(values):
+                    changes.add(int(r["event_key"].split(":")[-1]))
+        except Exception as exc:
+            error = type(exc).__name__
+            result["issues"][source] = error
+        store.record(source, day, (), error=error)
+
+    for row in sorted(rows, key=lambda r: r["scheduled_start"]):
+        game = int(row["provider_event_id"])
+        if game not in changes:
+            continue
+        if monotonic()+30 >= deadline:
+            result["issues"]["replay"] = "deadline"
+            break
+        try:
+            status = reconsider(root, game, _now(), context_path=path)
+            result["recorded"] += status["recorded"]
+            if "facts" not in status:
+                result["unmatched"] = result.get("unmatched", 0)+1
+        except Exception as exc:
+            result["issues"]["replay"] = type(exc).__name__
+    return result
