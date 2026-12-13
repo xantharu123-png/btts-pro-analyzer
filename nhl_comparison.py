@@ -22,7 +22,8 @@ from context_sources.nhl_capture import _candidate, _matches
 from scanners.completed_history import utc_time
 from sports_prematch import MIN_TRAINING_GAMES, RIDGE_PSEUDO_GAMES, _predict
 
-FACTORS = ("starts_72h", "save_rate", "starter_save_rate", "out_share")
+VERSION = "nhl-context-comparison-v2"
+FACTORS = ("starts_72h", "save_rate", "rotation_share", "starter_save_rate", "starter_seconds_72h", "out_share")
 
 
 def _number(row, key):
@@ -126,6 +127,14 @@ def _current(rows, target, cutoff, start):
     return result
 
 
+def _roster(box):
+    """A short or incomplete list cannot establish who disappeared."""
+    if not box or box["missing_groups"] or not box["players"]:
+        return None
+    players = {p["player_id"]: p["total_seconds"] for p in box["players"] if p["role"] == "skater"}
+    return players if len(players) == 18 and all(players.values()) else None
+
+
 def _side(team, prior, current, start):
     native = "nhl:ice_hockey:team:" + team
     starter = current.get("starter", {}).get(native, {})
@@ -138,7 +147,8 @@ def _side(team, prior, current, start):
     if not report.get("complete"):
         availability.clear()
     load = sum(0 < (start - t).total_seconds() <= 72*3600 for t, _ in prior)
-    result = dict(starts_72h=load if prior else None, save_rate=None, starter_save_rate=None, out_share=None)
+    result = dict.fromkeys(FACTORS)
+    result["starts_72h"] = load if prior else None
     if not prior or prior[-1][1] is None:
         return result
     team_box = prior[-1][1]["payload"]["data"]["teams"][native]
@@ -146,6 +156,11 @@ def _side(team, prior, current, start):
     if not players or team_box["missing_groups"]:
         return result
     skaters = [p for p in players if p["role"] == "skater"]
+    older = prior[-2][1] if len(prior) >= 2 else None
+    older_box = older["payload"]["data"]["teams"][native] if older else None
+    before, after = _roster(older_box), _roster(team_box)
+    if before and after:
+        result["rotation_share"] = sum(before[k] for k in before.keys()-after.keys()) / sum(before.values())
     if skaters and all(p["total_seconds"] is not None and availability.get(p["player_id"]) in {"available", "out"}
                        for p in skaters):
         total = sum(p["total_seconds"] for p in skaters)
@@ -153,8 +168,17 @@ def _side(team, prior, current, start):
             result["out_share"] = sum(p["total_seconds"] for p in skaters
                                        if availability[p["player_id"]] == "out") / total
     goalies = [p for p in players if p["role"] == "goalie"]
-    for field, group in (("save_rate", goalies),
-                         ("starter_save_rate", [p for p in goalies if p["player_id"] == active])):
+    # A rested keeper may have played the penultimate game. Never bridge a
+    # missing box, assign an opponent's minutes or infer the next starter.
+    groups = [goalies]
+    if older_box and older_box["players"] and not older_box["missing_groups"]:
+        groups.append([p for p in older_box["players"] if p["role"] == "goalie"])
+    individual = [p for group in groups for p in group if p["player_id"] == active]
+    if active and individual and load <= len(groups) and all(groups[:load]):
+        seconds = [p["total_seconds"] for group in groups[:load] for p in group if p["player_id"] == active]
+        if None not in seconds:
+            result["starter_seconds_72h"] = sum(seconds)
+    for field, group in (("save_rate", goalies), ("starter_save_rate", individual)):
         if not group or any(p["stats"][k] is None for p in group for k in ("saves", "shots_against")):
             continue
         shots = sum(p["stats"]["shots_against"] for p in group)
@@ -164,7 +188,7 @@ def _side(team, prior, current, start):
 
 
 def measure(path, target, history, cutoff, *, archive=None):
-    """For each team use only the last verified game, never a substitute."""
+    """Use the last two consecutive games only; never skip a missing box."""
     start = utc_time(target["start_time"])
     teams = {side: target[side+"_team_id"] for side in ("home", "away")}
     previous = defaultdict(list)
@@ -182,16 +206,17 @@ def measure(path, target, history, cutoff, *, archive=None):
     for games in previous.values():
         games.sort(key=lambda r: r[0])
     if archive is None:
-        ids = [target["provider_event_id"], *(games[-1][1]["provider_event_id"] for games in previous.values())]
+        ids = [target["provider_event_id"], *(r["provider_event_id"] for games in previous.values()
+                                              for _, r in games[-2:])]
         archive = _receipts(path, ids, cutoff)
     current = _current(archive.get(target["provider_event_id"], []), target, cutoff, start)
     result = {}
     for side, team in teams.items():
         prior = [(t, None) for t, _ in previous[team]]
-        if prior:
-            played, match = previous[team][-1]
+        for idx in range(max(0, len(prior)-2), len(prior)):
+            played, match = previous[team][idx]
             box = _prior_box(archive.get(match["provider_event_id"], []), match, cutoff)
-            prior[-1] = played, box
+            prior[idx] = played, box
         result[side] = _side(team, prior, current, start)
     return result
 
@@ -211,7 +236,8 @@ def _training(path, original, history, archive):
         model = weeks[monday]
         baseline = _predict(model, match.home, match.away, match.neutral) if model else None
         if baseline is not None:
-            inputs = measure(path, row, earlier, match.start, archive=archive)
+            # The source freshness contract closes confirmed lineups at puck drop.
+            inputs = measure(path, row, earlier, match.start - timedelta(microseconds=1), archive=archive)
             examples.append((baseline[0], match.winner_home, inputs))
         earlier.append(row)
     return examples
@@ -244,7 +270,7 @@ def recorder(path, report):
             archive.update(_receipts(path, [key], original.as_of))
             inputs = measure(path, target, history, original.as_of, archive=archive)
             trial = estimate(original.probability, examples, inputs)
-            report[key] = {"version": "nhl-context-comparison-v1", "used_for_tips": False,
+            report[key] = {"version": VERSION, "used_for_tips": False,
                            "input_hash": original.input_hash, "decision_at": original.as_of.isoformat(),
                            "scheduled_start": identity.start.isoformat(), "facts": inputs,
                            **(trial or {"status": "insufficient_history"})}

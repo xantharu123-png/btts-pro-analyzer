@@ -92,7 +92,7 @@ def test_daily_owner_records_trial_and_receipt_coverage_without_more_http(tmp_pa
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("state", ["confirmed", "unconfirmed", "wrong_schedule", "late", "conflicting"])
+@pytest.mark.parametrize("state", ["confirmed", "fresh", "unconfirmed", "wrong_schedule", "late", "conflicting"])
 def test_goalie_and_unavailable_minutes_require_exact_pregame_reports(tmp_path, state):
     from context_sources.nhl import append_nhl_boxscore_batch, normalize_nhl_boxscore
     from context_sources.ice_hockey import normalize_ice_hockey_context
@@ -102,7 +102,7 @@ def test_goalie_and_unavailable_minutes_require_exact_pregame_reports(tmp_path, 
     from nhl_comparison import measure
     path = tmp_path/"context.db"
     past, target = body(33, completed=True), body(45)
-    target["startTimeUTC"] = (NOW+timedelta(minutes=30)).isoformat()
+    target["startTimeUTC"] = (NOW+timedelta(minutes=20 if state == "fresh" else 30)).isoformat()
     time = NOW+timedelta(seconds=1) if state == "late" else NOW-timedelta(minutes=1)
     append_nhl_boxscore_batch(path, ((past, past["id"], NOW-timedelta(minutes=2)),),
                               max_new_payload_bytes=1_000_000)
@@ -125,5 +125,67 @@ def test_goalie_and_unavailable_minutes_require_exact_pregame_reports(tmp_path, 
     records = normalize_ice_hockey_context(ev, (starter, out), observed_at=time)
     append_observation_batch(path, tuple((r, time) for r in records))
     away = measure(path, event(target), [event(past, completed=True)], NOW)["away"]
-    assert away["starter_save_rate"] == (pytest.approx(34/37) if state=="confirmed" else None)
-    assert away["out_share"] == (pytest.approx(960/2073) if state in {"confirmed", "unconfirmed"} else None)
+    assert away["starter_save_rate"] == (pytest.approx(34/37) if state in {"confirmed", "fresh"} else None)
+    assert away["out_share"] == (pytest.approx(960/2073) if state in {"confirmed", "unconfirmed", "fresh"} else None)
+    if state in {"confirmed", "fresh"}:
+        # Replaying a finished game must not move its pregame cutoff to kickoff.
+        from datetime import datetime
+        from types import SimpleNamespace
+        from sports_prematch import _Match
+        from nhl_comparison import _receipts, _training
+        def team(s):
+            return "id:"+{"1": "13", "8": "16"}.get(s, s)
+        matches = [_Match(r["provider_event_id"], datetime.fromisoformat(r["start_time"]),
+                          datetime.fromisoformat(r["result_observed_at"]), team(r["home_team_id"]),
+                          team(r["away_team_id"]), int(r["winner_side"] == "home"),
+                          r["home_score"], r["away_score"], False, r["last_period_type"] != "REG")
+                   for r in history("ice_hockey")]
+        for item in (past, target):
+            t = datetime.fromisoformat(item["startTimeUTC"])
+            matches.append(_Match(str(item["id"]), t, t+timedelta(hours=3), "id:13", "id:16", 1, 3, 2, False, False))
+        archive = _receipts(path, [str(past["id"]), str(target["id"])], NOW+timedelta(days=1))
+        examples = _training(path, SimpleNamespace(matches=matches), [event(past, completed=True), event(target)], archive)
+        assert examples[-1][2]["away"]["starter_save_rate"] == pytest.approx(34/37)
+        # Availability aged 21 minutes is current at puck drop, 31 is stale.
+        assert examples[-1][2]["away"]["out_share"] == (pytest.approx(960/2073) if state == "fresh" else None)
+
+
+def full_box(number, days, *, first=1, keeper=900):
+    raw = body(number, completed=True, days=days)
+    raw["playerByGameStats"]["awayTeam"] = {
+        "forwards": [{"playerId": n, "toi": "16:00"} for n in range(first, first+12)],
+        "defense": [{"playerId": n, "toi": "16:00"} for n in range(first+12, first+18)],
+        "goalies": [{"playerId": keeper, "starter": True, "toi": "60:00",
+                     "saves": 27, "shotsAgainst": 30}]}
+    return raw
+
+
+@pytest.mark.parametrize("missing", ["older", "partial", "none"])
+def test_returning_keeper_and_rotation_are_bound_to_last_two_reports(tmp_path, missing):
+    from context_sources.nhl import append_nhl_boxscore_batch, normalize_nhl_boxscore
+    from context_sources.ice_hockey import normalize_ice_hockey_context
+    from context_observations import append_observation_batch
+    from context_models.contracts import canonical_timestamp
+    from test_ice_hockey_sources import raw
+    from nhl_comparison import measure
+    path = tmp_path/"context.db"
+    one, two = full_box(30, 2), full_box(31, 1, first=10, keeper=901)
+    if missing == "partial":
+        two["playerByGameStats"]["awayTeam"]["defense"].pop()
+    time = NOW-timedelta(minutes=2)
+    append_nhl_boxscore_batch(path, tuple((p, p["id"], time) for p in (
+        [two] if missing == "older" else [one, two])), max_new_payload_bytes=1_000_000)
+    next_game = body(45)
+    next_game["startTimeUTC"] = (NOW+timedelta(minutes=30)).isoformat()
+    ev = normalize_nhl_boxscore(next_game, requested_game_id=next_game["id"], observed_at=time)["payload"]["event"]
+    starter = raw("starter", ev=ev)
+    starter["scope"].update(season=20262027, rule_version="nhl-2026-27-rule84")
+    starter["data"]["teams"][ev["away_id"]] = dict(status="confirmed", player_id="nhl:ice_hockey:player:900")
+    starter["valid_from"] = canonical_timestamp(time)
+    rows = normalize_ice_hockey_context(ev, (starter,), observed_at=time)
+    append_observation_batch(path, tuple((r, time) for r in rows))
+    facts = measure(path, event(next_game), [event(p, completed=True) for p in (two, one)], NOW)["away"]
+    assert facts["rotation_share"] == (.5 if missing == "none" else None)
+    assert facts["out_share"] is None
+    assert facts["starter_save_rate"] == (.9 if missing != "older" else None)
+    assert facts["starter_seconds_72h"] == (3600 if missing != "older" else None)
