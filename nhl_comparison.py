@@ -243,7 +243,7 @@ def _training(path, original, history, archive):
     return examples
 
 
-def recorder(path, report):
+def recorder(path, report, *, context_at=None):
     """One read-only observer per batch; all inputs belong to the original fit."""
     batches = {}
 
@@ -267,11 +267,14 @@ def recorder(path, report):
                 archive = _receipts(path, [r["provider_event_id"] for r in history], original.as_of)
                 batches[batch] = history, archive, _training(path, original, history, archive)
             history, archive, examples = batches[batch]
-            archive.update(_receipts(path, [key], original.as_of))
-            inputs = measure(path, target, history, original.as_of, archive=archive)
+            decision = context_at or original.as_of
+            if not original.as_of <= decision < identity.start:
+                return
+            archive.update(_receipts(path, [key], decision))
+            inputs = measure(path, target, history, decision, archive=archive)
             trial = estimate(original.probability, examples, inputs)
             report[key] = {"version": VERSION, "used_for_tips": False,
-                           "input_hash": original.input_hash, "decision_at": original.as_of.isoformat(),
+                           "input_hash": original.input_hash, "decision_at": decision.isoformat(),
                            "scheduled_start": identity.start.isoformat(), "facts": inputs,
                            **(trial or {"status": "insufficient_history"})}
         except Exception as exc:

@@ -2619,6 +2619,13 @@ def write_state(document: dict[str, Any], path: str | Path = STATE_PATH) -> None
                 break
         os.replace(temporary, state_path)
         confirm_write(document)
+        if _same_artifact_path(state_path, STATE_PATH) and (
+                document.get("nhl_context_capture") or document.get("price_only_refresh")):
+            try:
+                from nhl_trial_log import after_publication
+                after_publication(document, state_path.parent)
+            except Exception as exc:
+                logging.warning("NHL comparison capture failed: %s", type(exc).__name__)
     finally:
         try:
             temporary.unlink()

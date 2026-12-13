@@ -82,7 +82,15 @@ def main():
     text = sys.stdin.read(65537)
     if len(text) > 65536:
         raise ValueError("notice too large")
-    print(json.dumps(ingest(DB, json.loads(text, object_pairs_hook=_strict), _now())))
+    result = ingest(DB, json.loads(text, object_pairs_hook=_strict), _now())
+    try:
+        from nhl_trial_log import reconsider
+        result["comparison"] = reconsider(DB.parent, result["game_id"], _now())
+    except Exception as exc:
+        result["comparison"] = {"error": type(exc).__name__}
+    print(json.dumps(result))
+    if "error" in result["comparison"]:
+        return 1
     return 0
 
 
