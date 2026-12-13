@@ -395,7 +395,8 @@ def classify_refresh_error(sport, exc):
     return 'errors', f'{sport}:{safe_provider_error(exc)}'
 
 
-def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, governor=None, get=requests.get):
+def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, governor=None, get=requests.get,
+                             nhl_pages=None):
     """One bounded refresh in the existing worker; no new scheduler or database."""
     current = now or datetime.now(timezone.utc)
     if not api_key:
@@ -497,12 +498,18 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
                         # The NHL lists a game under its North American date, but an
                         # evening game starts after midnight UTC (10.11.2026). The week
                         # from the previous UTC day contains both possible dates.
-                        week = (_parse_utc(start) - timedelta(days=1)).date().isoformat()
+                        # In the scheduled worker the same seven-day page also
+                        # owns finals from the previous North American night.
+                        lookback = 3 if nhl_pages is not None else 1
+                        week = (_parse_utc(start) - timedelta(days=lookback)).date().isoformat()
                         if week not in nhl_cache:
                             native = get('https://api-web.nhle.com/v1/schedule/' + week, timeout=10, allow_redirects=False)
                             if native.status_code != 200:
                                 raise ValueError('native_identity_unavailable')
                             nhl_cache[week] = native.json()
+                            if nhl_pages is not None:
+                                nhl_pages.append((current if now is not None else datetime.now(timezone.utc),
+                                                  nhl_cache[week]))
                         names = _nhl_names(group[0], nhl_cache[week])
                     if names is None:
                         for r in group:

@@ -1573,7 +1573,23 @@ def _load_automated_wettfinder_document(
                 continue
             return None
         if row.get('source') == TEAM_RESEARCH_SOURCE:
-            if not valid_research_row(row, now=generated):
+            revision_clock = generated
+            if row.get("fixture_source") == "NHL":
+                refresh = document.get("price_only_refresh")
+                published = _parse_iso(refresh.get("updated_at")) if isinstance(refresh, dict) else None
+                modeled = _parse_iso(row.get("modeled_at"))
+                if (published and published.tzinfo and modeled and modeled.tzinfo
+                        and generated < modeled <= published <= current):
+                    # Only a causal NHL revision may postdate the daily document.
+                    snapshot = row.get("team_sport_snapshot")
+                    payload = snapshot.get("team_sport_forecast") if isinstance(snapshot, dict) else None
+                    if isinstance(payload, dict):
+                        seen = _parse_iso(payload.get("source_observed_at"))
+                        last = _parse_iso(payload.get("latest_result_observed_at"))
+                        if (seen and seen.tzinfo and last and last.tzinfo
+                                and generated <= seen < modeled and last < modeled):
+                            revision_clock = modeled
+            if not valid_research_row(row, now=revision_clock):
                 if listed_next:
                     withheld_next_day_keys.add(key)
                     continue

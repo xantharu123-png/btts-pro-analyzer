@@ -266,6 +266,8 @@ def collect_nhl_context(*, path, events, completed_rows, history_store=None,
 
 def daily_nhl_collector(*, path, report, clock=None):
     """Production closure: explicit context DB, lazy request store, admin only."""
+    from nhl_comparison import recorder
+    trials = {}
     def collect(*, events, completed_rows):
         report.clear()
         try:
@@ -274,4 +276,6 @@ def daily_nhl_collector(*, path, report, clock=None):
         except Exception:
             report.update(empty_capture_report("failed"))
             report["errors"] = ["capture_failed"]
+        report["comparison"] = trials
+    collect.observe_model = recorder(path, trials)
     return collect

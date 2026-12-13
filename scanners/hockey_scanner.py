@@ -45,7 +45,7 @@ class HockeyScanner:
                 self.errors[f"{provider}:schedule"] = type(exc).__name__
         return sorted(rows, key=lambda row: (row.get("start_time", ""), row.get("provider", ""), row.get("provider_event_id", "")))
 
-    def get_completed_games(self, start: date, end: date, *, as_of=None, events=None):
+    def get_completed_games(self, start: date, end: date, *, as_of=None, events=None, current_nhl=False):
         history_window(start, end)
         if as_of is not None and utc_time(as_of) is None:
             raise ValueError("History as_of must be timezone-aware")
@@ -74,7 +74,9 @@ class HockeyScanner:
             if events is not None and not provider_events[provider]:
                 continue
             try:
-                kwargs = {"as_of": as_of}
+                # Only the live daily owner decides after the fetch. Replays
+                # and the other provider retain their original as-of boundary.
+                kwargs = {"as_of": None if current_nhl and provider == "NHL" else as_of}
                 if provider == "API-Hockey":
                     kwargs["events"] = None if events is None else provider_events[provider]
                 rows.extend(list(method(start, end, **kwargs)))
@@ -90,10 +92,11 @@ class HockeyScanner:
         return rows
 
 
-def completed_hockey_loader(scanner, target_date, *, collector=None):
+def completed_hockey_loader(scanner, target_date, *, collector=None, current_nhl=False):
     def load(*, as_of, events=None, **_kwargs):
         rows = scanner.get_completed_games(target_date - timedelta(days=365), target_date,
-                                           as_of=as_of, events=events)
+                                           as_of=as_of, events=events,
+                                           **({"current_nhl": True} if current_nhl else {}))
         load.coverage = scanner.history_coverage
         if collector is not None:
             try:
