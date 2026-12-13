@@ -6,7 +6,6 @@ supersedes both teams, including any explicitly unknown values.
 """
 from datetime import datetime, timezone
 import json
-from pathlib import Path
 import sys
 
 from context_models.contracts import canonical_timestamp, require_object
@@ -14,8 +13,6 @@ from context_models.ice_hockey import SEASON_RULES
 from context_observations import append_bounded_observation_batch
 from context_sources.ice_hockey import SCHEMA, normalize_ice_hockey_context, operator_reference
 from context_sources.nhl_capture import _cached
-
-DB = Path(__file__).resolve().parent / "runtime_state" / "context_models.db"
 
 
 def _now():
@@ -46,7 +43,7 @@ def ingest(path, notice, now):
             or scope["neutral_site"] not in (None, notice["neutral_site"])):
         raise ValueError("wrong schedule or too late")
     scope.update(rule_version=SEASON_RULES[scope["season"]], neutral_site=notice["neutral_site"])
-    starters, states = {}, {}
+    starters, states, members = {}, {}, set()
     for side in ("home", "away"):
         team = notice[side]
         require_object(team, {"team_id", "confirmed_goalie", "available", "out"}, label="team notice")
@@ -62,6 +59,12 @@ def ingest(path, notice, now):
         states[key] = {"complete": playing is not None, "players": [
             {"player_id": f"nhl:ice_hockey:player:{_id(p)}", "status": state}
             for state, ids in (("available", playing or []), ("out", out)) for p in ids]}
+        team_ids = set(playing or []) | set(out)
+        if keeper is not None:
+            team_ids.add(keeper)
+        if members.intersection(team_ids):
+            raise ValueError("player reported for opposing teams")
+        members.update(team_ids)
     reports = tuple(dict(schema=1, source_schema=SCHEMA, kind=kind, event=event, scope=scope,
                          valid_from=stamp, valid_until=event["scheduled_start"], data={"teams": teams})
                     for kind, teams in (("starter", starters), ("availability", states)))
@@ -82,10 +85,13 @@ def main():
     text = sys.stdin.read(65537)
     if len(text) > 65536:
         raise ValueError("notice too large")
-    result = ingest(DB, json.loads(text, object_pairs_hook=_strict), _now())
+    from runtime_paths import CONTEXT_MODEL_DB_PATH
+    from wettfinder_automation import STATE_PATH
+    result = ingest(CONTEXT_MODEL_DB_PATH, json.loads(text, object_pairs_hook=_strict), _now())
     try:
         from nhl_trial_log import reconsider
-        result["comparison"] = reconsider(DB.parent, result["game_id"], _now())
+        result["comparison"] = reconsider(STATE_PATH.parent, result["game_id"], _now(),
+                                          context_path=CONTEXT_MODEL_DB_PATH)
     except Exception as exc:
         result["comparison"] = {"error": type(exc).__name__}
     print(json.dumps(result))

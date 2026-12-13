@@ -92,6 +92,15 @@ def test_daily_owner_records_trial_and_receipt_coverage_without_more_http(tmp_pa
     assert len(calls) == 1
 
 
+def complete_skater_sample(past):
+    # The archived excerpt has two skaters. Complete it synthetically with
+    # eight pairs of equal exposure so the hand-calculated ratio stays 960/2073.
+    team = past["playerByGameStats"]["awayTeam"]
+    for n in range(16):
+        group = "forwards" if n < 11 else "defense"
+        team[group].append({"playerId": 100+n, "toi": "16:00" if n%2 == 0 else "18:33"})
+
+
 @pytest.mark.parametrize("state", ["confirmed", "fresh", "unconfirmed", "wrong_schedule", "late", "conflicting"])
 def test_goalie_and_unavailable_minutes_require_exact_pregame_reports(tmp_path, state):
     from context_sources.nhl import append_nhl_boxscore_batch, normalize_nhl_boxscore
@@ -102,6 +111,7 @@ def test_goalie_and_unavailable_minutes_require_exact_pregame_reports(tmp_path, 
     from nhl_comparison import measure
     path = tmp_path/"context.db"
     past, target = body(33, completed=True), body(45)
+    complete_skater_sample(past)
     target["startTimeUTC"] = (NOW+timedelta(minutes=20 if state == "fresh" else 30)).isoformat()
     time = NOW+timedelta(seconds=1) if state == "late" else NOW-timedelta(minutes=1)
     append_nhl_boxscore_batch(path, ((past, past["id"], NOW-timedelta(minutes=2)),),
@@ -116,6 +126,9 @@ def test_goalie_and_unavailable_minutes_require_exact_pregame_reports(tmp_path, 
     out["data"]["teams"][ev["away_id"]]["players"] = [
         dict(player_id="nhl:ice_hockey:player:8477987", status="out"),
         dict(player_id="nhl:ice_hockey:player:8476473", status="available")]
+    out["data"]["teams"][ev["away_id"]]["players"].extend(
+        dict(player_id=f"nhl:ice_hockey:player:{100+n}", status="out" if n%2 == 0 else "available")
+        for n in range(16))
     if state == "conflicting":
         out["data"]["teams"][ev["away_id"]].update(complete=False, players=[
             dict(player_id="nhl:ice_hockey:player:8481519", status="out")])

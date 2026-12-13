@@ -161,7 +161,7 @@ def _side(team, prior, current, start):
     before, after = _roster(older_box), _roster(team_box)
     if before and after:
         result["rotation_share"] = sum(before[k] for k in before.keys()-after.keys()) / sum(before.values())
-    if skaters and all(p["total_seconds"] is not None and availability.get(p["player_id"]) in {"available", "out"}
+    if after and all(availability.get(p["player_id"]) in {"available", "out"}
                        for p in skaters):
         total = sum(p["total_seconds"] for p in skaters)
         if total:

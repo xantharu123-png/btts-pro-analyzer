@@ -98,17 +98,18 @@ def after_publication(document, root):
     return capture(document, root, _now())
 
 
-def reconsider(root, game, now):
+def reconsider(root, game, now, *, context_path=None):
     """Pair a late personnel receipt with the exact last published team input."""
     from datetime import timedelta
     from context_sources.nhl_capture import _cached
-    from nhl_comparison import recorder
+    from nhl_comparison import _receipts, recorder
+    from context_sources.ice_hockey import SCHEMA, validate_hockey_receipt
     from sports_prematch import predict_prematch
     from scanners.completed_history import SEARCH_TIMEZONE
 
     publication = root/"wettfinder_latest.json"
     history = root/"sports_completed_history.db"
-    path = root/"context_models.db"
+    path = context_path or root/"context_models.db"
     skip = {"recorded": 0}
     if not history.is_file() or not publication.is_file():
         return skip
@@ -129,6 +130,15 @@ def reconsider(root, game, now):
             or any(p["event"][side+"_id"] != "nhl:ice_hockey:team:"+row[field]
                    for side, field in (("home", "competitor_a_id"), ("away", "competitor_b_id")))):
         return skip
+    scope = dict(p["scope"])
+    if scope["neutral_site"] is None:
+        verified = next((r for r in _receipts(path, [str(game)], now)[str(game)]
+                         if r["source_schema"] == SCHEMA and r["publication_proof"]
+                         and r["payload"]["event"] == p["event"]), None)
+        if not verified:
+            return skip
+        scope = validate_hockey_receipt(verified)["scope"].copy()
+        scope.pop("rule_version")
     day = made.astimezone(SEARCH_TIMEZONE).date()
     latest = {}
     with _reader(history) as db:
@@ -142,7 +152,7 @@ def reconsider(root, game, now):
                day-timedelta(days=365) <= utc_time(r["start_time"]).astimezone(SEARCH_TIMEZONE).date() <= day]
     event = dict(provider="NHL", competition="NHL", provider_event_id=str(game),
                  home_team_id=row["competitor_a_id"], away_team_id=row["competitor_b_id"],
-                 start_time=start.isoformat(), status="upcoming", **p["scope"])
+                 start_time=start.isoformat(), status="upcoming", **scope)
     report = {}
     predict_prematch("ice_hockey", event, results, made, original_capture=recorder(path, report, context_at=now))
     entry = report.get(str(game), {})
@@ -181,6 +191,8 @@ def _paired(db, item, now):
                 and row.get("last_period_type") in ("REG", "OT", "SO")
                 and row.get("result_scope") == "including_overtime_shootout"
                 and type(hs) is int and type(vs) is int and min(hs, vs) >= 0 and hs != vs
+                and max(hs, vs) <= 100 and (row["last_period_type"] == "REG" or abs(hs-vs) == 1)
+                and not (row["last_period_type"] == "SO" and row["game_type"] == 3)
                 and row.get("winner_side") == ("home" if hs > vs else "away"))
     return False
 

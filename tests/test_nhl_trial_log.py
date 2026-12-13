@@ -111,7 +111,8 @@ def test_only_owner_publication_records_trials_and_db_failure_preserves_publicat
     assert json.loads((blocked/path.name).read_text(encoding="utf8")) == document
 
 
-def test_confirmation_after_daily_fit_reuses_exact_original_without_new_games(tmp_path, monkeypatch):
+@pytest.mark.parametrize("neutral", [None, False])
+def test_confirmation_after_daily_fit_reuses_exact_original_without_new_games(tmp_path, monkeypatch, neutral):
     import json
     from datetime import datetime
     from types import SimpleNamespace
@@ -149,7 +150,7 @@ def test_confirmation_after_daily_fit_reuses_exact_original_without_new_games(tm
     history_rows.append(prior)
     CompletedHistoryStore(existing, clock=lambda: NOW-timedelta(hours=20)).record("NHL", "last", [prior])
     future = body(999, home=1, away=8)
-    future.update(startTimeUTC=tipoff.isoformat(), neutralSite=False)
+    future.update(startTimeUTC=tipoff.isoformat(), neutralSite=neutral)
     append_nhl_boxscore_batch(path, tuple((r, r["id"], NOW-timedelta(minutes=1))
                               for r in (last, future)), max_new_payload_bytes=1_000_000)
     target = dict(event(future), source_observed_at=NOW.isoformat(), home_team="NJD", away_team="MTL")
@@ -174,3 +175,20 @@ def test_confirmation_after_daily_fit_reuses_exact_original_without_new_games(tm
     assert coverage(tmp_path, clock)["recorded"] == 1
     assert reconsider(tmp_path, future["id"], tipoff)["recorded"] == 0
     assert filename.read_bytes() == old
+
+
+def test_impossible_ot_correction_suspends_credit_until_next_valid_revision(tmp_path, document):
+    from nhl_trial_log import capture, coverage
+    assert capture(document, tmp_path, NOW)["recorded"] == 1
+    when = finish(tmp_path)
+    assert coverage(tmp_path, when)["paired"] == 1
+    page = schedule()
+    target = page["gameWeek"][0]["games"][1]
+    target.update(gameState="OFF", gameOutcome={"lastPeriodType": "OT"})
+    target["awayTeam"]["score"] = 2
+    for score, expected in [(5, 0), (3, 1)]:
+        when += timedelta(minutes=1)
+        target["homeTeam"]["score"] = score
+        store = CompletedHistoryStore(tmp_path/"sports_completed_history.db", clock=lambda: when)
+        store.record("NHL", "corrected", parse_nhl_results(page))
+        assert coverage(tmp_path, when)["paired"] == expected
