@@ -233,11 +233,26 @@ def normalize_ice_hockey_context(event: dict, responses: tuple[dict, ...], *, ob
     return tuple(output)
 
 
+def operator_reference(proof):
+    """Allow only a bounded official reference, never historical publication proof."""
+    import re
+    require_object(proof, {"method", "official_url"}, label="official NHL operator reference")
+    url = proof["official_url"]
+    if (proof["method"] != "operator-checked-v1" or type(url) is not str or len(url) > 512
+            or not re.fullmatch(r"https://www\.nhl\.com/(?:[a-z0-9-]+/)?news/[a-z0-9-]+/?", url)):
+        raise ContextContractError("expected an official NHL report")
+    return dict(proof)
+
+
 def validate_hockey_receipt(row):
     require_object(row["payload"], {"schema", "source_schema", "kind", "event", "scope", "data", "status"}, label="stored hockey source payload")
     raw = {**deepcopy(row["payload"]), "valid_from": row["valid_from"], "valid_until": row["valid_until"]}
     raw.pop("status")
     expected = normalize_ice_hockey_context(raw["event"], (raw,), observed_at=datetime.fromisoformat(row["observed_at"]))[0]
+    if row["publication_proof"] is not None and raw["kind"] in ("starter", "availability"):
+        if row["valid_from"] != row["observed_at"] or row["valid_until"] != raw["event"]["scheduled_start"]:
+            raise ContextContractError("operator receipt must start at ingestion and end at puck drop")
+        expected["publication_proof"] = operator_reference(row["publication_proof"])
     if expected != {key: row[key] for key in OBSERVATION_FIELDS}:
         raise ContextContractError("stored hockey source projection differs")
     return row["payload"]
