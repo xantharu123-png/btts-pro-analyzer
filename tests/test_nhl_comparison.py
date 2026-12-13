@@ -92,7 +92,7 @@ def test_daily_owner_records_trial_and_receipt_coverage_without_more_http(tmp_pa
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("state", ["confirmed", "unconfirmed", "wrong_schedule", "late"])
+@pytest.mark.parametrize("state", ["confirmed", "unconfirmed", "wrong_schedule", "late", "conflicting"])
 def test_goalie_and_unavailable_minutes_require_exact_pregame_reports(tmp_path, state):
     from context_sources.nhl import append_nhl_boxscore_batch, normalize_nhl_boxscore
     from context_sources.ice_hockey import normalize_ice_hockey_context
@@ -116,6 +116,9 @@ def test_goalie_and_unavailable_minutes_require_exact_pregame_reports(tmp_path, 
     out["data"]["teams"][ev["away_id"]]["players"] = [
         dict(player_id="nhl:ice_hockey:player:8477987", status="out"),
         dict(player_id="nhl:ice_hockey:player:8476473", status="available")]
+    if state == "conflicting":
+        out["data"]["teams"][ev["away_id"]].update(complete=False, players=[
+            dict(player_id="nhl:ice_hockey:player:8481519", status="out")])
     for r in (starter, out):
         r["scope"].update(season=20262027, rule_version="nhl-2026-27-rule84")
         r["valid_from"] = canonical_timestamp(time)

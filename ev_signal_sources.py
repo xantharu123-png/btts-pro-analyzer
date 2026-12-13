@@ -1196,6 +1196,7 @@ def _load_automated_wettfinder_document(
     *,
     now: Optional[datetime] = None,
     max_age: timedelta = AUTOMATED_WETTFINDER_MAX_AGE,
+    allow_nhl_night: bool = False,
 ) -> Optional[tuple[dict, datetime, list]]:
     """Load one fresh artifact and project naturally expired live rows."""
     current = now or datetime.now(timezone.utc)
@@ -1441,7 +1442,9 @@ def _load_automated_wettfinder_document(
         return None
     local = current.astimezone(ZURICH_TZ)
     expected_target = local.date()
-    if target != expected_target:
+    night = (allow_nhl_night and target + timedelta(days=1) == expected_target
+             and generated.astimezone(ZURICH_TZ).date() == target)
+    if target != expected_target and not night:
         return None
     next_day_sports = automated_next_day_sports(document, target)
     next_day = target + timedelta(days=1)
@@ -1573,22 +1576,8 @@ def _load_automated_wettfinder_document(
                 continue
             return None
         if row.get('source') == TEAM_RESEARCH_SOURCE:
-            revision_clock = generated
-            if row.get("fixture_source") == "NHL":
-                refresh = document.get("price_only_refresh")
-                published = _parse_iso(refresh.get("updated_at")) if isinstance(refresh, dict) else None
-                modeled = _parse_iso(row.get("modeled_at"))
-                if (published and published.tzinfo and modeled and modeled.tzinfo
-                        and generated < modeled <= published <= current):
-                    # Only a causal NHL revision may postdate the daily document.
-                    snapshot = row.get("team_sport_snapshot")
-                    payload = snapshot.get("team_sport_forecast") if isinstance(snapshot, dict) else None
-                    if isinstance(payload, dict):
-                        seen = _parse_iso(payload.get("source_observed_at"))
-                        last = _parse_iso(payload.get("latest_result_observed_at"))
-                        if (seen and seen.tzinfo and last and last.tzinfo
-                                and generated <= seen < modeled and last < modeled):
-                            revision_clock = modeled
+            from team_sport_forecasts import research_revision_clock
+            revision_clock = research_revision_clock(row, document, generated=generated, current=current)
             if not valid_research_row(row, now=revision_clock):
                 if listed_next:
                     withheld_next_day_keys.add(key)
@@ -1681,6 +1670,17 @@ def _load_automated_wettfinder_document(
         row for row in model_candidates
         if str(row.get("key") or "").strip() in active_model_keys
     ]
+    if night:
+        # Only fixtures originally owned by the NHL overnight run survive
+        # midnight. Never revive yesterday's tips, previews or ticket pool.
+        from team_sport_forecasts import automatic_team_sport_day
+        pending = [r for r in projected_document["model_candidates"]
+                   if r.get("source") == TEAM_RESEARCH_SOURCE and r.get("fixture_source") == "NHL"
+                   and automatic_team_sport_day(starts_at=_parse_iso(r["scheduled_start"]), now=generated,
+                                               target_date=target, sport="ice_hockey", provider="NHL")]
+        if not pending:
+            return None
+        return {"target_search_date": target.isoformat(), "model_candidates": pending}, generated, []
     projected_candidates = [
         row for row in candidates
         if str(row.get("key") or "").strip() in active_model_keys
@@ -2548,9 +2548,13 @@ def automated_wettfinder_snapshot(
         path,
         now=current,
         max_age=max_age,
+        allow_nhl_night=True,
     )
     if loaded is None:
         return AutomatedWettfinderSnapshot(None, (), ())
+    if loaded[0]["target_search_date"] != current.astimezone(ZURICH_TZ).date().isoformat():
+        return AutomatedWettfinderSnapshot(None, tuple(automated_wettfinder_forecasts(
+            path, now=current, max_age=max_age, _loaded=loaded)), ())
     return AutomatedWettfinderSnapshot(
         status=automated_wettfinder_status(
             path,

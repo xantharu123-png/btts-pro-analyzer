@@ -37,12 +37,11 @@ def _remember(games, path):
     """Use receipt clocks, never a guessed final time or the regular history cache key."""
     batches = defaultdict(list)
     for seen, game in games.values():
-        start = utc_time(game.get("startTimeUTC"))
-        if not start or start >= seen:
-            continue
         if game.get("gameState") in {"OFF", "FINAL"}:
+            start = utc_time(game.get("startTimeUTC"))
             outcome = game.get("gameOutcome")
-            if (not isinstance(outcome, dict) or outcome.get("lastPeriodType") not in {"REG", "OT", "SO"}
+            if (not start or start >= seen or game.get("gameScheduleState", "OK") != "OK"
+                    or not isinstance(outcome, dict) or outcome.get("lastPeriodType") not in {"REG", "OT", "SO"}
                     or game.get("gameType") not in (2, 3)
                     or any(not isinstance(team, dict) or type(team.get("id")) is not int or team["id"] <= 0
                            for team in (game.get("homeTeam"), game.get("awayTeam")))):
@@ -62,7 +61,9 @@ def _target(row, seen, game, now):
             or game.get("gameScheduleState", "OK") != "OK"
             or game.get("gameType") not in (2, 3)
             or not start or start <= now or start != utc_time(row["scheduled_start"])
-            or seen <= utc_time(row["modeled_at"])):
+            # Equal to the previous cutoff is new: history is strictly older
+            # than its model clock. _games requires seen < this decision.
+            or seen < utc_time(row["modeled_at"])):
         return None
     for key, side in (("homeTeam", "competitor_a"), ("awayTeam", "competitor_b")):
         team = game.get(key)
@@ -89,7 +90,8 @@ def update(rows, pages, path, *, now, comparison=None):
             pairs[row.get("provider_event_id")].append(index)
     day = now.astimezone(SEARCH_TIMEZONE).date()
     store = CompletedHistoryStore(path, clock=lambda: now)
-    history = store.read(("NHL",), day - timedelta(days=365), day, as_of=now)
+    revisions = store.read(("NHL",), day - timedelta(days=365), day, as_of=now, include_retracted=True)
+    history = [r for r in revisions if r["status"] == "completed"]
     observe = None
     if comparison is not None:
         from nhl_comparison import recorder
@@ -107,13 +109,17 @@ def update(rows, pages, path, *, now, comparison=None):
             continue
         teams = {a["competitor_a_id"], a["competitor_b_id"]}
         cutoff = utc_time(a["modeled_at"])
-        if not any(utc_time(r["result_observed_at"]) >= cutoff and r["game_type"] == event["game_type"]
-                   and teams.intersection((r["home_team_id"], r["away_team_id"])) for r in history):
+        # A withdrawn result triggers a fresh fit, but is never a training sample.
+        changed = [r for r in revisions if cutoff <= utc_time(r["result_observed_at"]) < now
+                   and r["game_type"] == event["game_type"]
+                   and teams.intersection((r["home_team_id"], r["away_team_id"]))]
+        if not changed:
             continue
         result = adapt_ice_hockey_research(event, history, modeled_at=now, original_capture=observe)
         new = result.snapshot.team_sport_forecast
         old = a["team_sport_snapshot"]["team_sport_forecast"]
-        if (new is None or new.training_games < old["training_games"]
+        withdrawn = sum(r["status"] == "retracted" for r in changed)
+        if (new is None or new.training_games + withdrawn < old["training_games"]
                 or new.model_input_hash == old["model_input_hash"]):
             continue
         revised = team_sport_forecast_rows(SimpleNamespace(snapshots=(result.snapshot,)), now=now,

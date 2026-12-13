@@ -449,7 +449,13 @@ def record_current_closing_quotes(document: Mapping, *, db_path: str | Path, mod
             # today's games that started between the two clocks.
             continue
         try:
-            normalized.append((_normalize_row(row, decision, model, policy), row["reference_quote"]))
+            clock = decision
+            if row.get("fixture_source") == "NHL":
+                from team_sport_forecasts import research_revision_clock, valid_research_row
+                revision = research_revision_clock(row, document, generated=decision, current=recorded_at)
+                if revision > decision and valid_research_row(row, now=revision):
+                    clock = revision
+            normalized.append((_normalize_row(row, clock, model, policy), row["reference_quote"]))
         except (TypeError, ValueError):
             rejected += 1
     with closing(_connect(db_path)) as conn, conn:

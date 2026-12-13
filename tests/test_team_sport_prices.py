@@ -39,6 +39,7 @@ def odds(g=None, home='1.75', away='2.30'):
 
 @pytest.mark.parametrize('sport', ['basketball', 'ice_hockey'])
 @pytest.mark.parametrize('side', ['home', 'away'])
+@pytest.mark.price_policy("gate")
 def test_native_full_game_price_roundtrips_without_execution(sport, side):
     candidate, native = row(sport, side), game(sport)
     quote = prices.parse_game_quotes(odds(native), [candidate], native, fetched_at=NOW)[candidate['candidate_id']]
@@ -250,6 +251,35 @@ def test_forecast_consumer_reuses_exact_cached_price_without_network(tmp_path,mo
         assert signal.reference_quote == (q.to_dict() if candidate_key == chosen['key'] else None)
 
 
+@pytest.mark.price_policy("floor")
+@pytest.mark.parametrize("sport", ["basketball", "ice_hockey"])
+@pytest.mark.parametrize("side", ["home", "away"])
+def test_full_game_floor_observation_is_not_execution_evidence(sport, side):
+    candidate, native = row(sport, side), game(sport)
+    quote = prices.parse_game_quotes(odds(native), [candidate], native, fetched_at=NOW)[candidate["candidate_id"]]
+    expected = 1.75 if side == "home" else 2.30
+    assert MarketConsensus.from_dict(quote.to_dict()) == quote
+    assert quote_matches_candidate(quote, candidate)
+    assert observed_consensus(quote, candidate=candidate, now=NOW) == quote
+    assert reference_price_status(quote, 1.3, now=NOW).usable_odds == expected
+    status = wettfinder_reference_price_status(quote, 1.3, candidate=candidate, now=NOW)
+    assert status.code == "PLAYABLE" and status.usable_odds == expected
+    assert wettfinder_consensus(quote, now=NOW) is None
+    assert observed_consensus(quote, candidate=candidate, now=NOW+timedelta(hours=6)) is None
+
+
+@pytest.mark.price_policy("floor")
+def test_research_model_is_not_confirmed_by_floor_price():
+    from test_team_sport_forecasts import _signal_and_input
+    from wettfinder_surface import build_wettfinder_card
+
+    signal, candidate = _signal_and_input()
+    quote = prices.parse_game_quotes(odds(), [candidate], game(), fetched_at=NOW)[candidate["candidate_id"]]
+    card = build_wettfinder_card(replace(signal, reference_quote=quote.to_dict()), quote, now=NOW)
+    assert card.price_code == "PLAYABLE" and card.observed_odds == 1.75 and not card.confirmed_tip
+
+
+@pytest.mark.price_policy("gate")
 def test_real_model_card_and_riskobet_reuse_same_observation(tmp_path):
     from test_team_sport_forecasts import _signal_and_input
     from wettfinder_surface import build_wettfinder_card,render_compact_row_html

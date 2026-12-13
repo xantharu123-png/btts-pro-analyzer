@@ -131,10 +131,12 @@ def _side(team, prior, current, start):
     starter = current.get("starter", {}).get(native, {})
     active = starter.get("player_id") if starter.get("status") == "confirmed" else None
     report = current.get("availability", {}).get(native, {})
-    availability = {p["player_id"]: p["status"] for p in report.get("players", [])} if report.get("complete") else {}
+    availability = {p["player_id"]: p["status"] for p in report.get("players", [])}
     if active and availability.get(active) == "out":
         active = None
-        availability = {}
+        availability.clear()
+    if not report.get("complete"):
+        availability.clear()
     load = sum(0 < (start - t).total_seconds() <= 72*3600 for t, _ in prior)
     result = dict(starts_72h=load if prior else None, save_rate=None, starter_save_rate=None, out_share=None)
     if not prior or prior[-1][1] is None:

@@ -217,7 +217,8 @@ class CompletedHistoryStore:
                 (error, observed.isoformat(), error, f"{provider}:{key}"),
             )
 
-    def read(self, providers: Iterable[str], start: date, end: date, *, as_of=None) -> list[dict]:
+    def read(self, providers: Iterable[str], start: date, end: date, *, as_of=None,
+             include_retracted: bool = False) -> list[dict]:
         history_window(start, end)
         cutoff = self.clock() if as_of is None else utc_time(as_of)
         if cutoff is None or cutoff > self.clock():
@@ -236,7 +237,7 @@ class CompletedHistoryStore:
             latest[(provider, event_id)] = (observed, json.loads(payload))
         accepted = []
         for observed, row in latest.values():
-            if row.get("status") != "completed":
+            if row.get("status") != "completed" and not (include_retracted and row.get("status") == "retracted"):
                 continue
             played = utc_time(row["start_time"])
             if played is not None and played < cutoff and start <= played.astimezone(SEARCH_TIMEZONE).date() <= end:
@@ -455,7 +456,8 @@ def parse_nhl_results(payload) -> list[dict]:
         if not isinstance(games, list):
             continue
         for game in games:
-            if not isinstance(game, dict) or game.get("gameState") not in {"FINAL", "OFF"}:
+            if (not isinstance(game, dict) or game.get("gameState") not in {"FINAL", "OFF"}
+                    or game.get("gameScheduleState", "OK") != "OK"):
                 continue
             h, a = game.get("homeTeam", {}), game.get("awayTeam", {})
             if not isinstance(h, dict) or not isinstance(a, dict):
