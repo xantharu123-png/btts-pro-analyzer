@@ -1,8 +1,10 @@
 """Limited scheduled intake for already modelled games. No discovery or public writes."""
 from collections import defaultdict
+from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
 import json
 import re
+from threading import Thread
 from time import monotonic
 
 import requests
@@ -13,6 +15,8 @@ from context_sources.nhl_reports import EAST, GOALIE, INJURY, receipts
 from nhl_personnel import _strict
 from scanners.completed_history import CompletedHistoryStore, utc_time
 from team_sport_forecasts import SOURCE, valid_research_row
+
+FETCH_SECONDS = 15
 
 
 def _now():
@@ -64,6 +68,28 @@ def _board(day, deadline):
     return call(2, "tools/call", dict(name="get_starting_goalies", arguments={"date": day}))["structuredContent"]
 
 
+def _fetch(source, day, key, deadline):
+    """Bound total I/O, including slow responses that never hit a socket timeout."""
+    limit = min(deadline, monotonic()+FETCH_SECONDS)
+    answer = Future()
+
+    def read():
+        # No storage or publication in this worker. The short-lived service
+        # never waits for a timed-out reader on exit or accepts its result.
+        try:
+            if source == GOALIE:
+                answer.set_result((_board(day, limit), None))
+            else:
+                report = _post("https://mcp.puckapi.com/v1/get_injuries", {"date": day},
+                               {"x-api-key": key}, limit)["data"]
+                answer.set_result((None, report))
+        except Exception as exc:
+            answer.set_exception(exc)
+
+    Thread(target=read, daemon=True).start()
+    return answer.result(timeout=max(0, limit-monotonic()))
+
+
 def _slate(root, now):
     # One ET date per invocation. Restrict to paired domestic NHL snapshots.
     data = json.loads((root/"wettfinder_latest.json").read_bytes())
@@ -102,6 +128,7 @@ def scheduled(root, deadline):
     path = root/"context_models.db"
     changes = set()
     for source in (INJURY, GOALIE):
+        key = None
         if monotonic()+10 >= deadline:
             result["issues"][source] = "deadline"
             continue
@@ -119,12 +146,7 @@ def scheduled(root, deadline):
             continue
         error = None
         try:
-            if source == GOALIE:
-                board, report = _board(day, deadline), None
-            else:
-                board = None
-                report = _post("https://mcp.puckapi.com/v1/get_injuries", {"date": day},
-                               {"x-api-key": key}, deadline)["data"]
+            board, report = _fetch(source, day, key, deadline)
             batch = receipts(rows, board, report, _now())
             if not batch:
                 raise ValueError("no matching reports")

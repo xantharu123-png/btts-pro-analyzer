@@ -34,16 +34,20 @@ def _goalies(feed, row, start):
     if feed.get("schema_version") != "1.0" or feed.get("projection_source") != "nhl_fantasy_data_models":
         return None
     matches = [g for g in feed["games"] if g["nhl_game_id"] == int(row["provider_event_id"])]
-    if len(matches) != 1:
+    if not matches:
         return None
+    # A changed fixture must invalidate a previous confirmation, without
+    # copying either of the new players onto the old pairing.
+    if len(matches) != 1:
+        return [None, None]
     g = matches[0]
     if (not _id(g["nhl_game_id"]) or utc_time(g["start_time"]) != start
             or (g["home_team"], g["away_team"]) != (row["competitor_a"], row["competitor_b"])):
-        return None
+        return [None, None]
     a, b = (_keeper(g["goalies"][s]) for s in ("home", "away"))
     # An explicit empty/withdrawn confirmation is also a revision.
     if a == b and a is not None:
-        return None
+        return [None, None]
     return [a, b]
 
 
@@ -120,7 +124,7 @@ def selected(rows, target, cutoff, start):
         p = r["payload"]
         issued = utc_time(p["issued"])
         if (not issued or not issued <= utc_time(latest) < cutoff < start
-                or p["issued"] < max(v["payload"]["issued"] for v in known)
+                or any(v["payload"]["issued"] >= p["issued"] and v["payload"] != p for v in known)
                 or p["game"] != key or p["teams"] != teams or p["start"] != canonical_timestamp(start)
                 or r["source_revision"] != digest(p) or len(p["values"]) != 2
                 or source == GOALIE and cutoff-issued > timedelta(hours=6)

@@ -77,6 +77,29 @@ def test_new_unconfirmed_notice_withdraws_old_starter(context):
     assert read(NOW+timedelta(minutes=1))["starter_save_rate"] is None
 
 
+@pytest.mark.parametrize("conflict", ["moved", "swapped", "withdrawal_replayed"])
+def test_new_conflict_invalidates_an_earlier_confirmed_starter(context, conflict):
+    path, read = context
+    row, goalies, _ = reports()
+    emit(path, row, goalies, None)
+    g = goalies["games"][0]
+    if conflict == "moved":
+        g["start_time"] = (START+timedelta(minutes=20)).isoformat()
+    elif conflict == "swapped":
+        g["home_team"], g["away_team"] = g["away_team"], g["home_team"]
+    else:
+        g["goalies"]["away"]["starter"]["externally_confirmed"] = False
+    emit(path, row, goalies, None, NOW+timedelta(minutes=1))
+    if conflict == "withdrawal_replayed":
+        emit(path, row, reports()[1], None, NOW+timedelta(minutes=2))
+    assert read()["starter_save_rate"] == .9
+    assert read(NOW+timedelta(minutes=3))["starter_save_rate"] is None
+    corrected = reports()[1]
+    corrected["generated_at"] = (NOW+timedelta(minutes=4)).isoformat()
+    emit(path, row, corrected, None, NOW+timedelta(minutes=5))
+    assert read(NOW+timedelta(minutes=6))["starter_save_rate"] == .9
+
+
 @pytest.mark.parametrize("change", ["flag", "probability", "id", "side", "opponent", "start", "late", "game", "dup"])
 def test_ambiguous_or_unconfirmed_keeper_does_not_suppress_injuries(context, change):
     path, read = context

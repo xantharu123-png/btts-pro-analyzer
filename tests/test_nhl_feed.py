@@ -91,6 +91,38 @@ def test_independent_provider_outage_never_leaks_details(owner, monkeypatch, err
     assert "private" not in str(report) and "fixture-only" not in str(report)
 
 
+def test_slow_injury_body_cannot_block_goalies(owner, monkeypatch):
+    import nhl_feed
+    from threading import Event
+    calls = transport(monkeypatch)
+    send = requests.post
+    release, blocked = Event(), Event()
+
+    def slow(url, **kw):
+        response = send(url, **kw)
+        if url == PUCK:
+            stream = response.iter_content
+
+            def trickle(**params):
+                blocked.set()
+                release.wait(timeout=1.5)
+                yield from stream(**params)
+
+            response.iter_content = trickle
+        return response
+
+    monkeypatch.setattr(requests, "post", slow)
+    monkeypatch.setattr(nhl_feed, "FETCH_SECONDS", .25, raising=False)
+    try:
+        report = nhl_feed.scheduled(owner.parent, monotonic()+120)
+        assert blocked.is_set()
+        assert report["issues"].get("puckapi") == "TimeoutError"
+        assert report["keepers"] == 1 and report["listed"] == 0
+        assert calls.count(FANTASY) == 3
+    finally:
+        release.set()
+
+
 @pytest.mark.parametrize("problem", ["partial", "started", "altered", "deadline", "empty"])
 def test_no_transport_without_time_and_bound_sides(owner, monkeypatch, problem):
     import nhl_feed
