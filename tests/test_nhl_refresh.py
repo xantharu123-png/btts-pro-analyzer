@@ -212,3 +212,18 @@ def test_daily_result_received_during_history_used_before_later_model_time(monke
     assert batch.snapshots[0].team_sport_forecast.latest_result_observed_at == SEEN
     replay = _default_ice_hockey_risk_source(TARGET, NOW, clock=lambda: NOW)
     assert replay.snapshots[0].team_sport_forecast.training_games == 83
+
+
+def test_tomorrow_preview_uses_finals_received_during_the_same_request(monkeypatch):
+    from test_nhl_overnight_window import source_fixture
+    from wettfinder_automation import _next_day_ice_hockey_source
+    scanner, calls, _ = source_fixture(monkeypatch, [NOW + timedelta(hours=36)])
+    late = history("ice_hockey")
+    late[-1]["result_observed_at"] = SEEN.isoformat()
+    scanner.nhl.get_completed_nhl_games = lambda *a, as_of: [
+        r for r in late if as_of is None or r["result_observed_at"] <= as_of.isoformat()]
+    clocks = iter([NOW, DECISION])
+    batch = _next_day_ice_hockey_source(TARGET, NOW, clock=lambda: next(clocks))
+    assert len(calls) == 1
+    assert batch.snapshots[0].team_sport_forecast.latest_result_observed_at == SEEN
+    assert batch.snapshots[0].team_sport_forecast.training_games == 84

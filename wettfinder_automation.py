@@ -3842,15 +3842,19 @@ def _next_day_ice_hockey_source(
     scanner = HockeyScanner()
     # The NHL week from today also holds tonight's games under their North American date.
     events = scanner.get_upcoming_games(target_date, target_date + timedelta(days=1))
+    # The preview often fetches the week's results before the main batch.
+    # Use the same model-time cutoff, without collecting extra boxscores.
+    current_nhl = clock is not None and history_loader is None
     return _riskobet_research_batch(
         "ice_hockey",
         events,
         adapt_ice_hockey_research,
         now=now,
         source_errors=scanner.errors.values(),
-        history_loader=history_loader or completed_hockey_loader(scanner, target_date),
+        history_loader=history_loader or completed_hockey_loader(scanner, target_date, current_nhl=current_nhl),
         clock=clock,
         event_day_filter=_next_day_team_event_filter(target_date, "ice_hockey"),
+        current_nhl=current_nhl,
     )
 
 
