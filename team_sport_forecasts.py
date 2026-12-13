@@ -242,6 +242,23 @@ def team_sport_forecast_rows(run, *, now, target_date):
     return result
 
 
+def research_revision_clock(row, document, *, generated, current):
+    """Permit a post-daily model only after its NHL receipt and before publication."""
+    if row.get("source") != SOURCE or row.get("fixture_source") != "NHL":
+        return generated
+    try:
+        published = _clock(document["price_only_refresh"]["updated_at"])
+        modeled = _clock(row["modeled_at"])
+        payload = row["team_sport_snapshot"]["team_sport_forecast"]
+        seen = _clock(payload["source_observed_at"])
+        last = _clock(payload["latest_result_observed_at"])
+        if generated <= seen < modeled <= published <= current and last < modeled:
+            return modeled
+    except (ValueError, TypeError, KeyError, OverflowError):
+        pass
+    return generated
+
+
 def valid_research_row(row, *, now=None):
     """Closed nullable-risk exception bound to a complete immutable snapshot."""
     if not isinstance(row, Mapping) or row.get('source') != SOURCE:

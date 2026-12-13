@@ -399,7 +399,8 @@ class BasketballScanner:
                 if not isinstance(day_games, list):
                     continue
                 for game in day_games:
-                    if not isinstance(game, dict) or game.get('gameState') not in {'FUT', 'PRE'}:
+                    if (not isinstance(game, dict) or game.get('gameState') not in {'FUT', 'PRE'}
+                            or game.get('gameScheduleState', 'OK') != 'OK'):
                         continue
                     start = self._event_start(game.get('startTimeUTC'))
                     home = game.get('homeTeam', {})

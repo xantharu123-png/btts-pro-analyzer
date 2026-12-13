@@ -3602,6 +3602,7 @@ def _riskobet_research_batch(
     ] = None,
     clock: Optional[Callable[[], datetime]] = None,
     event_day_filter=None,
+    current_nhl=False,
 ) -> RiskSourceBatch:
     """Adapt scheduled research events independently and without invented p."""
 
@@ -3639,10 +3640,8 @@ def _riskobet_research_batch(
         )
         if loaded_history is None:
             raise TypeError("history loader returned no sequence")
-        history = _causal_completed_history(
-            loaded_history,
-            as_of=source_time,
-        )
+        if not current_nhl:
+            history = _causal_completed_history(loaded_history, as_of=source_time)
         coverage = getattr(history_loader, "coverage", {})
         if isinstance(coverage, Mapping) and coverage.get("status") not in (None, "complete"):
             errors.append("Ergebnishistorie noch unvollständig; Aktualisierung folgt")
@@ -3652,6 +3651,8 @@ def _riskobet_research_batch(
     model_time = _utc(clock() if clock is not None else source_time)
     if model_time < source_time:
         raise ValueError("research clock moved backwards")
+    if current_nhl and history_loader is not None and prepared_events:
+        history = _causal_completed_history(loaded_history, as_of=model_time)
     for prepared in prepared_events:
         # A long history request must not produce a new pre-match prediction
         # for a game that has started in the meantime.
@@ -3761,17 +3762,23 @@ def _default_ice_hockey_risk_source(
                 sport='ice_hockey', provider='NHL' if native else None)
 
     events = scanner.get_upcoming_games(target_date, target_date, **schedule_kwargs)
+    current_nhl = include_overnight_nhl and clock is not None and history_loader is None
     resolved_history_loader = history_loader or completed_hockey_loader(
-        scanner, target_date, collector=context_collector)
+        scanner, target_date, collector=context_collector, current_nhl=current_nhl)
+    adapter = adapt_ice_hockey_research
+    if current_nhl and callable(getattr(context_collector, "observe_model", None)):
+        from functools import partial
+        adapter = partial(adapter, original_capture=context_collector.observe_model)
     return _riskobet_research_batch(
         "ice_hockey",
         events,
-        adapt_ice_hockey_research,
+        adapter,
         now=now,
         source_errors=scanner.errors.values(),
         history_loader=resolved_history_loader,
         clock=clock,
         event_day_filter=event_day_filter,
+        current_nhl=current_nhl,
     )
 
 
@@ -3835,15 +3842,19 @@ def _next_day_ice_hockey_source(
     scanner = HockeyScanner()
     # The NHL week from today also holds tonight's games under their North American date.
     events = scanner.get_upcoming_games(target_date, target_date + timedelta(days=1))
+    # The preview often fetches the week's results before the main batch.
+    # Use the same model-time cutoff, without collecting extra boxscores.
+    current_nhl = clock is not None and history_loader is None
     return _riskobet_research_batch(
         "ice_hockey",
         events,
         adapt_ice_hockey_research,
         now=now,
         source_errors=scanner.errors.values(),
-        history_loader=history_loader or completed_hockey_loader(scanner, target_date),
+        history_loader=history_loader or completed_hockey_loader(scanner, target_date, current_nhl=current_nhl),
         clock=clock,
         event_day_filter=_next_day_team_event_filter(target_date, "ice_hockey"),
+        current_nhl=current_nhl,
     )
 
 
@@ -6090,7 +6101,7 @@ def _refresh_price_document(document, *, quote_sport, config, now, quote_loader=
 
 
 def _refresh_scheduled_prices(document, *, path, config, now, compound_packets=(), compound_quotes=None):
-    """Observe the existing stored universe; no discovery, training or settlement."""
+    """Observe stored fixtures; only an intervening NHL final revises a forecast."""
     current = _utc(now or datetime.now(timezone.utc))
     cfg = config or load_app_config()
     snapshots, candidates = (), ()
@@ -6135,6 +6146,7 @@ def _refresh_scheduled_prices(document, *, path, config, now, compound_packets=(
     team_rows.extend(snapshot_price_rows(snapshots))
     esports_model_rows = [r for r in document.get('model_candidates', []) if r.get('source') == 'esports_shadow']
     esports_targets = [*esports_model_rows, *esports_rows(snapshots)]
+    nhl_pages = []
     for sport, target_rows, key, refresh, attach, cache_name in (
         ('team_sports', team_rows, cfg.api_football_key, refresh_team_sport_prices,
          attach_cached_team_prices, 'team_sport_quotes.json'),
@@ -6154,6 +6166,8 @@ def _refresh_scheduled_prices(document, *, path, config, now, compound_packets=(
             elif key:
                 try:
                     kwargs = dict(api_key=key, path=path.parent/cache_name, now=now)
+                    if sport == 'team_sports' and any(r.get('fixture_source') == 'NHL' for r in target_rows):
+                        kwargs['nhl_pages'] = nhl_pages
                     summary = refresh(target_rows, **kwargs) if sport == 'team_sports' else refresh(**kwargs)
                 except APIBudgetError as exc:
                     # Owner 25.10.2026 (Gesamtaudit D2): a spent budget is a deferral, not a failure.
@@ -6175,6 +6189,20 @@ def _refresh_scheduled_prices(document, *, path, config, now, compound_packets=(
                     summary['status'] = 'unavailable'
                     summary['error_type'] = type(exc).__name__
             completed = _utc(now or datetime.now(timezone.utc))
+            if sport == 'team_sports' and nhl_pages:
+                from nhl_refresh import update
+                try:
+                    count = update(document['model_candidates'], nhl_pages,
+                                   path.parent/'sports_completed_history.db', now=completed,
+                                   comparison=summary.setdefault('nhl_comparison', {}))
+                except Exception as exc:
+                    summary['nhl_update_error'] = type(exc).__name__
+                else:
+                    summary['nhl_updated'] = count
+                    if count:
+                        target_rows = [r for r in document['model_candidates'] if r.get('fixture_source') == 'NHL'
+                                       and _parse_iso(r.get('scheduled_start')) > completed] + [
+                            r for r in target_rows if r.get('fixture_source') != 'NHL']
             for row, priced in zip(target_rows, attach(target_rows, now=completed, path=path.parent/cache_name)):
                 for field in tuple(row):
                     if field.startswith('reference_quote_'):
@@ -6279,7 +6307,7 @@ def _record_visible_default_leads(path, *, now=None):
 
 def refresh_prices_only(*, state_path=STATE_PATH, config=None, now=None, quote_loader=None,
                         quote_sport="football", evidence_db_path=None, evidence_settlement_runner=None):
-    """Refresh bounded prices without models, under the daily publication lock."""
+    """Bounded refresh under the publication lock, with NHL final revisions in all-sport mode."""
     started = monotonic()
     if quote_sport not in {'football', 'tennis', 'all'}:
         raise ValueError('unsupported quote sport')
@@ -6422,6 +6450,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     "discovery_scope"
                 ],
                 "bookmaker_data_used": document["bookmaker_data_used"],
+                "nhl_comparison": (document.get("nhl_context_capture") or {}).get("comparison", {}),
                 **({"handball_pilot": handball} if handball is not None else {}),
             },
             ensure_ascii=True,

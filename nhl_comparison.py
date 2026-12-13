@@ -1,0 +1,254 @@
+"""Prospective NHL context comparison; never an input to released tips.
+
+A paired, regularised logit correction against the frozen team baseline.
+Training inputs use only earlier matches known before that game's start.
+The study estimates form of a team's goaltending, known starters separately,
+and schedule density, not medical fatigue. Prices are not an input.
+"""
+from collections import defaultdict
+from datetime import timedelta
+import math
+
+import numpy as np
+from scipy.optimize import minimize
+from scipy.special import expit, logit
+
+from context_models.contracts import canonical_timestamp, digest
+from context_models.dataset import _reader
+from context_models.ice_hockey import _selection
+from context_observations import _SELECT, _decode_receipt
+from context_sources.nhl import validate_nhl_boxscore_receipt
+from context_sources.nhl_capture import _candidate, _matches
+from scanners.completed_history import utc_time
+from sports_prematch import MIN_TRAINING_GAMES, RIDGE_PSEUDO_GAMES, _predict
+
+FACTORS = ("starts_72h", "save_rate", "starter_save_rate", "out_share")
+
+
+def _number(row, key):
+    a, b = row["home"].get(key), row["away"].get(key)
+    if a is None or b is None or not math.isfinite(a) or not math.isfinite(b):
+        return None
+    return a - b
+
+
+def estimate(base, examples, target):
+    """Fit on paired observations only. Missing factors are never zero-filled."""
+    usable = []
+    training = list(examples)
+    for key in FACTORS:
+        if _number(target, key) is None:
+            continue
+        paired = [r for r in training if _number(r[2], key) is not None]
+        if len(paired) >= MIN_TRAINING_GAMES and len({_number(r[2], key) for r in paired}) > 1:
+            usable.append(key)
+            training = paired
+    if not usable or len({won for _, won, _ in training}) != 2:
+        return None
+    x = np.array([[_number(r, k) for k in usable] for _, _, r in training])
+    scale = x.std(axis=0)
+    if (scale <= 0).any():
+        return None
+    x = x / scale
+    offset = logit([p for p, _, _ in training])
+    y = np.array([won for _, won, _ in training])
+
+    def objective(coef):
+        z = offset + x @ coef
+        loss = (np.logaddexp(0., z) - y*z).sum() + .5*RIDGE_PSEUDO_GAMES*(coef @ coef)
+        return loss, x.T @ (expit(z)-y) + RIDGE_PSEUDO_GAMES * coef
+
+    fit = minimize(objective, np.zeros(len(usable)), jac=True, method="L-BFGS-B")
+    if not fit.success:
+        return None
+    delta = (np.array([_number(target, k) for k in usable]) / scale) * fit.x
+    p = float(expit(logit(base) + delta.sum()))
+    if not 0. < p < 1.:
+        return None
+    return {"base": base, "p_home": p, "p_away": 1.-p, "training_games": len(training),
+            "log_odds_changes": dict(zip(usable, delta.tolist()))}
+
+
+def _receipts(path, ids, cutoff):
+    rows = defaultdict(list)
+    if not path.is_file():
+        return rows
+    with _reader(path) as conn:
+        for key in set(ids):
+            for stored in conn.execute(_SELECT + " WHERE r.event_key=? AND r.observed_at < ? "
+                                      "ORDER BY r.observed_at DESC, r.digest",
+                                      ("nhl:ice_hockey:"+key, canonical_timestamp(cutoff))):
+                row = _decode_receipt(stored)
+                rows[key].append(row)
+    return rows
+
+
+def _prior_box(rows, match, cutoff):
+    candidate = _candidate(match, cutoff, completed=True)
+    if candidate is None:
+        return None
+    available = [r for r in rows if r["kind"] == "native_boxscore" and r["source"] == "nhl"
+                 and r["observed_at"] < canonical_timestamp(cutoff)]
+    if not available or len(available) > 1 and available[0]["observed_at"] == available[1]["observed_at"]:
+        return None
+    receipt = available[0]
+    validate_nhl_boxscore_receipt(receipt)
+    return receipt if _matches(candidate, receipt) else None
+
+
+def _current(rows, target, cutoff, start):
+    """A declared, current, confirmed status for the exact schedule only."""
+    stamp = canonical_timestamp(start)
+    key = "nhl:ice_hockey:"+target["provider_event_id"]
+    # Same prospective receipt contract as hockey_observations_as_of, without
+    # opening a second database snapshot or mixing other source revisions.
+    from context_sources.ice_hockey import SCHEMA
+    revision = digest({"event_key": key, "scheduled_start": stamp})
+    evidence = tuple({**r, "evidence_class": "prospective", "effective_at": r["observed_at"],
+                      "publication_resolution": None} for r in rows
+                     if r["source_schema"] == SCHEMA and r["schedule_revision"] == revision
+                     and r["observed_at"] < canonical_timestamp(cutoff))
+    selected, _ = _selection(evidence, cutoff, start)
+    result = {}
+    for kind in ("starter", "availability"):
+        row, state, _ = selected.get((key, kind), (None, None, ()))
+        if state != "available" or row is None:
+            continue
+        event = row["payload"]["event"]
+        scope = row["payload"]["scope"]
+        if (event["scheduled_start"] != stamp or event["status"] != "scheduled"
+                or event["schedule_revision"] != revision
+                or str(scope["season"]) != str(target["season"]) or scope["game_type"] != target["game_type"]
+                or scope["neutral_site"] != target.get("neutral_site", False)
+                or any(event[s+"_id"] != "nhl:ice_hockey:team:"+target[s+"_team_id"] for s in ("home", "away"))):
+            continue
+        result[kind] = row["payload"]["data"]["teams"]
+    return result
+
+
+def _side(team, prior, current, start):
+    native = "nhl:ice_hockey:team:" + team
+    starter = current.get("starter", {}).get(native, {})
+    active = starter.get("player_id") if starter.get("status") == "confirmed" else None
+    report = current.get("availability", {}).get(native, {})
+    availability = {p["player_id"]: p["status"] for p in report.get("players", [])}
+    if active and availability.get(active) == "out":
+        active = None
+        availability.clear()
+    if not report.get("complete"):
+        availability.clear()
+    load = sum(0 < (start - t).total_seconds() <= 72*3600 for t, _ in prior)
+    result = dict(starts_72h=load if prior else None, save_rate=None, starter_save_rate=None, out_share=None)
+    if not prior or prior[-1][1] is None:
+        return result
+    team_box = prior[-1][1]["payload"]["data"]["teams"][native]
+    players = team_box["players"]
+    if not players or team_box["missing_groups"]:
+        return result
+    skaters = [p for p in players if p["role"] == "skater"]
+    if skaters and all(p["total_seconds"] is not None and availability.get(p["player_id"]) in {"available", "out"}
+                       for p in skaters):
+        total = sum(p["total_seconds"] for p in skaters)
+        if total:
+            result["out_share"] = sum(p["total_seconds"] for p in skaters
+                                       if availability[p["player_id"]] == "out") / total
+    goalies = [p for p in players if p["role"] == "goalie"]
+    for field, group in (("save_rate", goalies),
+                         ("starter_save_rate", [p for p in goalies if p["player_id"] == active])):
+        if not group or any(p["stats"][k] is None for p in group for k in ("saves", "shots_against")):
+            continue
+        shots = sum(p["stats"]["shots_against"] for p in group)
+        if shots:
+            result[field] = sum(p["stats"]["saves"] for p in group) / shots
+    return result
+
+
+def measure(path, target, history, cutoff, *, archive=None):
+    """For each team use only the last verified game, never a substitute."""
+    start = utc_time(target["start_time"])
+    teams = {side: target[side+"_team_id"] for side in ("home", "away")}
+    previous = defaultdict(list)
+    for r in history:
+        if (r["provider_event_id"] == target["provider_event_id"] or r["status"] != "completed"
+                or r.get("provider", r.get("source")) != "NHL" or r.get("game_type") != target["game_type"]
+                or str(r.get("season")) != str(target["season"])):
+            continue
+        played = utc_time(r["start_time"])
+        if not played < utc_time(r["result_observed_at"]) < cutoff or played >= start:
+            continue
+        for team in teams.values():
+            if team in (r["home_team_id"], r["away_team_id"]):
+                previous[team].append((played, r))
+    for games in previous.values():
+        games.sort(key=lambda r: r[0])
+    if archive is None:
+        ids = [target["provider_event_id"], *(games[-1][1]["provider_event_id"] for games in previous.values())]
+        archive = _receipts(path, ids, cutoff)
+    current = _current(archive.get(target["provider_event_id"], []), target, cutoff, start)
+    result = {}
+    for side, team in teams.items():
+        prior = [(t, None) for t, _ in previous[team]]
+        if prior:
+            played, match = previous[team][-1]
+            box = _prior_box(archive.get(match["provider_event_id"], []), match, cutoff)
+            prior[-1] = played, box
+        result[side] = _side(team, prior, current, start)
+    return result
+
+
+def _training(path, original, history, archive):
+    """Anchor weekly offsets strictly before each UTC week, never on its outcomes."""
+    from sports_prematch import _fit
+    by_id = {r["provider_event_id"]: r for r in history}
+    examples, earlier, weeks = [], [], {}
+    for match in original.matches:
+        row = by_id.get(match.event_id)
+        if row is None:
+            continue
+        monday = (match.start - timedelta(days=match.start.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+        if monday not in weeks:
+            weeks[monday] = _fit("ice_hockey", tuple(m for m in original.matches if m.observed < monday))
+        model = weeks[monday]
+        baseline = _predict(model, match.home, match.away, match.neutral) if model else None
+        if baseline is not None:
+            inputs = measure(path, row, earlier, match.start, archive=archive)
+            examples.append((baseline[0], match.winner_home, inputs))
+        earlier.append(row)
+    return examples
+
+
+def recorder(path, report):
+    """One read-only observer per batch; all inputs belong to the original fit."""
+    batches = {}
+
+    def record(original):
+        identity = original.identity
+        if (original.sport != "ice_hockey" or not identity or identity.provider != "nhl"
+                or not original.fitted or original.probability is None):
+            return
+        key = identity.event_id
+        try:
+            target = dict(original.raw_event, provider_event_id=key, start_time=identity.start.isoformat())
+            season = str(target.get("season"))
+            if not season.isdigit() or not key.isdigit():
+                return
+            batch = (original.matches, original.as_of, season)
+            if batch not in batches:
+                known = {m.event_id: m.observed for m in original.matches}
+                history = [r for r in original.raw_history if r.get("provider") == "NHL"
+                           and str(r.get("season")) == season and r.get("provider_event_id") in known
+                           and utc_time(r.get("result_observed_at")) == known[r["provider_event_id"]]]
+                archive = _receipts(path, [r["provider_event_id"] for r in history], original.as_of)
+                batches[batch] = history, archive, _training(path, original, history, archive)
+            history, archive, examples = batches[batch]
+            archive.update(_receipts(path, [key], original.as_of))
+            inputs = measure(path, target, history, original.as_of, archive=archive)
+            trial = estimate(original.probability, examples, inputs)
+            report[key] = {"version": "nhl-context-comparison-v1", "used_for_tips": False,
+                           "input_hash": original.input_hash, "decision_at": original.as_of.isoformat(),
+                           "scheduled_start": identity.start.isoformat(), "facts": inputs,
+                           **(trial or {"status": "insufficient_history"})}
+        except Exception as exc:
+            report[key] = {"status": "error", "error_type": type(exc).__name__, "used_for_tips": False}
+
+    return record
