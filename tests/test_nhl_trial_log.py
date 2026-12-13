@@ -111,8 +111,8 @@ def test_only_owner_publication_records_trials_and_db_failure_preserves_publicat
     assert json.loads((blocked/path.name).read_text(encoding="utf8")) == document
 
 
-@pytest.mark.parametrize("neutral", [None, False])
-def test_confirmation_after_daily_fit_reuses_exact_original_without_new_games(tmp_path, monkeypatch, neutral):
+@pytest.mark.parametrize("neutral,auto", [(None, False), (False, False), (None, True), (False, True)])
+def test_confirmation_after_daily_fit_reuses_exact_original_without_new_games(tmp_path, monkeypatch, neutral, auto):
     import json
     from datetime import datetime
     from types import SimpleNamespace
@@ -164,13 +164,31 @@ def test_confirmation_after_daily_fit_reuses_exact_original_without_new_games(tm
                   official_url="https://www.nhl.com/news/test-fixture", verified=True,
                   home=dict(team_id=1, confirmed_goalie=None, available=None, out=[]),
                   away=dict(team_id=8, confirmed_goalie=900, available=list(range(1, 18)), out=[18]))
-    ingest(path, notice, tipoff-timedelta(minutes=5))
+    if auto:
+        from test_nhl_reports import reports
+        from context_sources.nhl_reports import receipts
+        from context_observations import append_bounded_observation_batch
+        _, board, injury = reports()
+        seen = tipoff-timedelta(minutes=5)
+        board.update(generated_at=seen.isoformat())
+        board["games"][0].update(nhl_game_id=future["id"], home_team="NJD", away_team="MTL",
+                                 start_time=tipoff.isoformat())
+        injury.update(captured_at=seen.isoformat())
+        injury["injuries"][0].update(team="MTL", player_id=18)
+        append_bounded_observation_batch(path, receipts(rows[:1], board, injury, seen),
+                                         max_new_payload_bytes=100000)
+    else:
+        ingest(path, notice, tipoff-timedelta(minutes=5))
     clock = tipoff-timedelta(minutes=4)
     import nhl_trial_log
     monkeypatch.setattr(nhl_trial_log, "_now", lambda: clock)
     status = reconsider(tmp_path, future["id"], clock)
     assert status["recorded"] == 1
-    assert status["facts"]["away"]["out_share"] == pytest.approx(1/18)
+    if auto:
+        assert status["facts"]["away"]["listed_out_share"] == pytest.approx(1/18)
+        assert status["facts"]["away"]["out_share"] is None
+    else:
+        assert status["facts"]["away"]["out_share"] == pytest.approx(1/18)
     assert status["facts"]["away"]["starter_save_rate"] == .9
     assert coverage(tmp_path, clock)["recorded"] == 1
     assert reconsider(tmp_path, future["id"], tipoff)["recorded"] == 0

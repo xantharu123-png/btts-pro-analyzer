@@ -71,6 +71,8 @@ jobs:
           tests/test_nhl_comparison.py
           tests/test_nhl_personnel.py
           tests/test_nhl_trial_log.py
+          tests/test_nhl_reports.py
+          tests/test_nhl_feed.py
           tests/test_nba_zurich_schedule.py
           tests/test_team_sports_capture.py
           tests/test_sports_identity_media.py

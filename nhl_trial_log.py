@@ -132,13 +132,19 @@ def reconsider(root, game, now, *, context_path=None):
         return skip
     scope = dict(p["scope"])
     if scope["neutral_site"] is None:
-        verified = next((r for r in _receipts(path, [str(game)], now)[str(game)]
+        from context_sources.nhl_reports import selected
+        observations = _receipts(path, [str(game)], now)[str(game)]
+        verified = next((r for r in observations
                          if r["source_schema"] == SCHEMA and r["publication_proof"]
                          and r["payload"]["event"] == p["event"]), None)
-        if not verified:
+        if verified:
+            scope = validate_hockey_receipt(verified)["scope"].copy()
+            scope.pop("rule_version")
+        elif not selected(observations, dict(provider_event_id=str(game), home_team_id=row["competitor_a_id"],
+                                             away_team_id=row["competitor_b_id"]), now, start):
             return skip
-        scope = validate_hockey_receipt(verified)["scope"].copy()
-        scope.pop("rule_version")
+        # Auto reports say nothing about the venue. Retain None and require
+        # exactly the original hashed model identity, including its neutral bit.
     day = made.astimezone(SEARCH_TIMEZONE).date()
     latest = {}
     with _reader(history) as db:
