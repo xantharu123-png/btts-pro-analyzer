@@ -1,0 +1,130 @@
+"""Pregame evidence only. Neither a projection nor an injury list is a final lineup."""
+from collections import defaultdict
+from datetime import timedelta
+import re
+from zoneinfo import ZoneInfo
+
+from context_models.contracts import canonical_timestamp, digest
+from context_sources.nhl import _FORMATS
+from scanners.completed_history import utc_time
+
+EAST = ZoneInfo("America/New_York")
+GOALIE = "nhl-fantasy-data"
+INJURY = "puckapi"
+SCHEMA = "nhl-reported-personnel-v1"
+KINDS = {GOALIE: "confirmed_lineup", INJURY: "availability"}
+
+
+def _id(value):
+    return type(value) is int and 0 < value < 10**10
+
+
+def _keeper(outlook):
+    if any(other.get("externally_confirmed") is not False for other in outlook["alternatives"]):
+        return None
+    player = outlook["starter"]
+    if (player and player.get("externally_confirmed") is True
+            and type(player.get("start_probability")) in (float, int) and player["start_probability"] == 1
+            and _id(player.get("nhl_player_id"))):
+        return player["nhl_player_id"]
+    return None
+
+
+def _goalies(feed, row, start):
+    if feed.get("schema_version") != "1.0" or feed.get("projection_source") != "nhl_fantasy_data_models":
+        return None
+    matches = [g for g in feed["games"] if g["nhl_game_id"] == int(row["provider_event_id"])]
+    if len(matches) != 1:
+        return None
+    g = matches[0]
+    if (not _id(g["nhl_game_id"]) or utc_time(g["start_time"]) != start
+            or (g["home_team"], g["away_team"]) != (row["competitor_a"], row["competitor_b"])):
+        return None
+    a, b = (_keeper(g["goalies"][s]) for s in ("home", "away"))
+    # An explicit empty/withdrawn confirmation is also a revision.
+    if a == b and a is not None:
+        return None
+    return [a, b]
+
+
+def _outs(feed, row):
+    people = feed["injuries"]
+    if (type(people) is not list or not 0 < len(people) <= 1000
+            or type(feed["count"]) is not int or feed["count"] != len(people)):
+        return None
+    seen, teams = set(), defaultdict(list)
+    for entry in people:
+        p, status, team = entry["player_id"], entry["status"], entry["team"]
+        if (not _id(p) or p in seen or not re.fullmatch("[A-Z]{2,3}", team)
+                or status not in ("Out", "Suspension", "Injured Reserve", "Day-To-Day")):
+            return None
+        seen.add(p)
+        if status != "Day-To-Day":
+            teams[team].append(p)
+    return [sorted(teams[row[key]]) for key in ("competitor_a", "competitor_b")]
+
+
+def _receipt(row, feed, source, start, now):
+    day = start.astimezone(EAST).date()
+    when = utc_time(feed["generated_at" if source == GOALIE else "captured_at"])
+    if (not when or feed["date"] != day.isoformat() or not when <= now < start
+            or source == INJURY and when.astimezone(EAST).date() != day
+            or source == GOALIE and now-when > timedelta(hours=6)):
+        return None
+    values = _goalies(feed, row, start) if source == GOALIE else _outs(feed, row)
+    if values is None:
+        return None
+    key = "nhl:ice_hockey:" + row["provider_event_id"]
+    stamp = canonical_timestamp(start)
+    teams = [row["competitor_a_id"], row["competitor_b_id"]]
+    payload = dict(game=key, teams=teams, start=stamp, issued=canonical_timestamp(when), values=values)
+    return dict(event_key=key, sport="ice_hockey", competition="nhl",
+                format=_FORMATS[int(key[-6:-4])], subject_id=key+":participants:"+digest(teams),
+                kind=KINDS[source], source=source, source_schema=SCHEMA, source_revision=digest(payload),
+                schedule_revision=digest({"event_key": key, "scheduled_start": stamp}),
+                published_at=None, publication_proof=None, valid_from=canonical_timestamp(now),
+                valid_until=stamp, complete=False, payload=payload)
+
+
+def receipts(rows, goalies, injuries, now):
+    records = []
+    for row in rows:
+        start = utc_time(row["scheduled_start"])
+        for source, feed in ((GOALIE, goalies), (INJURY, injuries)):
+            if feed is None or not start or start <= now:
+                continue
+            try:
+                receipt = _receipt(row, feed, source, start, now)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            if receipt:
+                records.append((receipt, now))
+    return tuple(records)
+
+
+def selected(rows, target, cutoff, start):
+    """Only the latest received version of each feed; no time travel or backfill."""
+    teams = [target[s+"_team_id"] for s in ("home", "away")]
+    key = "nhl:ice_hockey:" + target["provider_event_id"]
+    result = {}
+    for source, kind in KINDS.items():
+        known = [r for r in rows if r["source_schema"] == SCHEMA and r["source"] == source
+                 and r["event_key"] == key and r["kind"] == kind and utc_time(r["observed_at"]) < cutoff]
+        if not known:
+            continue
+        latest = max(r["observed_at"] for r in known)
+        batch = [r for r in known if r["observed_at"] == latest]
+        if len(batch) != 1:
+            continue
+        r = batch[0]
+        p = r["payload"]
+        issued = utc_time(p["issued"])
+        if (not issued or not issued <= utc_time(latest) < cutoff < start
+                or p["issued"] < max(v["payload"]["issued"] for v in known)
+                or p["game"] != key or p["teams"] != teams or p["start"] != canonical_timestamp(start)
+                or r["source_revision"] != digest(p) or len(p["values"]) != 2
+                or source == GOALIE and cutoff-issued > timedelta(hours=6)
+                or source == INJURY and issued.astimezone(EAST).date() != start.astimezone(EAST).date()):
+            continue
+        result[source] = {"nhl:ice_hockey:team:"+t: v for t, v in zip(teams, p["values"])}
+    return result
