@@ -31,7 +31,7 @@ _TABLES = {"forecast_runs", "forecast_rows", "forecast_quotes", "forecast_result
 _MAX_ROWS = 100_000
 _SPORT_PROVIDERS = {
     "football": {"api-football"}, "tennis": {"espn", "sofascore"},
-    "esports": {"pandascore"}, "basketball": {"euroleague", "espn"},
+    "esports": {"pandascore"}, "basketball": {"euroleague", "espn", "nba-slate"},
     "ice_hockey": {"nhl", "api-hockey"}, "cricket": {"cricbuzz", "cricketdata"},
 }
 

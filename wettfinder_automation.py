@@ -3704,14 +3704,19 @@ def _default_basketball_risk_source(
     clock: Optional[Callable[[], datetime]] = None,
     next_day: bool = False,
     schedule_denials: Optional[dict[str, str]] = None,
+    nba=None,
 ) -> RiskSourceBatch:
-    """One run's two date windows share denials, never games or timestamps."""
+    """Share a scheduled NBA intake without moving its real receipt clock."""
     from scanners.basketball_scanner import BasketballScanner
 
     scanner = BasketballScanner()
     end = target_date + timedelta(days=1) if next_day else target_date
     blocked = (schedule_denials or {}).get("nba_schedule")
-    events = scanner.get_upcoming_games("Euroleague" if blocked else "All", target_date, end)
+    events = scanner.get_upcoming_games("Euroleague" if blocked or nba is not None else "All", target_date, end)
+    if nba is not None:
+        events = [*events, *nba.upcoming(end)]
+        for day, error in nba.errors.items():
+            scanner.errors["nba_slate_"+day] = f"NBA Ball Exclusives {day}: {error}"
     if blocked:
         scanner.errors["nba_schedule"] = blocked
     # Only a definite refusal of the scoreboard, not a temporary transport
@@ -3726,8 +3731,19 @@ def _default_basketball_risk_source(
         scanner,
         "basketball",
         target_date=target_date,
-        basketball_league="Euroleague" if euro_only else "All",
+        basketball_league="Euroleague" if euro_only or nba is not None else "All",
     )
+    if nba is not None:
+        euro_history = resolved_history_loader
+
+        def combined(**kwargs):
+            history = ()
+            if euro_history and any(e.get("source") == "EuroLeague" for e in kwargs["events"]):
+                history = tuple(euro_history(**kwargs))
+                combined.coverage = getattr(euro_history, "coverage", {})
+            return history + nba.history(kwargs["as_of"])
+
+        resolved_history_loader = combined
     return _riskobet_research_batch(
         "basketball",
         events,
@@ -3877,6 +3893,7 @@ def _riskobet_default_sources(
     clock: Optional[Callable[[], datetime]] = None,
     nhl_capture_path=None,
     nhl_capture_report=None,
+    nba=None,
 ) -> tuple[dict[str, object], dict[str, bool]]:
     research_history_loaders = dict(history_loaders or {})
     nhl_collector = None
@@ -3928,7 +3945,7 @@ def _riskobet_default_sources(
                     target_date,
                     now,
                     research_history_loaders.get("basketball"),
-                    clock=clock, schedule_denials=basketball_denials,
+                    clock=clock, schedule_denials=basketball_denials, nba=nba,
                 ),
                 "ice_hockey": lambda: _default_ice_hockey_risk_source(
                     target_date,
@@ -3948,7 +3965,7 @@ def _riskobet_default_sources(
                 "next_day": {
                     "basketball": lambda: _default_basketball_risk_source(
                         target_date, now, research_history_loaders.get("basketball"),
-                        clock=clock, next_day=True, schedule_denials=basketball_denials,
+                        clock=clock, next_day=True, schedule_denials=basketball_denials, nba=nba,
                     ),
                     "ice_hockey": lambda: _next_day_ice_hockey_source(
                         target_date, now, research_history_loaders.get("ice_hockey"), clock=clock,
@@ -5195,6 +5212,11 @@ def run_wettfinder(
             }
             if not fixed_now:
                 default_source_kwargs["clock"] = runtime_clock
+                if (research_discovery_due and not force_football and os.getenv("INVOCATION_ID")
+                        and riskobet_history_loaders is None):
+                    from scanners.nba_slate import ScheduledNBA
+                    from scanners.completed_history import CompletedHistoryStore
+                    default_source_kwargs["nba"] = ScheduledNBA(target, CompletedHistoryStore(clock=runtime_clock))
             if riskobet_history_loaders is not None:
                 default_source_kwargs["history_loaders"] = (
                     riskobet_history_loaders

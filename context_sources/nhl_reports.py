@@ -11,8 +11,9 @@ from scanners.completed_history import utc_time
 EAST = ZoneInfo("America/New_York")
 GOALIE = "nhl-fantasy-data"
 INJURY = "puckapi"
+PLAYERWON = "playerwon"
 SCHEMA = "nhl-reported-personnel-v1"
-KINDS = {GOALIE: "confirmed_lineup", INJURY: "availability"}
+KINDS = {GOALIE: "confirmed_lineup", INJURY: "availability", PLAYERWON: "availability"}
 
 
 def _id(value):
@@ -68,14 +69,54 @@ def _outs(feed, row):
     return [sorted(teams[row[key]]) for key in ("competitor_a", "competitor_b")]
 
 
+def _availability(feed, row, day, now):
+    """PlayerWON CSV: one coherent pregame report per team, no inferred injuries."""
+    teams = (row["competitor_a_id"], row["competitor_b_id"])
+    game = row["provider_event_id"]
+    season = game[:4] + str(int(game[:4])+1)
+    out = {team: [] for team in teams}
+    seen, projected, captures = set(), set(), {}
+    yes, no = {"1", "true", "yes"}, {"0", "false", "no"}
+    for person in feed:
+        if person["game_id"] != game:
+            continue
+        team, player = person["team_id"], person["player_id"]
+        status = person["reported_category"].strip().lower()
+        stamp = utc_time(person["captured_at"])
+        if (person["game_date"] != day.isoformat() or person["season"] != season
+                or person["capture_type"] != "live" or person["review_required"].lower() not in no
+                or person["eligible_pregame"].lower() not in yes or not stamp or stamp > now
+                or stamp.astimezone(EAST).date() != day or team not in teams
+                or status not in {"projected", "injured", "suspended", "scratched"}
+                or person["player_id_resolved"].lower() not in yes
+                or not re.fullmatch("[1-9][0-9]{0,9}", player) or player in seen):
+            return None
+        seen.add(player)
+        if captures.setdefault(team, stamp) != stamp:
+            return None
+        if status == "projected":
+            projected.add(team)
+        elif status in {"injured", "suspended"}:
+            out[team].append(int(player))
+    if len(projected) != 2:
+        return None
+    return max(captures.values()), [sorted(out[t]) for t in teams]
+
+
 def _receipt(row, feed, source, start, now):
     day = start.astimezone(EAST).date()
-    when = utc_time(feed["generated_at" if source == GOALIE else "captured_at"])
-    if (not when or feed["date"] != day.isoformat() or not when <= now < start
-            or source == INJURY and when.astimezone(EAST).date() != day
-            or source == GOALIE and now-when > timedelta(hours=6)):
-        return None
-    values = _goalies(feed, row, start) if source == GOALIE else _outs(feed, row)
+    if source == PLAYERWON:
+        parsed = _availability(feed, row, day, now)
+        if parsed is None:
+            return None
+        when, values = parsed
+    else:
+        when = utc_time(feed["generated_at" if source == GOALIE else "captured_at"])
+        if (not when or feed["date"] != day.isoformat() or not when <= now < start
+                or source == INJURY and when.astimezone(EAST).date() != day
+                or source == GOALIE and now-when > timedelta(hours=6)):
+            return None
+        values = _goalies(feed, row, start) if source == GOALIE else _outs(feed, row)
     if values is None:
         return None
     key = "nhl:ice_hockey:" + row["provider_event_id"]
@@ -90,11 +131,13 @@ def _receipt(row, feed, source, start, now):
                 valid_until=stamp, complete=False, payload=payload)
 
 
-def receipts(rows, goalies, injuries, now):
+def receipts(rows, goalies, injuries, now, *, injury_source=INJURY):
+    if injury_source not in (INJURY, PLAYERWON):
+        raise ValueError("unknown availability source")
     records = []
     for row in rows:
         start = utc_time(row["scheduled_start"])
-        for source, feed in ((GOALIE, goalies), (INJURY, injuries)):
+        for source, feed in ((GOALIE, goalies), (injury_source, injuries)):
             if feed is None or not start or start <= now:
                 continue
             try:
@@ -128,7 +171,7 @@ def selected(rows, target, cutoff, start):
                 or p["game"] != key or p["teams"] != teams or p["start"] != canonical_timestamp(start)
                 or r["source_revision"] != digest(p) or len(p["values"]) != 2
                 or source == GOALIE and cutoff-issued > timedelta(hours=6)
-                or source == INJURY and issued.astimezone(EAST).date() != start.astimezone(EAST).date()):
+                or source != GOALIE and issued.astimezone(EAST).date() != start.astimezone(EAST).date()):
             continue
         result[source] = {"nhl:ice_hockey:team:"+t: v for t, v in zip(teams, p["values"])}
     return result

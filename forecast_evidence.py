@@ -51,7 +51,7 @@ CREATE INDEX IF NOT EXISTS forecast_result_identity_time
 ON forecast_results(event_key,market_key,selection,observed_at);
 """
 _TABLES = {"forecast_runs", "forecast_rows", "forecast_quotes", "forecast_results"}
-_TEAM_EVIDENCE_PROVIDERS = {'basketball': {'espn', 'euroleague'}, 'ice_hockey': {'nhl', 'api-hockey'}}
+_TEAM_EVIDENCE_PROVIDERS = {'basketball': {'espn', 'euroleague', 'nba-slate'}, 'ice_hockey': {'nhl', 'api-hockey'}}
 _SPORTS = {"fußball": "football", "fussball": "football", "football": "football", "tennis": "tennis", "e-sport": "esports", "esports": "esports", "basketball": "basketball", "eishockey": "ice_hockey", "ice_hockey": "ice_hockey", "cricket": "cricket"}
 _IDENTITY_FIELDS = ("candidate_id", "fixture_id", "market_key", "sport", "source", "selection", "scheduled_start", "competitor_a", "competitor_b", "selected_competitor", "quote_provider_event_id", "provider_event_id", "fixture_source", "home_team", "away_team", "home_id", "away_id", "competitor_a_id", "competitor_b_id", "minimum_odds")
 _SECRET_KEY = re.compile(r"api.?key|token|secret|password|authorization|cookie|account|balance|bankroll|stake", re.I)
@@ -480,7 +480,7 @@ def append_result(event_key: str, market_key: str, selection: str, outcome: str 
     if observed > _now():
         raise ValueError("result observation cannot be in the future")
     proof = {k: _text(provenance.get(k), k) for k in ("provider", "provider_event_id", "source_record_id", "payload_sha256", "settlement_rule")}
-    if proof["provider"].casefold() not in {"api-football", "api-hockey", "espn", "sofascore", "pandascore", "nhl", "euroleague", "cricbuzz", "cricketdata"} or not re.fullmatch(r"[0-9a-f]{64}", proof["payload_sha256"]):
+    if proof["provider"].casefold() not in {"api-football", "api-hockey", "espn", "sofascore", "pandascore", "nhl", "euroleague", "nba-slate", "cricbuzz", "cricketdata"} or not re.fullmatch(r"[0-9a-f]{64}", proof["payload_sha256"]):
         raise ValueError("result requires a recognized provider and canonical record hash")
     if any(token in proof["settlement_rule"].casefold() for token in ("manual", "synthetic", "guess")):
         raise ValueError("manual or inferred results are not evidence")

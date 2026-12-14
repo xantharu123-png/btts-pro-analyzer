@@ -69,6 +69,7 @@ def compact_signal_row(row, *, featured_role="catalogue"):
         snapshot = evidence["team_sport_snapshot"]
         forecast = snapshot["team_sport_forecast"]
         scopes = {("basketball", "espn"): "nba",
+                  ("basketball", "nba-slate"): "nba",
                   ("basketball", "euroleague"): "euroleague",
                   ("ice_hockey", "nhl"): "nhl"}
         scope = scopes.get((forecast["sport"], forecast["provider"].strip().casefold()))

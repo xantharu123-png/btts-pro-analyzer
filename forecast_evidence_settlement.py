@@ -67,7 +67,7 @@ def _native_identity(row: Mapping) -> tuple | None:
         return None
     provider_id = str(provider_id).strip()
     allowed = {"football": {"api-football"}, "tennis": {"espn", "sofascore"}, "esports": {"pandascore"},
-               "basketball": {"espn", "euroleague"}, "ice_hockey": {"nhl", "api-hockey"}}
+               "basketball": {"espn", "euroleague", "nba-slate"}, "ice_hockey": {"nhl", "api-hockey"}}
     if provider not in allowed.get(sport, set()) or not provider_id:
         return None
     if sport == "football":
@@ -227,7 +227,8 @@ def _cached_team_result(identity, rows, path, now):
     if not path.is_file():
         return None
     sport, provider, provider_id, start, a, b, aid, bid = identity
-    provider_name = {'espn': 'ESPN', 'euroleague': 'EuroLeague', 'nhl': 'NHL', 'api-hockey': 'API-Hockey'}[provider]
+    provider_name = {'espn': 'ESPN', 'euroleague': 'EuroLeague', 'nba-slate': 'NBA-Slate',
+                     'nhl': 'NHL', 'api-hockey': 'API-Hockey'}[provider]
     native_identity = dict(provider=provider_name, provider_event_id=provider_id,
                            home_id=aid, away_id=bid, home=a, away=b)
     starts = {start, *(_parse_time(row.get('starts_at')) for row in rows)}

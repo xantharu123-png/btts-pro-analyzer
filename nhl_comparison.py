@@ -19,13 +19,13 @@ from context_models.ice_hockey import _selection
 from context_observations import _SELECT, _decode_receipt
 from context_sources.nhl import validate_nhl_boxscore_receipt
 from context_sources.nhl_capture import _candidate, _matches
-from context_sources.nhl_reports import GOALIE, INJURY, selected as reported_personnel
+from context_sources.nhl_reports import GOALIE, INJURY, PLAYERWON, selected as reported_personnel
 from scanners.completed_history import utc_time
 from sports_prematch import MIN_TRAINING_GAMES, RIDGE_PSEUDO_GAMES, _predict
 
 VERSION = "nhl-context-comparison-v3"
 FACTORS = ("starts_72h", "save_rate", "rotation_share", "starter_save_rate", "starter_seconds_72h",
-           "out_share", "listed_out_share")
+           "out_share", "listed_out_share", "reported_absence_share")
 
 
 def _number(row, key):
@@ -147,7 +147,9 @@ def _side(team, prior, current, start):
         active = player if active in (None, player) else None
     listed = current.get(INJURY, {}).get(native)
     out = {f"nhl:ice_hockey:player:{p}" for p in listed or ()}
-    if active in out:
+    reported = current.get(PLAYERWON, {}).get(native)
+    absences = {f"nhl:ice_hockey:player:{p}" for p in reported or ()}
+    if active in out or active in absences:
         active = None
     report = current.get("availability", {}).get(native, {})
     availability = {p["player_id"]: p["status"] for p in report.get("players", [])}
@@ -171,6 +173,8 @@ def _side(team, prior, current, start):
     before, after = _roster(older_box), _roster(team_box)
     if after and listed is not None:
         result["listed_out_share"] = sum(after[p] for p in after.keys() & out) / sum(after.values())
+    if after and reported is not None:
+        result["reported_absence_share"] = sum(after[p] for p in after.keys() & absences) / sum(after.values())
     if before and after:
         result["rotation_share"] = sum(before[k] for k in before.keys()-after.keys()) / sum(before.values())
     if after and all(availability.get(p["player_id"]) in {"available", "out"}

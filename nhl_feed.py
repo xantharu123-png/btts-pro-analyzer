@@ -1,7 +1,9 @@
 """Limited scheduled intake for already modelled games. No discovery or public writes."""
 from collections import defaultdict
 from concurrent.futures import Future
+import csv
 from datetime import datetime, timedelta, timezone
+import io
 import json
 import re
 from threading import Thread
@@ -11,7 +13,7 @@ import requests
 
 from config_loader import load_puckapi_key
 from context_observations import append_bounded_observation_batch
-from context_sources.nhl_reports import EAST, GOALIE, INJURY, receipts
+from context_sources.nhl_reports import EAST, GOALIE, INJURY, PLAYERWON, receipts
 from nhl_personnel import _strict
 from scanners.completed_history import CompletedHistoryStore, utc_time
 from team_sport_forecasts import SOURCE, valid_research_row
@@ -68,6 +70,34 @@ def _board(day, deadline):
     return call(2, "tools/call", dict(name="get_starting_goalies", arguments={"date": day}))["structuredContent"]
 
 
+def _availability(day, deadline):
+    date = datetime.fromisoformat(day)
+    year = date.year - (date.month < 9)
+    url = "https://www.playerwon.ca/data/nhl/availability/"
+    params = dict(dataset="players", season=f"{year}{year+1}", start=day, end=day,
+                  capture_type="live", download="csv")
+    response = requests.get(url, params=params, timeout=(3, 5), allow_redirects=False, stream=True)
+    try:
+        if response.status_code != 200 or response.history or response.url.split("?")[0] != url:
+            raise ValueError("provider response")
+        data = bytearray()
+        for part in response.iter_content(chunk_size=16384):
+            if len(data)+len(part) > 524288 or monotonic() >= deadline:
+                raise ValueError("provider response bound")
+            data.extend(part)
+        reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig"), newline=""), strict=True)
+        if not reader.fieldnames or len(set(reader.fieldnames)) != len(reader.fieldnames):
+            raise ValueError("invalid header")
+        people = []
+        for person in reader:
+            if None in person or None in person.values() or len(people) >= 1500 or not person.get("game_id"):
+                raise ValueError("invalid row")
+            people.append(person)
+        return people
+    finally:
+        response.close()
+
+
 def _fetch(source, day, key, deadline):
     """Bound total I/O, including slow responses that never hit a socket timeout."""
     limit = min(deadline, monotonic()+FETCH_SECONDS)
@@ -79,6 +109,8 @@ def _fetch(source, day, key, deadline):
         try:
             if source == GOALIE:
                 answer.set_result((_board(day, limit), None))
+            elif source == PLAYERWON:
+                answer.set_result((None, _availability(day, limit)))
             else:
                 report = _post("https://mcp.puckapi.com/v1/get_injuries", {"date": day},
                                {"x-api-key": key}, limit)["data"]
@@ -127,19 +159,19 @@ def scheduled(root, deadline):
     store = CompletedHistoryStore(root/"sports_completed_history.db", clock=_now)
     path = root/"context_models.db"
     changes = set()
-    for source in (INJURY, GOALIE):
+    credential = load_puckapi_key()
+    injury_source = INJURY if credential else PLAYERWON
+    for source in (injury_source, GOALIE):
         key = None
         if monotonic()+10 >= deadline:
             result["issues"][source] = "deadline"
             continue
-        if source == INJURY:
-            if now.astimezone(EAST).date() != date or now.hour < 10:
+        if source == injury_source:
+            local = now.astimezone(EAST)
+            if local.date() != date or (local.hour < 12 if source == PLAYERWON else now.hour < 10):
                 continue
-            key = load_puckapi_key()
-            if not key:
-                result["issues"][source] = "missing_key"
-                continue
-            ttl, maximum = timedelta(days=1), 2
+            key = credential
+            ttl, maximum = (timedelta(hours=2) if source == PLAYERWON else timedelta(days=1)), 2
         else:
             ttl, maximum = timedelta(hours=2), 8
         if not store.reserve(source, day, ttl=ttl, daily_limit=maximum):
@@ -147,7 +179,7 @@ def scheduled(root, deadline):
         error = None
         try:
             board, report = _fetch(source, day, key, deadline)
-            batch = receipts(rows, board, report, _now())
+            batch = receipts(rows, board, report, _now(), injury_source=injury_source)
             if not batch:
                 raise ValueError("no matching reports")
             append_bounded_observation_batch(path, batch, max_new_payload_bytes=131072)
@@ -158,7 +190,7 @@ def scheduled(root, deadline):
                     result["keepers"] += sum(v is not None for v in values)
                 else:
                     result["listed"] += sum(len(v) for v in values)
-                if source == INJURY or any(values):
+                if source == injury_source or any(values):
                     changes.add(int(r["event_key"].split(":")[-1]))
         except Exception as exc:
             error = type(exc).__name__
