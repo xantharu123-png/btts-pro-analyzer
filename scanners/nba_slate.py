@@ -1,0 +1,178 @@
+"""Regular NBA owner: Ball Exclusives daily slates; no scores or prices used as forecasts."""
+from collections import Counter
+from datetime import timedelta
+import json
+import logging
+import re
+from time import monotonic
+
+import requests
+
+from scanners.completed_history import (ESPN_TIMEZONE, SEARCH_TIMEZONE, result_row,
+                                        utc_time, whole)
+
+PROVIDER = "NBA-Slate"
+URL = "https://ballexclusives.com/wp-json/btl-data/v1/slate"
+# Explicit crosswalk: source abbreviation, legacy NBA-only ESPN ID, full display name.
+TEAMS = {
+    "ATL": ("1", "Atlanta Hawks"), "BKN": ("17", "Brooklyn Nets"),
+    "BOS": ("2", "Boston Celtics"), "CHA": ("30", "Charlotte Hornets"),
+    "CHI": ("4", "Chicago Bulls"), "CLE": ("5", "Cleveland Cavaliers"),
+    "DAL": ("6", "Dallas Mavericks"), "DEN": ("7", "Denver Nuggets"),
+    "DET": ("8", "Detroit Pistons"), "GS": ("9", "Golden State Warriors"),
+    "HOU": ("10", "Houston Rockets"), "IND": ("11", "Indiana Pacers"),
+    "LAC": ("12", "Los Angeles Clippers"), "LAL": ("13", "Los Angeles Lakers"),
+    "MEM": ("29", "Memphis Grizzlies"), "MIA": ("14", "Miami Heat"),
+    "MIL": ("15", "Milwaukee Bucks"), "MIN": ("16", "Minnesota Timberwolves"),
+    "NO": ("3", "New Orleans Pelicans"), "NY": ("18", "New York Knicks"),
+    "OKC": ("25", "Oklahoma City Thunder"), "ORL": ("19", "Orlando Magic"),
+    "PHI": ("20", "Philadelphia 76ers"), "PHX": ("21", "Phoenix Suns"),
+    "POR": ("22", "Portland Trail Blazers"), "SA": ("24", "San Antonio Spurs"),
+    "SAC": ("23", "Sacramento Kings"), "TOR": ("28", "Toronto Raptors"),
+    "UTAH": ("26", "Utah Jazz"), "WSH": ("27", "Washington Wizards"),
+}
+ALIASES = {"GSW": "GS", "NOP": "NO", "NYK": "NY", "SAS": "SA", "UTA": "UTAH", "WAS": "WSH"}
+
+
+def _team(side):
+    abbr = side["abbr"]
+    code = ALIASES.get(abbr, abbr)
+    name = TEAMS.get(code, (None, None))[1]
+    if not name or side["name"] not in (name, name.split()[-1], name.replace("Los Angeles", "LA"),
+                                        "Trail Blazers" if code == "POR" else name):
+        raise ValueError("NBA identity")
+    return code, name
+
+
+def parse(doc, day, received):
+    stamp = utc_time(doc.get("generated_at"))
+    games = doc.get("games")
+    if (doc.get("source") != "BTL_DATA_PRIV" or doc.get("league") != "nba" or doc.get("date") != day
+            or doc.get("stale") is not False or not stamp or not received-timedelta(days=1) < stamp <= received
+            or type(games) is not list or len(games) > 30 or type(doc.get("count")) is not int
+            or doc["count"] != len(games)):
+        raise ValueError("NBA slate")
+    events, results, seen = [], [], set()
+    for g in games:
+        eid, start, state = g["id"], utc_time(g["start"]), g["state"]
+        if (not isinstance(eid, str) or not re.fullmatch("[1-9][0-9]{0,15}", eid) or eid in seen
+                or not start or start.astimezone(ESPN_TIMEZONE).strftime("%Y%m%d") != day
+                or state not in ("pre", "in", "post")):
+            raise ValueError("NBA game")
+        seen.add(eid)
+        detail = g["detail"].strip().casefold()
+        if state == "in" or re.search("postpon|cancel|suspend|delay|ppd|forfeit|abandon|tbd", detail):
+            results.append(dict(provider=PROVIDER, event_id=eid, status="retracted",
+                                retraction_reason="no_longer_final"))
+            continue
+        home, away = g["home"], g["away"]
+        hid, hname = _team(home)
+        aid, aname = _team(away)
+        if hid == aid:
+            raise ValueError("same NBA team")
+        if state == "pre":
+            if start > received:
+                events.append(dict(provider=PROVIDER, source="BallExclusives", game_id=eid, provider_event_id=eid,
+                    sport="basketball", competition="NBA", league="NBA", status="upcoming",
+                    home_team=hname, away_team=aname, home_team_id=hid, away_team_id=aid,
+                    start_time=start.isoformat(), source_observed_at=received.isoformat()))
+            results.append(dict(provider=PROVIDER, event_id=eid, status="retracted",
+                                retraction_reason="no_longer_final"))
+            continue
+        hs, aws = whole(home["score"]), whole(away["score"])
+        if (not detail.startswith("final") or start >= stamp or not hs or not aws or hs == aws
+                or home["winner"] is not (hs > aws) or away["winner"] is not (aws > hs)):
+            raise ValueError("NBA final")
+        row = result_row(provider=PROVIDER, event_id=eid, start=start, home=hname, away=aname,
+                         home_id=hid, away_id=aid, home_score=hs, away_score=aws, sport="basketball",
+                         league="NBA", competition="NBA", result_scope="including_overtime")
+        results.append(dict(row, source="BallExclusives"))
+    return events, results
+
+
+def _download(day):
+    deadline = monotonic()+10
+    reply = requests.get(URL, params={"league": "nba", "date": day}, timeout=(3, 5),
+                         stream=True, allow_redirects=False)
+    try:
+        if reply.status_code != 200:
+            raise requests.HTTPError(response=reply)
+        if reply.history or reply.url.split("?")[0] != URL:
+            raise ValueError("NBA redirect")
+        data = bytearray()
+        for part in reply.iter_content(chunk_size=16384):
+            if len(data)+len(part) > 262144 or monotonic() > deadline:
+                raise ValueError("NBA size or timeout")
+            data.extend(part)
+        return json.loads(data)
+    finally:
+        reply.close()
+
+
+def _training_view(rows):
+    """Merge only in memory. Never import an ESPN final into the new settlement namespace."""
+    native = [r for r in rows if r["provider"] == PROVIDER]
+    yield from native
+    ids = {r["event_id"] for r in native}
+    fixtures = {(r["start_time"], r["home_team_id"], r["away_team_id"]) for r in native}
+    for r in rows:
+        if (r["provider"] != "ESPN" or r.get("source") != "ESPN" or r.get("sport") != "basketball"
+                or r.get("league") != "NBA" or r.get("competition") != "NBA"
+                or r["event_id"] in ids or r["event_id"] != r.get("provider_event_id")
+                or r["status"] != "completed"):
+            continue
+        a, b = r["home_team"], r["away_team"]
+        if (a not in TEAMS or b not in TEAMS or a == b or TEAMS[a][0] != r["home_team_id"]
+                or TEAMS[b][0] != r["away_team_id"] or (r["start_time"], a, b) in fixtures):
+            continue
+        eid = "espn-" + r["event_id"]
+        yield dict(r, provider=PROVIDER, event_id=eid, provider_event_id=eid, home_team=TEAMS[a][1],
+                   away_team=TEAMS[b][1], home_team_id=a, away_team_id=b)
+
+
+class ScheduledNBA:
+    """Single regular discovery owner shared by both Zürich day windows."""
+    def __init__(self, target, store):
+        self.target, self.store = target, store
+        self.events, self.errors = [], {}
+        self.started = False
+
+    def load(self):
+        if self.started:
+            return
+        self.started = True
+        # Today/tomorrow overlap three US dates. Two nights back catches the late finals.
+        for delta in (-1, 0, 1, -2):
+            day = (self.target+timedelta(days=delta)).strftime("%Y%m%d")
+            if not self.store.reserve(PROVIDER, day, ttl=timedelta(hours=12), daily_limit=4):
+                self.errors[day] = "day budget"
+                continue
+            error = None
+            try:
+                data = _download(day)
+                events, finals = parse(data, day, self.store.clock())
+                self.store.record(PROVIDER, day, finals)
+                self.events.extend(events)
+            except requests.HTTPError as exc:
+                error = f"HTTP {exc.response.status_code}"
+            except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError) as exc:
+                error = type(exc).__name__
+            if error:
+                self.store.record(PROVIDER, day, (), error=error)
+                self.errors[day] = error
+                logging.getLogger(__name__).warning("NBA Ball Exclusives %s: %s", day, error)
+                if error in {"HTTP 401", "HTTP 403", "HTTP 429"}:
+                    break
+        counts = Counter(e["game_id"] for e in self.events)
+        if any(n > 1 for n in counts.values()):
+            self.errors["moved"] = "ambiguous event"
+            self.events = [e for e in self.events if counts[e["game_id"]] == 1]
+
+    def upcoming(self, target):
+        self.load()
+        return [e for e in self.events if utc_time(e["start_time"]).astimezone(SEARCH_TIMEZONE).date() == target]
+
+    def history(self, cutoff):
+        rows = self.store.read((PROVIDER, "ESPN"), self.target-timedelta(days=365), self.target,
+                               as_of=cutoff, include_retracted=True)
+        return tuple(_training_view(rows))

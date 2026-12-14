@@ -4,6 +4,10 @@ Persönliche Sportanalyse-App: Wettfinder, eigene Suche, RisikoBet, Daily3,
 15K und manuell bestätigte Wettbuchhaltung. Modellschätzungen sind keine
 Gewinnzusagen; Softwaretests belegen keine Überrendite.
 
+Quellen im regulären Lauf: [Ball Exclusives](https://ballexclusives.com/data/)
+für NBA-Spielplan und Ergebnisse, [PlayerWON](https://www.playerwon.ca/data/nhl/availability/)
+für NHL-Kadermeldungen ohne API-Schlüssel. [Zuordnung, Zeitfilter und Grenzen](docs/audits/2026-12-14-nba-nhl-quellen.md).
+
 ## Wo weiterarbeiten?
 
 - **Aktueller Stand auf einer Seite:** [STATUS.md](STATUS.md).

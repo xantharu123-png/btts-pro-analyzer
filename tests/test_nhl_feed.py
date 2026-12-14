@@ -77,18 +77,88 @@ def test_cached_day_pair_not_rescanned_or_duplicated(owner, monkeypatch):
     assert owner.read_bytes() == before
 
 
+def test_failures_consume_both_daily_budgets_and_reset_at_utc_midnight(owner, monkeypatch):
+    import nhl_feed
+    from context_sources.nhl_reports import GOALIE, INJURY
+
+    attempts = []
+
+    def outage(source, day, key, deadline):
+        attempts.append((source, day))
+        raise requests.Timeout()
+
+    monkeypatch.setattr(nhl_feed, "_fetch", outage)
+    midnight = OVERNIGHT - timedelta(hours=1)  # Still 16 October in New York.
+
+    def tick(at):
+        monkeypatch.setattr(nhl_feed, "_now", lambda: at)
+        return nhl_feed.scheduled(owner.parent, monotonic()+120)["issues"]
+
+    # Nine attempts spaced beyond the 30-minute retry delay. Each tick opens
+    # the same persistent ledger again, just as separate service runs do.
+    for i in range(9):
+        tick(midnight - timedelta(minutes=31*(9-i)))
+    assert attempts.count((INJURY, "2026-10-16")) == 2
+    assert attempts.count((GOALIE, "2026-10-16")) == 8
+    assert tick(midnight - timedelta(seconds=1)) == {}
+    assert len(attempts) == 10
+    assert tick(midnight) == {GOALIE: "Timeout"}
+    assert attempts[10:] == [(GOALIE, "2026-10-16")]
+    assert tick(midnight + timedelta(minutes=1)) == {}
+    assert len(attempts) == 11
+
+
 @pytest.mark.parametrize("error", [FANTASY, PUCK, "missing"])
 def test_independent_provider_outage_never_leaks_details(owner, monkeypatch, error):
     import nhl_feed
     calls = transport(monkeypatch, error=error)
     if error == "missing":
         monkeypatch.delenv("PUCKAPI_KEY")
+        def offline(*args, **kwargs):
+            raise requests.Timeout("private")
+        monkeypatch.setattr(requests, "get", offline)
     report = nhl_feed.scheduled(owner.parent, monotonic()+120)
     assert report["keepers"] == (0 if error == FANTASY else 1)
     assert report["listed"] == (1 if error == FANTASY else 0)
-    assert ("puckapi" in report["issues"]) == (error != FANTASY)
+    assert ("puckapi" in report["issues"]) == (error == PUCK)
+    if error == "missing":
+        assert report["issues"] == {"playerwon": "Timeout"}
     assert len(calls) == {FANTASY: 2, PUCK: 4, "missing": 3}[error]
     assert "private" not in str(report) and "fixture-only" not in str(report)
+
+
+def test_no_key_uses_one_day_csv_without_posting_identity_or_scanning(owner, monkeypatch):
+    import nhl_feed
+    from nhl_comparison import _receipts
+    from test_nhl_reports import availability
+    import csv
+    import io
+
+    monkeypatch.delenv("PUCKAPI_KEY")
+    calls = transport(monkeypatch)
+    stream = io.StringIO()
+    rows = availability("2026020001", "1", "8")
+    writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+    writer.writeheader()
+    writer.writerows(rows)
+    gets = []
+
+    def send(url, **kw):
+        gets.append(url)
+        assert url == "https://www.playerwon.ca/data/nhl/availability/"
+        assert kw["params"] == dict(dataset="players", season="20262027", start="2026-10-16",
+                                     end="2026-10-16", capture_type="live", download="csv")
+        assert kw["stream"] and not kw["allow_redirects"] and "fixture-only" not in str(kw)
+        return Response(url, {}, chunks=[stream.getvalue().encode()])
+
+    monkeypatch.setattr(requests, "get", send)
+    result = nhl_feed.scheduled(owner.parent, monotonic()+120)
+    assert result["keepers"] == 1 and result["listed"] == 2
+    assert result["received"]["playerwon"] == 1
+    nhl_feed.scheduled(owner.parent, monotonic()+120)
+    assert len(gets) == 1 and calls == [FANTASY]*3
+    items = _receipts(owner.parent/"context_models.db", ["2026020001"], NOW+timedelta(minutes=1))
+    assert any(r["source"] == "playerwon" for r in items["2026020001"])
 
 
 def test_slow_injury_body_cannot_block_goalies(owner, monkeypatch):

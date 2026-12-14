@@ -15,6 +15,55 @@ GAME = 2026020045
 DAY = "2026-10-16"  # New York, not the UTC start date.
 
 
+def availability(game=str(GAME), home="13", away="16"):
+    return [dict(game_id=game, game_date=DAY, season="20262027", team_id=team, team="club",
+                 captured_at=(NOW-timedelta(minutes=5)).isoformat(), capture_type="live",
+                 eligible_pregame="1", review_required="false", player_id=pid, player_name="Private",
+                 reported_category=status, injury_detail="Diagnosis", player_id_resolved="true")
+            for team, pid, status in [(home, "88", "projected"), (home, "48", "suspended"),
+                                      (away, "44", "projected"), (away, "12", "injured"),
+                                      (away, "11", "scratched")]]
+
+
+def test_independent_team_captures_must_be_coherent_per_team():
+    from context_sources.nhl_reports import receipts
+    feed = availability()
+    for row in feed[:2]:
+        row["captured_at"] = (NOW-timedelta(minutes=4)).isoformat()
+    args = ([reports()[0]], None, feed, NOW)
+    assert len(receipts(*args, injury_source="playerwon")) == 1
+    feed[0]["captured_at"] = NOW.isoformat()
+    assert not receipts(*args, injury_source="playerwon")
+
+
+def test_availability_receipt_scoped_and_separate_from_puck(context):
+    from context_sources.nhl_reports import receipts
+    path, read = context
+    batch = receipts([reports()[0]], None, availability()+availability("2026020001"), NOW,
+                     injury_source="playerwon")
+    assert len(batch) == 1 and batch[0][0]["payload"]["values"] == [[48], [12]]
+    assert not any(w in str(batch) for w in ("Private", "Diagnosis"))
+    append_bounded_observation_batch(path, batch, max_new_payload_bytes=100_000)
+    assert read()["reported_absence_share"] == pytest.approx(1/18)
+    assert read()["listed_out_share"] is None
+    assert read(NOW)["reported_absence_share"] is None
+    assert read(away_team_id="27")["reported_absence_share"] is None
+
+
+@pytest.mark.parametrize("bad", [dict(review_required="1"), dict(eligible_pregame="0"),
+    dict(player_id_resolved="no"), dict(player_id="44"), dict(team_id="72"),
+    dict(capture_type="backfill"), dict(captured_at=START.isoformat()), dict(season="20252026"),
+    dict(game_date="2026-10-15"), dict(reported_category="maybe"), None])
+def test_unusable_report_does_not_mean_healthy(bad):
+    from context_sources.nhl_reports import receipts
+    people = availability()
+    if bad is None:
+        people = people[2:]
+    else:
+        people[3].update(bad)
+    assert not receipts([reports()[0]], None, people, NOW, injury_source="playerwon")
+
+
 def reports():
     row = dict(provider_event_id=str(GAME), scheduled_start=START.isoformat(),
                competitor_a="FLA", competitor_b="CHI", competitor_a_id="13", competitor_b_id="16")

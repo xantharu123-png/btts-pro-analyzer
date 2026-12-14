@@ -1,0 +1,194 @@
+"""Network-free contract for the scheduled NBA replacement."""
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+import json
+
+import pytest
+
+NOW = datetime(2026, 12, 14, 2, 45, tzinfo=timezone.utc)
+
+
+def game(identity="401937079", start="2026-12-14T03:00Z"):
+    return dict(id=identity, start=start, state="pre", detail="Scheduled",
+                home=dict(abbr="ATL", name="Hawks", score=0, winner=False),
+                away=dict(abbr="BOS", name="Celtics", score=0, winner=False))
+
+
+def final():
+    g = game("401937080", "2026-12-13T02:00Z")
+    g.update(state="post", detail="Final/OT")
+    g["home"].update(score=108, winner=True)
+    g["away"]["score"] = 106
+    return g
+
+
+def payload(day, games):
+    return dict(source="BTL_DATA_PRIV", league="nba", date=day, generated_at=NOW.isoformat(),
+                stale=False, count=len(games), games=games)
+
+
+@pytest.mark.parametrize("defect", ["old", "future", "date", "league", "count", "double",
+                                    "team", "invalid", "same", "unknown", "badclock"])
+def test_reject_bad_identity_or_receipt(defect):
+    from scanners.nba_slate import parse
+    g = game()
+    doc = payload("20261213", [g])
+    if defect == "old":
+        doc["stale"] = True
+    if defect == "future":
+        doc["generated_at"] = (NOW+timedelta(hours=1)).isoformat()
+    if defect == "date":
+        doc["date"] = "20261214"
+    if defect == "league":
+        doc["league"] = "wnba"
+    if defect == "count":
+        doc["count"] = 2
+    if defect == "double":
+        doc.update(count=2, games=[g, g])
+    if defect == "team":
+        g["home"]["abbr"] = "LA"
+    if defect == "invalid":
+        g["away"]["name"] = "Knicks"
+    if defect == "same":
+        g["away"] = g["home"]
+    if defect == "unknown":
+        g["state"] = "maybe"
+    if defect == "badclock":
+        g["start"] = "2026-12-14T03:00"
+    with pytest.raises(ValueError):
+        parse(doc, "20261213", NOW)
+
+
+def test_live_postponed_final_and_withdrawn_are_not_upcoming():
+    from scanners.nba_slate import parse
+    for state, detail in (("in", "Halftime"), ("pre", "Postponed"), ("post", "Canceled")):
+        games, rows = parse(payload("20261212", [dict(final(), state=state, detail=detail)]), "20261212", NOW)
+        assert games == [] and not any(r["status"] == "completed" for r in rows)
+    g = final()
+    games, rows = parse(payload("20261212", [g]), "20261212", NOW)
+    assert not games and len(rows) == 1
+    assert rows[0]["result_scope"] == "including_overtime"
+    assert rows[0]["winner_side"] == "home"
+    g["away"]["winner"] = True
+    with pytest.raises(ValueError):
+        parse(payload("20261212", [g]), "20261212", NOW)
+
+
+def offline(monkeypatch, broken=False):
+    from scanners import basketball_scanner
+    calls = []
+
+    def get(url, **options):
+        if "euroleague.net" in url:
+            return SimpleNamespace(status_code=200, json=lambda: {"data": []})
+        assert url == "https://ballexclusives.com/wp-json/btl-data/v1/slate"
+        assert options["allow_redirects"] is False and options["stream"]
+        day = options["params"]["date"]
+        assert options["params"] == {"league": "nba", "date": day}
+        calls.append(day)
+        data = {"20261212": [final()], "20261213": [game()],
+                "20261214": [game("401937081", "2026-12-15T03:00Z")]}
+        return SimpleNamespace(status_code=403 if broken else 200, history=[], url=url,
+            iter_content=lambda **kw: [json.dumps(payload(day, data.get(day, []))).encode()],
+            close=lambda: None)
+
+    monkeypatch.setattr(basketball_scanner.requests, "get", get)
+    monkeypatch.setattr(basketball_scanner.BasketballScanner, "get_completed_games",
+                        lambda self, league, *args, **kw: [] if league == "Euroleague" else pytest.fail(league))
+    return calls
+
+
+def archive(store):
+    from scanners.completed_history import result_row
+    rows = []
+    for i in range(60):
+        start = NOW-timedelta(days=14+i)
+        rows.append(result_row(provider="ESPN", event_id=str(400000000+i), start=start,
+            home="BOS" if i % 2 else "ATL", away="ATL" if i % 2 else "BOS",
+            home_id="2" if i % 2 else "1", away_id="1" if i % 2 else "2",
+            sport="basketball", league="NBA", competition="NBA", result_scope="including_overtime",
+            home_score=99+i%7, away_score=97+(i*4)%9 if i%7 != 1 else 98))
+    rows = [r for r in rows if r]
+    store.record("ESPN", "cache", rows)
+    return len(rows)
+
+
+def test_regular_source_uses_one_set_for_both_days_and_settles_exact_match(tmp_path, monkeypatch):
+    from scanners.nba_slate import ScheduledNBA
+    from scanners.completed_history import CompletedHistoryStore
+    from wettfinder_automation import _riskobet_default_sources
+    from team_sport_forecasts import team_sport_forecast_rows, valid_research_row
+    from riskobet_domain import stable_event_key
+    from riskobet_settlement_automation import SettlementRequest, basketball_result_loader
+    calls = offline(monkeypatch)
+    path = tmp_path/"history.db"
+    store = CompletedHistoryStore(path, clock=lambda: NOW-timedelta(days=10))
+    existing = archive(store)
+    from itertools import count
+    ticks = count()
+    store.clock = lambda: NOW+timedelta(milliseconds=next(ticks))
+    services, _ = _riskobet_default_sources({}, now=NOW, target_date=NOW.date(), research_due=True,
+        clock=store.clock, nba=ScheduledNBA(NOW.date(), store))
+    for group, offset in ((services["next_day"], 1), (services, 0)):
+        run = group["basketball"]()
+        assert not run.errors and len(run.snapshots) == 1
+        snapshot = run.snapshots[0]
+        assert snapshot.starts_at.date() == NOW.date()+timedelta(days=offset)
+        forecast = snapshot.team_sport_forecast
+        assert forecast.provider == "NBA-Slate"
+        assert forecast.training_games == existing+1
+        assert forecast.home == "Atlanta Hawks" and forecast.away == "Boston Celtics"
+        rows = team_sport_forecast_rows(run, now=NOW+timedelta(seconds=2), target_date=snapshot.starts_at.date())
+        assert len(rows) == 2 and all(valid_research_row(r) for r in rows)
+        from tip_publication import compact_signal_row
+        assert compact_signal_row(rows[0])["fixture_source"] == "NBA-Slate"
+    assert sorted(calls) == ["20261212", "20261213", "20261214", "20261215"]
+    assert len(store.read(("ESPN",), NOW.date()-timedelta(days=90), NOW.date())) == existing
+    identity = dict(provider="NBA-Slate", provider_event_id="401937080", home="Atlanta Hawks",
+                    away="Boston Celtics", home_id="ATL", away_id="BOS")
+    key = stable_event_key("basketball", "NBA-Slate", "401937080")
+    start = datetime.fromisoformat(final()["start"].replace("Z", "+00:00"))
+
+    def settled(**overrides):
+        req = SettlementRequest("basketball", key, start, "id", "game", (), (),
+                                team_sport_identity={**identity, **overrides})
+        return basketball_result_loader(path)((req,), store.clock())
+
+    assert len(settled().results) == 1
+    assert not settled(home_id="BOS", away_id="ATL").results
+    assert not settled(provider="ESPN").results
+
+
+def test_training_bridge_keeps_original_source_and_never_reuses_retracted_result():
+    from scanners.nba_slate import _training_view
+    old = dict(provider="ESPN", source="ESPN", league="NBA", competition="NBA", sport="basketball",
+               status="completed", start_time="2026-11-01T03:00Z", event_id="456", provider_event_id="456",
+               home_team="ATL", away_team="BOS", home_team_id="1", away_team_id="2")
+    [mapped] = _training_view([old])
+    assert mapped["source"] == "ESPN" and mapped["event_id"] == "espn-456"
+    assert old["home_team_id"] == "1" and old["provider"] == "ESPN"
+    assert not list(_training_view([dict(old, home_team_id="2")]))
+    withdrawn = dict(mapped, provider="NBA-Slate", event_id="456", status="retracted")
+    assert list(_training_view([old, withdrawn])) == [withdrawn]
+
+
+def test_reject_untrusted_or_expired_schedule_timestamp():
+    from scanners.nba_slate import parse
+    doc = payload("20261213", [game()])
+    doc["generated_at"] = (NOW-timedelta(days=2)).isoformat()
+    with pytest.raises(ValueError):
+        parse(doc, "20261213", NOW)
+
+
+def test_deny_without_retries_and_without_espn_fallback(tmp_path, monkeypatch):
+    from scanners.nba_slate import ScheduledNBA
+    from scanners.completed_history import CompletedHistoryStore
+    from wettfinder_automation import _riskobet_default_sources
+    calls = offline(monkeypatch, broken=True)
+    store = CompletedHistoryStore(tmp_path/"history.db", clock=lambda: NOW)
+    sources, _ = _riskobet_default_sources({}, now=NOW, target_date=NOW.date(), research_due=True,
+                                           nba=ScheduledNBA(NOW.date(), store))
+    for group in (sources["next_day"], sources):
+        with pytest.raises(RuntimeError, match="403"):
+            group["basketball"]()
+    assert len(calls) == 1

@@ -76,6 +76,7 @@ jobs:
           tests/test_team_sport_forecasts.py::test_normal_artifact_reader_card_and_strict_isolation
           tests/test_team_sport_forecasts.py::test_optional_price_cannot_hide_research_or_make_it_released
           tests/test_nba_zurich_schedule.py
+          tests/test_nba_slate.py
           tests/test_team_sports_capture.py
           tests/test_sports_identity_media.py
           tests/test_customer_explanation_surfaces.py
