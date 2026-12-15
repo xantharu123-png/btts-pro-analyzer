@@ -193,6 +193,118 @@ def test_slow_injury_body_cannot_block_goalies(owner, monkeypatch):
         release.set()
 
 
+def _csv(people):
+    import csv
+    import io
+    stream = io.StringIO()
+    writer = csv.DictWriter(stream, fieldnames=list(people[0]))
+    writer.writeheader()
+    writer.writerows(people)
+    return stream.getvalue().encode("utf-8-sig")
+
+
+@pytest.mark.parametrize(("problem", "reason"), [
+    ("review", "review_required"), ("late", "capture_clock"), ("unresolved", "player_identity"),
+    ("other", "game_missing"), ("one_team", "team_missing"), ("missing", "no_rows"),
+    ("not_eligible", "not_pregame"), ("blocked", "http_403"), ("html", "not_csv"),
+    ("header", "csv_header"), ("bad_shape", "csv_shape"),
+])
+def test_rejected_reports_have_safe_reasons_and_leave_goalies_intact(owner, monkeypatch, problem, reason):
+    import nhl_feed
+    from scanners.completed_history import CompletedHistoryStore
+    from test_nhl_reports import availability
+
+    monkeypatch.delenv("PUCKAPI_KEY")
+    transport(monkeypatch)
+    people = availability("2026020999" if problem == "other" else "2026020001", "1", "8")
+    if problem == "review":
+        people[0]["review_required"] = "True"
+    if problem == "late":
+        people[0]["captured_at"] = (NOW+timedelta(minutes=3)).isoformat()
+    if problem == "unresolved":
+        people[0]["player_id_resolved"] = "False"
+    if problem == "not_eligible":
+        people[0]["eligible_pregame"] = "0"
+    if problem == "one_team":
+        people = people[2:]
+    raw = _csv(people)
+    content = {"html": b"<!DOCTYPE html><body>Private</body>", "header": b"game_id,Private\n",
+               "missing": raw.splitlines(keepends=True)[0], "bad_shape": raw+b"2026020001,Private\n"}.get(problem, raw)
+    calls = []
+
+    def get(url, **kwargs):
+        calls.append(url)
+        return Response(url, {}, status=403 if problem == "blocked" else 200, chunks=[content])
+
+    monkeypatch.setattr(requests, "get", get)
+    result = nhl_feed.scheduled(owner.parent, monotonic()+120)
+    assert result["issues"] == {"playerwon": reason}
+    assert result["keepers"] == 1 and "playerwon" not in result["received"]
+    assert len(calls) == 1 and "Private" not in str(result) and "Diagnosis" not in str(result)
+    store = CompletedHistoryStore(owner.parent/"sports_completed_history.db", clock=lambda: NOW)
+    assert store.request_error("playerwon", "2026-10-16") == reason
+
+
+def test_csv_valid_game_survives_unrelated_malformed_game_and_token_padding(owner, monkeypatch):
+    import nhl_feed
+    from test_nhl_reports import availability
+    monkeypatch.delenv("PUCKAPI_KEY")
+    transport(monkeypatch)
+    people = availability("2026020001", "1", "8")
+    for p in people:
+        p.update(game_id=" 2026020001 ", team_id=" "+p["team_id"], capture_type="Live",
+                 eligible_pregame=" Yes ", review_required=" No ", player_id_resolved=" True ")
+    content = _csv(people) + b"2026020999,incomplete\r\n"
+    monkeypatch.setattr(requests, "get", lambda url, **kw: Response(url, {}, chunks=[content]))
+    result = nhl_feed.scheduled(owner.parent, monotonic()+120)
+    assert result["keepers"] == 1 and result["listed"] == 2
+    assert result["received"]["playerwon"] == 1
+
+
+@pytest.mark.parametrize("previous_night", [True, False])
+def test_last_playerwon_slot_is_kept_for_late_regular_update(owner, monkeypatch, previous_night):
+    import nhl_feed
+    from scanners.completed_history import CompletedHistoryStore
+    from test_nhl_reports import availability
+
+    monkeypatch.delenv("PUCKAPI_KEY")
+    calls = []
+    if previous_night:
+        store = CompletedHistoryStore(owner.parent/"sports_completed_history.db",
+                                      clock=lambda: NOW.replace(hour=1))
+        assert store.reserve("playerwon", "2026-10-15", ttl=timedelta(hours=2), daily_limit=2)
+
+    def fetch(source, day, key, deadline):
+        if source != "playerwon":
+            raise requests.Timeout()
+        at = nhl_feed._now()
+        calls.append(at.hour)
+        return None, availability("2026020001", "1", "8") if at.hour == 22 else []
+
+    monkeypatch.setattr(nhl_feed, "_fetch", fetch)
+    # 18:15, 21:15, 00:15 Zurich in October, puck drop at 01:00 UTC.
+    for hour in (16, 19, 22):
+        monkeypatch.setattr(nhl_feed, "_now", lambda h=hour: NOW.replace(hour=h, minute=15))
+        result = nhl_feed.scheduled(owner.parent, monotonic()+120)
+    assert calls == ([22] if previous_night else [16, 22])
+    assert result["received"]["playerwon"] == 1 and result["listed"] == 2
+
+
+def test_earlier_puck_drop_keeps_last_slot_before_game(owner, monkeypatch):
+    import nhl_feed
+    from test_nhl_reports import availability
+
+    monkeypatch.delenv("PUCKAPI_KEY")
+    rows, day = nhl_feed._slate(owner.parent, NOW)
+    rows[0]["scheduled_start"] = NOW.replace(hour=21).isoformat()
+    monkeypatch.setattr(nhl_feed, "_slate", lambda root, now: (rows, day))
+    monkeypatch.setattr(nhl_feed, "_fetch", lambda *args: (None, availability("2026020001", "1", "8")))
+    monkeypatch.setattr(nhl_feed, "_now", lambda: NOW.replace(hour=16))
+    nhl_feed.scheduled(owner.parent, monotonic()+120)
+    monkeypatch.setattr(nhl_feed, "_now", lambda: NOW)
+    assert nhl_feed.scheduled(owner.parent, monotonic()+120)["received"]["playerwon"] == 1
+
+
 @pytest.mark.parametrize("problem", ["partial", "started", "altered", "deadline", "empty"])
 def test_no_transport_without_time_and_bound_sides(owner, monkeypatch, problem):
     import nhl_feed

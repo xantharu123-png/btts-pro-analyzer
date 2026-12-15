@@ -69,6 +69,10 @@ def _outs(feed, row):
     return [sorted(teams[row[key]]) for key in ("competitor_a", "competitor_b")]
 
 
+class PlayerWONError(ValueError):
+    """Safe reason token only; never interpolate player data or response text."""
+
+
 def _availability(feed, row, day, now):
     """PlayerWON CSV: one coherent pregame report per team, no inferred injuries."""
     teams = (row["competitor_a_id"], row["competitor_b_id"])
@@ -77,39 +81,49 @@ def _availability(feed, row, day, now):
     out = {team: [] for team in teams}
     seen, projected, captures = set(), set(), {}
     yes, no = {"1", "true", "yes"}, {"0", "false", "no"}
+    if not feed:
+        raise PlayerWONError("no_rows")
     for person in feed:
         if person["game_id"] != game:
             continue
+        if None in person or None in person.values():
+            raise PlayerWONError("csv_shape")
         team, player = person["team_id"], person["player_id"]
         status = person["reported_category"].strip().lower()
         stamp = utc_time(person["captured_at"])
-        if (person["game_date"] != day.isoformat() or person["season"] != season
-                or person["capture_type"] != "live" or person["review_required"].lower() not in no
-                or person["eligible_pregame"].lower() not in yes or not stamp or stamp > now
-                or stamp.astimezone(EAST).date() != day or team not in teams
-                or status not in {"projected", "injured", "suspended", "scratched"}
-                or person["player_id_resolved"].lower() not in yes
+        if person["game_date"] != day.isoformat() or person["season"] != season or team not in teams:
+            raise PlayerWONError("fixture_identity")
+        if person["review_required"].lower() not in no:
+            raise PlayerWONError("review_required")
+        if person["capture_type"].lower() != "live" or person["eligible_pregame"].lower() not in yes:
+            raise PlayerWONError("not_pregame")
+        if not stamp or stamp > now or stamp.astimezone(EAST).date() != day:
+            raise PlayerWONError("capture_clock")
+        if status not in {"projected", "injured", "suspended", "scratched"}:
+            raise PlayerWONError("category")
+        if (person["player_id_resolved"].lower() not in yes
                 or not re.fullmatch("[1-9][0-9]{0,9}", player) or player in seen):
-            return None
+            raise PlayerWONError("player_identity")
         seen.add(player)
         if captures.setdefault(team, stamp) != stamp:
-            return None
+            raise PlayerWONError("conflicting_captures")
         if status == "projected":
             projected.add(team)
         elif status in {"injured", "suspended"}:
             out[team].append(int(player))
+    if not seen:
+        raise PlayerWONError("game_missing")
+    if len(captures) != 2:
+        raise PlayerWONError("team_missing")
     if len(projected) != 2:
-        return None
+        raise PlayerWONError("lineup_missing")
     return max(captures.values()), [sorted(out[t]) for t in teams]
 
 
 def _receipt(row, feed, source, start, now):
     day = start.astimezone(EAST).date()
     if source == PLAYERWON:
-        parsed = _availability(feed, row, day, now)
-        if parsed is None:
-            return None
-        when, values = parsed
+        when, values = _availability(feed, row, day, now)
     else:
         when = utc_time(feed["generated_at" if source == GOALIE else "captured_at"])
         if (not when or feed["date"] != day.isoformat() or not when <= now < start
@@ -131,7 +145,7 @@ def _receipt(row, feed, source, start, now):
                 valid_until=stamp, complete=False, payload=payload)
 
 
-def receipts(rows, goalies, injuries, now, *, injury_source=INJURY):
+def receipts(rows, goalies, injuries, now, *, injury_source=INJURY, rejections=None):
     if injury_source not in (INJURY, PLAYERWON):
         raise ValueError("unknown availability source")
     records = []
@@ -142,7 +156,9 @@ def receipts(rows, goalies, injuries, now, *, injury_source=INJURY):
                 continue
             try:
                 receipt = _receipt(row, feed, source, start, now)
-            except (ValueError, KeyError, TypeError, AttributeError):
+            except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
+                if source == PLAYERWON and rejections is not None:
+                    rejections[str(exc) if isinstance(exc, PlayerWONError) else "csv_shape"] += 1
                 continue
             if receipt:
                 records.append((receipt, now))

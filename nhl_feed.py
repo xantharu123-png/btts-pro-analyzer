@@ -1,5 +1,5 @@
 """Limited scheduled intake for already modelled games. No discovery or public writes."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import Future
 import csv
 from datetime import datetime, timedelta, timezone
@@ -13,7 +13,7 @@ import requests
 
 from config_loader import load_puckapi_key
 from context_observations import append_bounded_observation_batch
-from context_sources.nhl_reports import EAST, GOALIE, INJURY, PLAYERWON, receipts
+from context_sources.nhl_reports import EAST, GOALIE, INJURY, PLAYERWON, PlayerWONError, receipts
 from nhl_personnel import _strict
 from scanners.completed_history import CompletedHistoryStore, utc_time
 from team_sport_forecasts import SOURCE, valid_research_row
@@ -78,24 +78,48 @@ def _availability(day, deadline):
                   capture_type="live", download="csv")
     response = requests.get(url, params=params, timeout=(3, 5), allow_redirects=False, stream=True)
     try:
-        if response.status_code != 200 or response.history or response.url.split("?")[0] != url:
-            raise ValueError("provider response")
+        if response.status_code != 200:
+            raise PlayerWONError(f"http_{int(response.status_code)}")
+        if response.history or response.url.split("?")[0] != url:
+            raise PlayerWONError("redirect")
         data = bytearray()
         for part in response.iter_content(chunk_size=16384):
-            if len(data)+len(part) > 524288 or monotonic() >= deadline:
-                raise ValueError("provider response bound")
+            if monotonic() >= deadline:
+                raise PlayerWONError("deadline")
+            if len(data)+len(part) > 524288:
+                raise PlayerWONError("response_size")
             data.extend(part)
-        reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig"), newline=""), strict=True)
-        if not reader.fieldnames or len(set(reader.fieldnames)) != len(reader.fieldnames):
-            raise ValueError("invalid header")
-        people = []
-        for person in reader:
-            if None in person or None in person.values() or len(people) >= 1500 or not person.get("game_id"):
-                raise ValueError("invalid row")
-            people.append(person)
-        return people
+        return _player_rows(data.decode("utf-8-sig"))
     finally:
         response.close()
+
+
+def _player_rows(body):
+    required = {"game_id", "season", "game_date", "team_id", "captured_at", "capture_type",
+                "eligible_pregame", "review_required", "player_id", "player_id_resolved", "reported_category"}
+    if not body.strip():
+        raise PlayerWONError("empty_response")
+    if body.lstrip().startswith(("<", "{", "[")):
+        raise PlayerWONError("not_csv")
+    reader = csv.DictReader(io.StringIO(body, newline=""), strict=True)
+    fields = [k.strip() for k in reader.fieldnames or ()]
+    if len(set(fields)) != len(fields) or not required.issubset(fields):
+        raise PlayerWONError("csv_header")
+    reader.fieldnames = fields
+    people = []
+    for person in reader:
+        if len(people) >= 1500:
+            raise PlayerWONError("row_limit")
+        game = (person.get("game_id") or "").strip()
+        if not re.fullmatch(r"[0-9]{10}", game):
+            raise PlayerWONError("csv_game_id")
+        # A damaged row with a known game invalidates that game, not the whole day.
+        # Never skip it silently: this could turn an unknown absence into a zero.
+        if None in person or None in person.values():
+            people.append({"game_id": game, None: None})
+        else:
+            people.append({field: person[field].strip() for field in required})
+    return people
 
 
 def _fetch(source, day, key, deadline):
@@ -172,6 +196,15 @@ def scheduled(root, deadline):
                 continue
             key = credential
             ttl, maximum = (timedelta(hours=2) if source == PLAYERWON else timedelta(days=1)), 2
+            if source == PLAYERWON:
+                # One shared UTC budget can span two US game days. The previous
+                # night's late games must not spend both of today's slots.
+                # Keep the second for the last regular 3h tick before the first
+                # puck drop or UTC reset, allowing the 12-minute job to finish.
+                midnight = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+                first = min(utc_time(r["scheduled_start"]) for r in rows)
+                if date < now.date() or min(first, midnight) - now > timedelta(hours=3, minutes=15):
+                    maximum = 1
         else:
             ttl, maximum = timedelta(hours=2), 8
         if not store.reserve(source, day, ttl=ttl, daily_limit=maximum):
@@ -179,8 +212,13 @@ def scheduled(root, deadline):
         error = None
         try:
             board, report = _fetch(source, day, key, deadline)
-            batch = receipts(rows, board, report, _now(), injury_source=injury_source)
+            rejected = Counter()
+            batch = receipts(rows, board, report, _now(), injury_source=injury_source, rejections=rejected)
+            if rejected:
+                result["playerwon_rejections"] = dict(sorted(rejected.items()))
             if not batch:
+                if source == PLAYERWON:
+                    raise PlayerWONError(rejected.most_common(1)[0][0] if rejected else "no_pregame_games")
                 raise ValueError("no matching reports")
             append_bounded_observation_batch(path, batch, max_new_payload_bytes=131072)
             result["received"][source] = len(batch)
@@ -193,7 +231,7 @@ def scheduled(root, deadline):
                 if source == injury_source or any(values):
                     changes.add(int(r["event_key"].split(":")[-1]))
         except Exception as exc:
-            error = type(exc).__name__
+            error = str(exc) if isinstance(exc, PlayerWONError) else type(exc).__name__
             result["issues"][source] = error
         store.record(source, day, (), error=error)
 
