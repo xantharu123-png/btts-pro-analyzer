@@ -192,3 +192,60 @@ def test_deny_without_retries_and_without_espn_fallback(tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="403"):
             group["basketball"]()
     assert len(calls) == 1
+
+
+def test_regular_day_quarantines_bad_rows_and_all_duplicate_ids(tmp_path, monkeypatch, caplog):
+    from scanners import nba_slate
+    from scanners.completed_history import CompletedHistoryStore
+
+    day = "20261213"
+    complete = final()
+    complete["start"] = "2026-12-14T00:00Z"
+    bad = dict(complete, id="401937082", home=dict(complete["home"], winner=False))
+    duplicate = game("401937083")
+    games = [complete, bad, duplicate, game(), dict(duplicate, state="pre", detail="Private"), None]
+    calls = []
+
+    def download(key):
+        calls.append(key)
+        return payload(key, games if key == day else [])
+
+    monkeypatch.setattr(nba_slate, "_download", download)
+    store = CompletedHistoryStore(tmp_path/"history.db", clock=lambda: NOW)
+    owner = nba_slate.ScheduledNBA(NOW.date(), store)
+    assert [g["game_id"] for g in owner.upcoming(NOW.date())] == ["401937079"]
+    assert [r["event_id"] for r in owner.history(NOW)] == ["401937080"]
+    assert owner.errors == {day: "partial: duplicate_id=2, final_winner=1, game_shape=1"}
+    assert store.request_error("NBA-Slate", day) == owner.errors[day]
+    assert "Private" not in caplog.text and len(calls) == 4
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    ({"stale": True}, "slate_stale"), ({"count": 99}, "slate_count"),
+    ({"date": "wrong"}, "slate_identity"), ({"generated_at": "private"}, "slate_clock"),
+])
+def test_bad_slate_never_salvages_games_or_logs_raw_fields(tmp_path, monkeypatch, change, reason, caplog):
+    from scanners import nba_slate
+    from scanners.completed_history import CompletedHistoryStore
+
+    def download(day):
+        return {**payload(day, [game()]), **change}
+
+    monkeypatch.setattr(nba_slate, "_download", download)
+    store = CompletedHistoryStore(tmp_path/"history.db", clock=lambda: NOW)
+    owner = nba_slate.ScheduledNBA(NOW.date(), store)
+    assert owner.upcoming(NOW.date()) == []
+    assert set(owner.errors.values()) == {reason} and len(owner.errors) == 4
+    assert "private" not in caplog.text
+
+
+def test_unique_teams_accept_cosmetic_variations_but_not_wrong_id():
+    from scanners.nba_slate import parse
+    event = game()
+    event["home"].update(abbr=" ATL ", name=" Atlanta  Hawks ")
+    event["away"].update(abbr="bos", name="CELTICS")
+    [scheduled], _ = parse(payload("20261213", [event]), "20261213", NOW)
+    assert (scheduled["home_team_id"], scheduled["away_team_id"]) == ("ATL", "BOS")
+    event["home"]["abbr"] = "NYK"
+    with pytest.raises(ValueError):
+        parse(payload("20261213", [event]), "20261213", NOW)

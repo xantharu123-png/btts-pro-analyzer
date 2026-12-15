@@ -34,59 +34,96 @@ TEAMS = {
 ALIASES = {"GSW": "GS", "NOP": "NO", "NYK": "NY", "SAS": "SA", "UTA": "UTAH", "WAS": "WSH"}
 
 
+class _SlateError(ValueError):
+    """Only fixed, non-provider reason codes may reach the request journal."""
+
+
 def _team(side):
-    abbr = side["abbr"]
+    abbr = side["abbr"].strip().upper()
     code = ALIASES.get(abbr, abbr)
     name = TEAMS.get(code, (None, None))[1]
-    if not name or side["name"] not in (name, name.split()[-1], name.replace("Los Angeles", "LA"),
-                                        "Trail Blazers" if code == "POR" else name):
-        raise ValueError("NBA identity")
+    if not name:
+        raise _SlateError("team_code")
+    names = {name, name.split()[-1], name.replace("Los Angeles", "LA")}
+    if code == "POR":
+        names.add("Trail Blazers")
+    if " ".join(side["name"].split()).casefold() not in {v.casefold() for v in names}:
+        raise _SlateError("team_name")
     return code, name
 
 
-def parse(doc, day, received):
-    stamp = utc_time(doc.get("generated_at"))
-    games = doc.get("games")
-    if (doc.get("source") != "BTL_DATA_PRIV" or doc.get("league") != "nba" or doc.get("date") != day
-            or doc.get("stale") is not False or not stamp or not received-timedelta(days=1) < stamp <= received
-            or type(games) is not list or len(games) > 30 or type(doc.get("count")) is not int
-            or doc["count"] != len(games)):
-        raise ValueError("NBA slate")
-    events, results, seen = [], [], set()
-    for g in games:
-        eid, start, state = g["id"], utc_time(g["start"]), g["state"]
-        if (not isinstance(eid, str) or not re.fullmatch("[1-9][0-9]{0,15}", eid) or eid in seen
-                or not start or start.astimezone(ESPN_TIMEZONE).strftime("%Y%m%d") != day
-                or state not in ("pre", "in", "post")):
-            raise ValueError("NBA game")
-        seen.add(eid)
-        detail = g["detail"].strip().casefold()
-        if state == "in" or re.search("postpon|cancel|suspend|delay|ppd|forfeit|abandon|tbd", detail):
-            results.append(dict(provider=PROVIDER, event_id=eid, status="retracted",
-                                retraction_reason="no_longer_final"))
-            continue
-        home, away = g["home"], g["away"]
-        hid, hname = _team(home)
-        aid, aname = _team(away)
-        if hid == aid:
-            raise ValueError("same NBA team")
-        if state == "pre":
-            if start > received:
-                events.append(dict(provider=PROVIDER, source="BallExclusives", game_id=eid, provider_event_id=eid,
+def _game(g, day, received, stamp):
+    eid, start, state = g["id"], utc_time(g["start"]), g["state"]
+    if not start or start.astimezone(ESPN_TIMEZONE).strftime("%Y%m%d") != day:
+        raise _SlateError("game_clock")
+    if state not in ("pre", "in", "post"):
+        raise _SlateError("game_state")
+    detail = g["detail"].strip().casefold()
+    withdrawn = dict(provider=PROVIDER, event_id=eid, status="retracted",
+                     retraction_reason="no_longer_final")
+    if state == "in" or re.search("postpon|cancel|suspend|delay|ppd|forfeit|abandon|tbd", detail):
+        return None, withdrawn
+    home, away = g["home"], g["away"]
+    hid, hname = _team(home)
+    aid, aname = _team(away)
+    if hid == aid:
+        raise _SlateError("same_team")
+    if state == "pre":
+        if start <= received:
+            return None, withdrawn
+        return dict(provider=PROVIDER, source="BallExclusives", game_id=eid, provider_event_id=eid,
                     sport="basketball", competition="NBA", league="NBA", status="upcoming",
                     home_team=hname, away_team=aname, home_team_id=hid, away_team_id=aid,
-                    start_time=start.isoformat(), source_observed_at=received.isoformat()))
-            results.append(dict(provider=PROVIDER, event_id=eid, status="retracted",
-                                retraction_reason="no_longer_final"))
+                    start_time=start.isoformat(), source_observed_at=received.isoformat()), withdrawn
+    hs, aws = whole(home["score"]), whole(away["score"])
+    if not detail.startswith("final") or start >= stamp:
+        raise _SlateError("final_state")
+    if not hs or not aws or hs == aws:
+        raise _SlateError("final_score")
+    if home["winner"] is not (hs > aws) or away["winner"] is not (aws > hs):
+        raise _SlateError("final_winner")
+    row = result_row(provider=PROVIDER, event_id=eid, start=start, home=hname, away=aname,
+                     home_id=hid, away_id=aid, home_score=hs, away_score=aws, sport="basketball",
+                     league="NBA", competition="NBA", result_scope="including_overtime")
+    return None, dict(row, source="BallExclusives")
+
+
+def parse(doc, day, received, *, rejected=None):
+    """Validate the entire envelope. The scheduled owner can quarantine individual games."""
+    if (not isinstance(doc, dict) or doc.get("source") != "BTL_DATA_PRIV"
+            or doc.get("league") != "nba" or doc.get("date") != day):
+        raise _SlateError("slate_identity")
+    if doc.get("stale") is not False:
+        raise _SlateError("slate_stale")
+    stamp = utc_time(doc.get("generated_at"))
+    if not stamp or not received-timedelta(days=1) < stamp <= received:
+        raise _SlateError("slate_clock")
+    games = doc.get("games")
+    if (type(games) is not list or len(games) > 30 or type(doc.get("count")) is not int
+            or doc["count"] != len(games)):
+        raise _SlateError("slate_count")
+    # Count before reading either copy. A duplicate cannot leave a result or a retraction.
+    counts = Counter(str(g["id"]) for g in games if isinstance(g, dict) and "id" in g)
+    events, results = [], []
+    for g in games:
+        try:
+            if not isinstance(g, dict):
+                raise _SlateError("game_shape")
+            eid = g.get("id")
+            if not isinstance(eid, str) or not re.fullmatch("[1-9][0-9]{0,15}", eid):
+                raise _SlateError("game_id")
+            if counts[eid] != 1:
+                raise _SlateError("duplicate_id")
+            event, result = _game(g, day, received, stamp)
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
+            reason = str(exc) if isinstance(exc, _SlateError) else "game_shape"
+            if rejected is None:
+                raise _SlateError(reason) from None
+            rejected[reason] += 1
             continue
-        hs, aws = whole(home["score"]), whole(away["score"])
-        if (not detail.startswith("final") or start >= stamp or not hs or not aws or hs == aws
-                or home["winner"] is not (hs > aws) or away["winner"] is not (aws > hs)):
-            raise ValueError("NBA final")
-        row = result_row(provider=PROVIDER, event_id=eid, start=start, home=hname, away=aname,
-                         home_id=hid, away_id=aid, home_score=hs, away_score=aws, sport="basketball",
-                         league="NBA", competition="NBA", result_scope="including_overtime")
-        results.append(dict(row, source="BallExclusives"))
+        if event:
+            events.append(event)
+        results.append(result)
     return events, results
 
 
@@ -98,11 +135,11 @@ def _download(day):
         if reply.status_code != 200:
             raise requests.HTTPError(response=reply)
         if reply.history or reply.url.split("?")[0] != URL:
-            raise ValueError("NBA redirect")
+            raise _SlateError("redirect")
         data = bytearray()
         for part in reply.iter_content(chunk_size=16384):
             if len(data)+len(part) > 262144 or monotonic() > deadline:
-                raise ValueError("NBA size or timeout")
+                raise _SlateError("response_bound")
             data.extend(part)
         return json.loads(data)
     finally:
@@ -150,15 +187,19 @@ class ScheduledNBA:
             error = None
             try:
                 data = _download(day)
-                events, finals = parse(data, day, self.store.clock())
-                self.store.record(PROVIDER, day, finals)
+                rejected = Counter()
+                events, finals = parse(data, day, self.store.clock(), rejected=rejected)
+                if rejected:
+                    error = "partial: " + ", ".join(f"{k}={v}" for k, v in sorted(rejected.items()))
+                self.store.record(PROVIDER, day, finals, error=error)
                 self.events.extend(events)
             except requests.HTTPError as exc:
                 error = f"HTTP {exc.response.status_code}"
-            except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError) as exc:
-                error = type(exc).__name__
-            if error:
                 self.store.record(PROVIDER, day, (), error=error)
+            except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+                error = str(exc) if isinstance(exc, _SlateError) else type(exc).__name__
+                self.store.record(PROVIDER, day, (), error=error)
+            if error:
                 self.errors[day] = error
                 logging.getLogger(__name__).warning("NBA Ball Exclusives %s: %s", day, error)
                 if error in {"HTTP 401", "HTTP 403", "HTTP 429"}:
