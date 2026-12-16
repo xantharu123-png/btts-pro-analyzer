@@ -13,7 +13,8 @@ GOALIE = "nhl-fantasy-data"
 INJURY = "puckapi"
 PLAYERWON = "playerwon"
 SCHEMA = "nhl-reported-personnel-v1"
-KINDS = {GOALIE: "confirmed_lineup", INJURY: "availability", PLAYERWON: "availability"}
+ESPN = "espn-nhl"
+KINDS = {GOALIE: "confirmed_lineup", INJURY: "availability", PLAYERWON: "availability", ESPN: "availability"}
 
 
 def _id(value):
@@ -120,9 +121,73 @@ def _availability(feed, row, day, now):
     return max(captures.values()), [sorted(out[t]) for t in teams]
 
 
+# The feed identifies clubs by full name. ESPN athlete ids are NOT NHL ids.
+_CLUBS = {
+    "ANA": ("24", "Anaheim Ducks"), "BOS": ("6", "Boston Bruins"), "BUF": ("7", "Buffalo Sabres"),
+    "CGY": ("20", "Calgary Flames"), "CAR": ("12", "Carolina Hurricanes"), "CHI": ("16", "Chicago Blackhawks"),
+    "COL": ("21", "Colorado Avalanche"), "CBJ": ("29", "Columbus Blue Jackets"), "DAL": ("25", "Dallas Stars"),
+    "DET": ("17", "Detroit Red Wings"), "EDM": ("22", "Edmonton Oilers"), "FLA": ("13", "Florida Panthers"),
+    "LAK": ("26", "Los Angeles Kings"), "MIN": ("30", "Minnesota Wild"), "MTL": ("8", "Montreal Canadiens"),
+    "NSH": ("18", "Nashville Predators"), "NJD": ("1", "New Jersey Devils"), "NYI": ("2", "New York Islanders"),
+    "NYR": ("3", "New York Rangers"), "OTT": ("9", "Ottawa Senators"), "PHI": ("4", "Philadelphia Flyers"),
+    "PIT": ("5", "Pittsburgh Penguins"), "STL": ("19", "St. Louis Blues"), "SJS": ("28", "San Jose Sharks"),
+    "SEA": ("55", "Seattle Kraken"), "TBL": ("14", "Tampa Bay Lightning"), "TOR": ("10", "Toronto Maple Leafs"),
+    "UTA": ("59", "Utah Mammoth"), "VAN": ("23", "Vancouver Canucks"), "VGK": ("54", "Vegas Golden Knights"),
+    "WSH": ("15", "Washington Capitals"), "WPG": ("52", "Winnipeg Jets"),
+}
+
+
+def _espn_outs(feed, row, day, now):
+    when = utc_time(feed["issued"])
+    if not when or when.astimezone(EAST).date() != day or not when <= now < when + timedelta(hours=3):
+        raise PlayerWONError("report_clock")
+    clubs = feed["data"]["injuries"]
+    if type(clubs) is not list or not 1 <= len(clubs) <= 32:
+        raise PlayerWONError("report_shape")
+    wanted = []
+    for key in ("competitor_a", "competitor_b"):
+        team, name = _CLUBS[row[key]]
+        if row[key+"_id"] != team or name in wanted:
+            raise PlayerWONError("team_identity")
+        wanted.append(name)
+    values = {}
+    seen, team_ids = set(), set()
+    for club in clubs:
+        name = club["displayName"].replace("Montréal", "Montreal")
+        if name not in wanted:
+            continue
+        team_id = str(club["id"])
+        if not re.fullmatch("[1-9][0-9]*", team_id) or team_id in team_ids or name in values:
+            raise PlayerWONError("team_identity")
+        team_ids.add(team_id)
+        entries = club["injuries"]
+        if type(entries) is not list or not 1 <= len(entries) <= 60:
+            raise PlayerWONError("team_missing")
+        count = 0
+        for item in entries:
+            person = str(item["athlete"]["id"])
+            if not re.fullmatch("[1-9][0-9]{0,9}", person) or person in seen:
+                raise PlayerWONError("player_identity")
+            seen.add(person)
+            date = utc_time(item["date"])
+            if not date or date > now:
+                raise PlayerWONError("entry_clock")
+            status = item["status"]
+            if status in ("Out", "Injured Reserve", "Suspension", "Suspended"):
+                count += 1
+            elif status not in ("Day-To-Day", "Day-to-Day", "Questionable", "Doubtful", "Probable"):
+                raise PlayerWONError("injury_status")
+        values[name] = count
+    if len(values) != 2:
+        raise PlayerWONError("team_missing")
+    return when, [values[name] for name in wanted]
+
+
 def _receipt(row, feed, source, start, now):
     day = start.astimezone(EAST).date()
-    if source == PLAYERWON:
+    if source == ESPN:
+        when, values = _espn_outs(feed, row, day, now)
+    elif source == PLAYERWON:
         when, values = _availability(feed, row, day, now)
     else:
         when = utc_time(feed["generated_at" if source == GOALIE else "captured_at"])
@@ -146,7 +211,7 @@ def _receipt(row, feed, source, start, now):
 
 
 def receipts(rows, goalies, injuries, now, *, injury_source=INJURY, rejections=None):
-    if injury_source not in (INJURY, PLAYERWON):
+    if injury_source not in (INJURY, PLAYERWON, ESPN):
         raise ValueError("unknown availability source")
     records = []
     for row in rows:
@@ -157,8 +222,9 @@ def receipts(rows, goalies, injuries, now, *, injury_source=INJURY, rejections=N
             try:
                 receipt = _receipt(row, feed, source, start, now)
             except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
-                if source == PLAYERWON and rejections is not None:
-                    rejections[str(exc) if isinstance(exc, PlayerWONError) else "csv_shape"] += 1
+                if source in (PLAYERWON, ESPN) and rejections is not None:
+                    shape = "csv_shape" if source == PLAYERWON else "report_shape"
+                    rejections[str(exc) if isinstance(exc, PlayerWONError) else shape] += 1
                 continue
             if receipt:
                 records.append((receipt, now))
@@ -187,6 +253,8 @@ def selected(rows, target, cutoff, start):
                 or p["game"] != key or p["teams"] != teams or p["start"] != canonical_timestamp(start)
                 or r["source_revision"] != digest(p) or len(p["values"]) != 2
                 or source == GOALIE and cutoff-issued > timedelta(hours=6)
+                or source == ESPN and (cutoff-issued >= timedelta(hours=3)
+                    or any(type(n) is not int or not 0 <= n <= 60 for n in p["values"]))
                 or source != GOALIE and issued.astimezone(EAST).date() != start.astimezone(EAST).date()):
             continue
         result[source] = {"nhl:ice_hockey:team:"+t: v for t, v in zip(teams, p["values"])}

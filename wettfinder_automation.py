@@ -3716,7 +3716,7 @@ def _default_basketball_risk_source(
     if nba is not None:
         events = [*events, *nba.upcoming(end)]
         for day, error in nba.errors.items():
-            scanner.errors["nba_slate_"+day] = f"NBA Ball Exclusives {day}: {error}"
+            scanner.errors["nba_slate_"+day] = f"NBA-Slate {day}: {error}"
     if blocked:
         scanner.errors["nba_schedule"] = blocked
     # Only a definite refusal of the scoreboard, not a temporary transport
@@ -5214,9 +5214,12 @@ def run_wettfinder(
                 default_source_kwargs["clock"] = runtime_clock
                 if (research_discovery_due and not force_football and os.getenv("INVOCATION_ID")
                         and riskobet_history_loaders is None):
-                    from scanners.nba_slate import ScheduledNBA
+                    from scanners.nba_slate import ScheduledNBA, previous_fixtures
                     from scanners.completed_history import CompletedHistoryStore
-                    default_source_kwargs["nba"] = ScheduledNBA(target, CompletedHistoryStore(clock=runtime_clock))
+                    default_source_kwargs["nba"] = ScheduledNBA(
+                        target, CompletedHistoryStore(clock=runtime_clock),
+                        previous_events=previous_fixtures(previous.get("model_candidates") or ()),
+                    )
             if riskobet_history_loaders is not None:
                 default_source_kwargs["history_loaders"] = (
                     riskobet_history_loaders

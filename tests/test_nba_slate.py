@@ -140,6 +140,11 @@ def test_regular_source_uses_one_set_for_both_days_and_settles_exact_match(tmp_p
         assert forecast.home == "Atlanta Hawks" and forecast.away == "Boston Celtics"
         rows = team_sport_forecast_rows(run, now=NOW+timedelta(seconds=2), target_date=snapshot.starts_at.date())
         assert len(rows) == 2 and all(valid_research_row(r) for r in rows)
+        from scanners.nba_slate import previous_fixtures
+        [prior] = previous_fixtures(rows)
+        assert prior["home_team_id"] == "ATL" and prior["away_team_id"] == "BOS"
+        assert prior["provider_event_id"] == forecast.provider_event_id
+        assert not list(previous_fixtures([dict(rows[0], competitor_a_id="BOS")]))
         from tip_publication import compact_signal_row
         assert compact_signal_row(rows[0])["fixture_source"] == "NBA-Slate"
     assert sorted(calls) == ["20261212", "20261213", "20261214", "20261215"]
@@ -249,3 +254,123 @@ def test_unique_teams_accept_cosmetic_variations_but_not_wrong_id():
     event["home"]["abbr"] = "NYK"
     with pytest.raises(ValueError):
         parse(payload("20261213", [event]), "20261213", NOW)
+
+
+def cdn_game(**change):
+    return {**dict(gameId="0022600512", gameStatus=3, gameStatusText="Final/OT",
+                   gameDateTimeUTC="2026-12-13T02:00:00Z",
+                   homeTeam=dict(teamId=1610612737, teamTricode="ATL", score=110),
+                   awayTeam=dict(teamId=1610612738, teamTricode="BOS", score=107)), **change}
+
+
+def schedule(*games):
+    return {"leagueSchedule": {"leagueId": "00", "seasonYear": "2026-27",
+                               "gameDates": [{"games": list(games)}]}}
+
+
+def binding():
+    from scanners.nba_slate import parse
+    old = NOW-timedelta(days=2)
+    event = game("401937080", "2026-12-13T02:00Z")
+    payload_at = dict(payload("20261212", [event]), generated_at=old.isoformat())
+    return parse(payload_at, "20261212", old)[0][0]
+
+
+def test_independent_finals_replace_one_request_only_and_bind_without_backdating(tmp_path, monkeypatch):
+    from scanners import nba_slate as nba
+    from scanners.completed_history import CompletedHistoryStore
+    from riskobet_domain import stable_event_key
+    from riskobet_settlement_automation import SettlementRequest, basketball_result_loader
+    store = CompletedHistoryStore(tmp_path/"history.db", clock=lambda: NOW)
+    calls = []
+
+    def send(url, **kwargs):
+        assert kwargs["stream"] and not kwargs["allow_redirects"]
+        calls.append(url)
+        if url == nba.URL:
+            day = kwargs["params"]["date"]
+            assert day != "20261212"
+            data = payload(day, [game()] if day == "20261213" else [])
+        else:
+            assert url == "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2_1.json"
+            data = schedule(cdn_game())
+        return SimpleNamespace(status_code=200, history=[], url=url,
+            iter_content=lambda **kw: [json.dumps(data).encode()], close=lambda: None)
+
+    monkeypatch.setattr(nba.requests, "get", send)
+    owner = nba.ScheduledNBA(NOW.date(), store, previous_events=[binding()])
+    assert len(owner.upcoming(NOW.date())) == 1
+    owner.upcoming(NOW.date()+timedelta(days=1))
+    assert not owner.errors and len(calls) == 4
+    [row] = owner.history(NOW)
+    assert (row["source"], row["source_event_id"], row["event_id"]) == ("NBA.com", "0022600512", "401937080")
+    assert row["winner_side"] == "home" and row["home_score"] == 110
+    assert not owner.history(NOW-timedelta(seconds=1))
+    key = stable_event_key("basketball", "NBA-Slate", "401937080")
+    identity = dict(provider="NBA-Slate", provider_event_id="401937080", home="Atlanta Hawks",
+                    away="Boston Celtics", home_id="ATL", away_id="BOS")
+    req = SettlementRequest("basketball", key, datetime.fromisoformat(row["start_time"]),
+                            "id", "game", (), (), team_sport_identity=identity)
+    assert len(basketball_result_loader(store.path)((req,), NOW).results) == 1
+    nba.ScheduledNBA(NOW.date(), store, previous_events=[binding()]).load()
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize("problem", ["moved", "swap", "wrongid", "ambiguous", "duplicate", "live", "score",
+                                    "withdrawn", "conflict", "late", "wrongseason", "missing", "other_league"])
+def test_independent_finals_never_guess(problem):
+    from scanners.nba_slate import league_finals
+    from collections import Counter
+    g, slots, known = cdn_game(), [binding()], []
+    if problem == "moved":
+        g["gameDateTimeUTC"] = "2026-12-13T02:01:00Z"
+    if problem == "swap":
+        g["homeTeam"], g["awayTeam"] = g["awayTeam"], g["homeTeam"]
+    if problem == "wrongid":
+        g["homeTeam"]["teamId"] = 1610612742
+    if problem == "ambiguous":
+        slots.append(dict(slots[0], game_id="123", provider_event_id="123"))
+    if problem == "live":
+        g["gameStatus"] = 2
+    if problem == "score":
+        g["homeTeam"]["score"] = 107
+    if problem in {"withdrawn", "conflict"}:
+        known.append(dict(event_id="401937080", status="retracted" if problem == "withdrawn" else "completed"))
+    if problem == "late":
+        slots[0]["source_observed_at"] = NOW.isoformat()
+    if problem == "missing":
+        slots = []
+    if problem == "wrongseason":
+        g["gameId"] = "0022500512"
+    if problem == "other_league":
+        slots[0]["league"] = "Euroleague"
+    doc = schedule(g, g) if problem == "duplicate" else schedule(g)
+    assert not league_finals(doc, slots, known, NOW, Counter())
+
+
+def test_next_service_can_finish_a_late_game_after_card_disappears(tmp_path, monkeypatch):
+    from scanners import nba_slate as nba
+    from scanners.completed_history import CompletedHistoryStore
+    path = tmp_path/"late.db"
+    yesterday = NOW-timedelta(days=1)
+    seen = []
+
+    def get(url, params, bound):
+        seen.append(url)
+        if url == nba.LEAGUE_URL:
+            return schedule(cdn_game())
+        g = game("401937080", "2026-12-13T02:00Z")
+        g.update(state="in", detail="Quarter 1")
+        return dict(payload(params["date"], [g] if params["date"] == "20261212" else []),
+                    generated_at=store.clock().isoformat())
+
+    monkeypatch.setattr(nba, "_json_page", get)
+    store = CompletedHistoryStore(path, clock=lambda: yesterday)
+    first = nba.ScheduledNBA(yesterday.date(), store, previous_events=[binding()])
+    first.load()
+    assert seen == [nba.URL]*4 and not first.history(yesterday)
+    store = CompletedHistoryStore(path, clock=lambda: NOW)
+    second = nba.ScheduledNBA(NOW.date(), store)
+    second.load()
+    assert seen == [nba.URL]*7+[nba.LEAGUE_URL]
+    assert [r["source_event_id"] for r in second.history(NOW)] == ["0022600512"]

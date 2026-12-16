@@ -151,8 +151,9 @@ class CompletedHistoryStore:
         return self._request_due(row, now, ttl, cache_http_400)
 
     def reserve(self, provider: str, key: str, *, ttl: timedelta, daily_limit: int,
-                cache_http_400: bool = False) -> bool:
+                cache_http_400: bool = False, budget_provider: str | None = None) -> bool:
         now = self.clock()
+        budget = budget_provider or provider
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
@@ -163,13 +164,13 @@ class CompletedHistoryStore:
                 return False
             count = connection.execute(
                 "SELECT requests FROM history_budget WHERE provider=? AND day=?",
-                (provider, now.date().isoformat()),
+                (budget, now.date().isoformat()),
             ).fetchone()
             if count and count[0] >= daily_limit:
                 return False
             connection.execute(
                 "INSERT INTO history_budget VALUES(?,?,1) ON CONFLICT(provider,day) "
-                "DO UPDATE SET requests=requests+1", (provider, now.date().isoformat()),
+                "DO UPDATE SET requests=requests+1", (budget, now.date().isoformat()),
             )
             connection.execute(
                 "INSERT INTO history_requests VALUES(?,?,?,NULL,NULL) "
@@ -243,6 +244,15 @@ class CompletedHistoryStore:
             if played is not None and played < cutoff and start <= played.astimezone(SEARCH_TIMEZONE).date() <= end:
                 accepted.append({**row, "result_observed_at": observed, "fetched_at": observed})
         return sorted(accepted, key=lambda row: (row["start_time"], row["provider"], row["event_id"]))
+
+    def last_failure(self, provider: str) -> str | None:
+        """Last attempt, across game dates. No provider traffic."""
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT error FROM history_requests WHERE provider=? ORDER BY attempted_at DESC LIMIT 1",
+                (provider,),
+            ).fetchone()
+        return row[0] if row else None
 
     def request_error(self, provider: str, key: str) -> str | None:
         with closing(self._connect()) as connection:

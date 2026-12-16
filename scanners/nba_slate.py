@@ -1,5 +1,6 @@
 """Regular NBA owner: Ball Exclusives daily slates; no scores or prices used as forecasts."""
 from collections import Counter
+from contextlib import closing
 from datetime import timedelta
 import json
 import logging
@@ -127,18 +128,145 @@ def parse(doc, day, received, *, rejected=None):
     return events, results
 
 
+# nba.com ids are separate from both Ball Exclusives event ids and ESPN team ids.
+_LEAGUE_IDS = dict(zip(
+    "ATL BOS CLE NOP CHI DAL DEN GSW HOU LAC LAL MIA MIL MIN BKN NYK ORL IND PHI PHX POR SAC SAS OKC TOR UTA MEM WAS DET CHA".split(),
+    range(1610612737, 1610612767), strict=True))
+LEAGUE_URL = "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2_1.json"
+
+
+def previous_fixtures(rows):
+    """Use the original, pre-tip-off model snapshot, not a reconstructed fixture."""
+    from team_sport_forecasts import valid_research_row
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get("fixture_source") != PROVIDER or not valid_research_row(row):
+            continue
+        snapshot = row["team_sport_snapshot"]
+        f = snapshot["team_sport_forecast"]
+        if snapshot["snapshot_id"] in seen:
+            continue
+        seen.add(snapshot["snapshot_id"])
+        yield dict(provider=f["provider"], game_id=f["provider_event_id"], provider_event_id=f["provider_event_id"],
+                   sport=snapshot["sport"], league=snapshot["competition"], competition=snapshot["competition"],
+                   home_team=f["home"], away_team=f["away"], home_team_id=f["home_id"], away_team_id=f["away_id"],
+                   start_time=snapshot["starts_at"], source_observed_at=snapshot["modeled_at"])
+
+
+def _observed(events, now):
+    for r in events:
+        start = utc_time(r.get("start_time"))
+        observed = utc_time(r.get("source_observed_at"))
+        a, b = r.get("home_team_id"), r.get("away_team_id")
+        eid = r.get("provider_event_id")
+        if (r.get("provider") != PROVIDER or r.get("league") != "NBA" or r.get("competition") != "NBA"
+                or r.get("sport") != "basketball" or not start or not observed or observed > now or observed >= start
+                or start > now+timedelta(days=3)
+                or now-start > timedelta(days=3) or not re.fullmatch("[1-9][0-9]{0,15}", eid or "")
+                or r.get("game_id") != eid or a not in TEAMS or b not in TEAMS or a == b
+                or (r.get("home_team"), r.get("away_team")) != (TEAMS[a][1], TEAMS[b][1])):
+            continue
+        yield eid, start, a, b, observed
+
+
+def _remember(store, events):
+    """Only identities, not snapshots. A game can still be live when its card expires."""
+    now = store.clock()
+    lower = (now-timedelta(days=3)).isoformat()
+    with closing(store._connect()) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS nba_pregame_v1 (
+                    game TEXT, start TEXT, home TEXT, away TEXT, observed TEXT,
+                    PRIMARY KEY(game, start, home, away))""")
+        db.execute("DELETE FROM nba_pregame_v1 WHERE start < ?", (lower,))
+        db.executemany("INSERT OR IGNORE INTO nba_pregame_v1 VALUES(?,?,?,?,?)",
+                       ((eid, t.isoformat(), a, b, at.isoformat())
+                        for eid, t, a, b, at in _observed(events, now)))
+        return [dict(provider=PROVIDER, game_id=eid, provider_event_id=eid,
+                     sport="basketball", league="NBA", competition="NBA", start_time=t,
+                     home_team=TEAMS[a][1], away_team=TEAMS[b][1], home_team_id=a, away_team_id=b,
+                     source_observed_at=at)
+                for eid, t, a, b, at in db.execute("SELECT game, start, home, away, observed FROM nba_pregame_v1")
+                if a in TEAMS and b in TEAMS]
+
+
+def _pending(events, known, now):
+    blocked = {r["event_id"] for r in known}
+    by_id, by_game = {}, {}
+    for eid, start, a, b, _ in _observed(events, now):
+        key = (start, a, b)
+        by_game.setdefault(key, set()).add(eid)
+        by_id.setdefault(eid, set()).add(key)
+    return {key: eid for key, ids in by_game.items() if len(ids) == 1 and key[0] < now
+            for eid in ids if len(by_id[eid]) == 1 and eid not in blocked}
+
+
+def league_finals(doc, events, known, now, rejected):
+    """One bounded league file; consume only exact, already frozen games."""
+    pending = _pending(events, known, now)
+    schedule = doc["leagueSchedule"]
+    dates = schedule["gameDates"]
+    if schedule.get("leagueId") != "00" or type(dates) is not list or not 1 <= len(dates) <= 370:
+        raise _SlateError("league_identity")
+    games = []
+    for day in dates:
+        if type(day["games"]) is not list or len(day["games"]) > 30:
+            raise _SlateError("league_count")
+        games.extend(day["games"])
+    counts = Counter(str(g.get("gameId")) for g in games if isinstance(g, dict))
+    claimed, finals = Counter(), []
+    for g in games:
+        try:
+            start = utc_time(g["gameDateTimeUTC"])
+            if not start or not now-timedelta(days=3) <= start < now:
+                continue
+            home, away = g["homeTeam"], g["awayTeam"]
+            h, a = home["teamTricode"], away["teamTricode"]
+            key = (start, ALIASES.get(h, h), ALIASES.get(a, a))
+            eid = pending.get(key)
+            if not eid:
+                continue
+            claimed[eid] += 1
+            gid = g["gameId"]
+            year = start.year - (start.month < 9)
+            if (schedule.get("seasonYear") != f"{year}-{(year+1)%100:02d}"
+                    or not re.fullmatch(rf"00[2456]{year%100:02d}[0-9]{{5}}", gid)
+                    or counts[gid] != 1 or type(g["gameStatus"]) is not int or g["gameStatus"] != 3
+                    or not re.fullmatch(r"Final(?:/(?:OT[1-9]?|[1-9]OT))?", g["gameStatusText"].strip())
+                    or home["teamId"] != _LEAGUE_IDS[h] or away["teamId"] != _LEAGUE_IDS[a]):
+                continue
+            hs, aws = home["score"], away["score"]
+            if not all(type(v) is int and v > 0 for v in (hs, aws)) or hs == aws:
+                continue
+            _, first, second = key
+            row = result_row(provider=PROVIDER, event_id=eid, start=start, home=TEAMS[first][1],
+                             away=TEAMS[second][1], home_id=first, away_id=second, home_score=hs,
+                             away_score=aws, sport="basketball", league="NBA", competition="NBA",
+                             result_scope="including_overtime", source_event_id=gid)
+            finals.append(dict(row, source="NBA.com"))
+        except (ValueError, KeyError, TypeError, OverflowError, AttributeError):
+            continue
+    finals = [r for r in finals if claimed[r["event_id"]] == 1]
+    if len(finals) < len(pending):
+        rejected["unmatched_final"] += len(pending)-len(finals)
+    return finals
+
+
 def _download(day):
+    return _json_page(URL, {"league": "nba", "date": day}, 262144)
+
+
+def _json_page(url, params, limit):
     deadline = monotonic()+10
-    reply = requests.get(URL, params={"league": "nba", "date": day}, timeout=(3, 5),
+    reply = requests.get(url, params=params, timeout=(3, 5),
                          stream=True, allow_redirects=False)
     try:
         if reply.status_code != 200:
             raise requests.HTTPError(response=reply)
-        if reply.history or reply.url.split("?")[0] != URL:
+        if reply.history or reply.url.split("?")[0] != url:
             raise _SlateError("redirect")
         data = bytearray()
         for part in reply.iter_content(chunk_size=16384):
-            if len(data)+len(part) > 262144 or monotonic() > deadline:
+            if len(data)+len(part) > limit or monotonic() > deadline:
                 raise _SlateError("response_bound")
             data.extend(part)
         return json.loads(data)
@@ -169,8 +297,9 @@ def _training_view(rows):
 
 class ScheduledNBA:
     """Single regular discovery owner shared by both Zürich day windows."""
-    def __init__(self, target, store):
+    def __init__(self, target, store, *, previous_events=()):
         self.target, self.store = target, store
+        self.previous_events = tuple(previous_events)
         self.events, self.errors = [], {}
         self.started = False
 
@@ -178,17 +307,34 @@ class ScheduledNBA:
         if self.started:
             return
         self.started = True
-        # Today/tomorrow overlap three US dates. Two nights back catches the late finals.
+        # Replace only the fourth slot if we have an outstanding, previously
+        # modelled fixture. Never request an independent per-game follow-up.
+        seen = []
         for delta in (-1, 0, 1, -2):
             day = (self.target+timedelta(days=delta)).strftime("%Y%m%d")
+            independent = False
+            if delta == -2:
+                bindings = _remember(self.store, (*self.previous_events, *self.events))
+                existing = self.store.read((PROVIDER,), self.target-timedelta(days=4), self.target,
+                                           include_retracted=True)
+                known = [*existing, *seen]
+                independent = bool(_pending(bindings, known, self.store.clock()))
+                if independent:
+                    day = "nba.com-"+day
             if not self.store.reserve(PROVIDER, day, ttl=timedelta(hours=12), daily_limit=4):
                 self.errors[day] = "day budget"
                 continue
             error = None
             try:
-                data = _download(day)
                 rejected = Counter()
-                events, finals = parse(data, day, self.store.clock(), rejected=rejected)
+                if independent:
+                    data = _json_page(LEAGUE_URL, None, 16777216)
+                    events = []
+                    finals = league_finals(data, bindings, known, self.store.clock(), rejected)
+                else:
+                    data = _download(day)
+                    events, finals = parse(data, day, self.store.clock(), rejected=rejected)
+                    seen.extend(finals)
                 if rejected:
                     error = "partial: " + ", ".join(f"{k}={v}" for k, v in sorted(rejected.items()))
                 self.store.record(PROVIDER, day, finals, error=error)
@@ -201,7 +347,7 @@ class ScheduledNBA:
                 self.store.record(PROVIDER, day, (), error=error)
             if error:
                 self.errors[day] = error
-                logging.getLogger(__name__).warning("NBA Ball Exclusives %s: %s", day, error)
+                logging.getLogger(__name__).warning("NBA-Slate %s: %s", day, error)
                 if error in {"HTTP 401", "HTTP 403", "HTTP 429"}:
                     break
         counts = Counter(e["game_id"] for e in self.events)
