@@ -1303,7 +1303,7 @@ def render_editorial_card_html(card: WettfinderCard, *, grouped=False, featured=
 
 
 def render_wettfinder_row_html(card: WettfinderCard, *, competition: object = None, featured: bool = False,
-                               show_context: bool = True) -> str:
+                               show_context: bool = True, event_lead: bool = False) -> str:
     """One selection as a flat RisikoBet-style row (owner 15.11.2026: Wettfinder „ganz wie RisikoBet“).
 
     Uses the RisikoBet row classes (``rb-row``) so both pages share one look. Sport, league and kickoff head the
@@ -1358,6 +1358,7 @@ def render_wettfinder_row_html(card: WettfinderCard, *, competition: object = No
         reasons += '<span class="rb-row-missing">Kontext: ' + escape(card.context_label) + "</span>"
     return (
         f'<article class="rb-row wf-rb-row" data-key="{escape(card.key, quote=True)}" '
+        + ('data-event-lead="true" ' if event_lead else '')
         + ('data-featured="true" ' if featured else '')
         + f'aria-label="Modellprognose für {escape(event_label, quote=True)}">'
         '<div class="rb-row-event">'

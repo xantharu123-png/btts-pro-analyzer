@@ -157,6 +157,31 @@ def test_only_best_market_of_each_game_is_open_and_alternatives_stay_in_that_gam
     assert 'class="se-event' not in html and 'class="se-shield' not in html
 
 
+def test_green_rows_match_the_visible_game_leads_not_featured_membership(monkeypatch):
+    lead = replace(card(1, 'AWAY_OVER_2_5'), model_probability=.90)
+    alternative = replace(card(1, 'HOME_OVER_1_5'), model_probability=.65)
+    single = card(2, 'BTTS_YES')
+    catalog = WettfinderCatalog((alternative,), (lead, single), (), (lead, single))
+    recording = _RecordingStreamlit()
+    monkeypatch.setattr(app, 'st', recording)
+    shown = app._render_wettfinder_games(
+        catalog, {c.key: (None, c) for c in (lead, alternative, single)}, sport_filter='Alle')
+    assert shown == (lead.key, single.key)
+    assert ['data-event-lead="true"' in html for html, _ in _row_calls(recording)] == [True, False, True]
+
+
+def test_row_without_a_comparable_lead_stays_neutral(monkeypatch):
+    from wettfinder_surface import WettfinderFixtureGroup
+
+    first = card()
+    group = WettfinderFixtureGroup('unranked', first.event_label, (first,))
+    recording = _RecordingStreamlit()
+    monkeypatch.setattr(app, 'st', recording)
+    app._render_wettfinder_game(group, {first.key: (None, first)}, {first.key})
+    [(html, _game)] = _row_calls(recording)
+    assert 'data-event-lead' not in html
+
+
 def test_game_container_key_follows_the_event_not_the_position(monkeypatch):
     first, second = card(1), card(2, 'BTTS_YES')
     keys = []
