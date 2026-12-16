@@ -127,6 +127,23 @@ def test_independent_provider_outage_never_leaks_details(owner, monkeypatch, err
     assert "private" not in str(report) and "fixture-only" not in str(report)
 
 
+def test_goalie_last_slot_is_used_near_start_not_at_dinner(owner, monkeypatch):
+    from scanners.completed_history import CompletedHistoryStore
+    import nhl_feed
+    from context_sources.nhl_reports import GOALIE
+
+    ledger = CompletedHistoryStore(owner.parent/"sports_completed_history.db",
+                                   clock=lambda: NOW.replace(hour=1))
+    for i in range(7):
+        assert ledger.reserve(GOALIE, f"prior-{i}", ttl=timedelta(hours=2), daily_limit=8)
+    calls = transport(monkeypatch)
+    for hour, expected in ((19, 0), (22, 3), (23, 3)):
+        # Existing regular slots; UTC reset comes before the 01:00 UTC start.
+        monkeypatch.setattr(nhl_feed, "_now", lambda h=hour: NOW.replace(hour=h, minute=15))
+        nhl_feed.scheduled(owner.parent, monotonic()+120)
+        assert calls.count(FANTASY) == expected
+
+
 def test_no_key_uses_one_day_csv_without_posting_identity_or_scanning(owner, monkeypatch):
     import nhl_feed
     from nhl_comparison import _receipts

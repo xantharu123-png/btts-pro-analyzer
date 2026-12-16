@@ -12,6 +12,7 @@ import sqlite3
 from context_models.contracts import canonical_timestamp, digest
 from context_models.dataset import _reader
 from nhl_comparison import VERSION, FACTORS
+import nhl_context_fit as contextual
 from scanners.completed_history import utc_time
 from sports_prematch import MIN_TRAINING_GAMES, MODEL_VERSION
 from team_sport_forecasts import SOURCE, valid_research_row
@@ -27,7 +28,7 @@ def _prob(p):
     return type(p) in (int, float) and 0 < p < 1
 
 
-def _bind(rows, entry, now):
+def _bind(rows, entry, now, *, version=VERSION):
     if len(rows) != 2 or not all(valid_research_row(row) for row in rows):
         return None
     a, b = rows
@@ -38,7 +39,7 @@ def _bind(rows, entry, now):
     key = a["provider_event_id"]
     if (not re.fullmatch(r"20\d\d0[23]\d{4}", key) or b["team_sport_snapshot"] != snap
             or a["selection"] == b["selection"] or model["model_version"] != MODEL_VERSION
-            or entry["version"] != VERSION or entry["used_for_tips"] is not False
+            or entry["version"] != version or entry["used_for_tips"] is not False
             or entry["input_hash"] != model["model_input_hash"] or entry["base"] != model["p_home"]
             or not made <= trial <= now < start or utc_time(entry["scheduled_start"]) != start
             or type(entry["training_games"]) is not int or entry["training_games"] < MIN_TRAINING_GAMES):
@@ -46,20 +47,38 @@ def _bind(rows, entry, now):
     p, q, base = entry["p_home"], entry["p_away"], entry["base"]
     changes, facts = entry["log_odds_changes"], entry["facts"]
     if (not all(_prob(x) for x in (p, q, base)) or abs(p+q-1) > 1e-12
-            or not isinstance(changes, dict) or not changes or set(changes)-set(FACTORS)
+            or not isinstance(changes, dict) or not changes
             or not all(type(x) in (int, float) and math.isfinite(x) for x in changes.values())):
         return None
     z = math.log(base/(1-base)) + sum(changes.values())
     if abs(p-1/(1+math.exp(-z))) > 1e-12:
         return None
     inputs = {side: {k: facts[side][k] for k in changes} for side in ("home", "away")}
-    if not all(type(x) in (int, float) and math.isfinite(x) and x >= 0
-               for values in inputs.values() for x in values.values()):
+    if version == contextual.VERSION:
+        if (not any(set(changes) == set(group) for group in contextual.GROUPS)
+                or not contextual.complete(inputs, changes)):
+            return None
+    elif version != VERSION or set(changes)-set(FACTORS) or not all(
+            type(x) in (int, float) and math.isfinite(x) and x >= 0
+            for values in inputs.values() for x in values.values()):
         return None
-    return dict(version=VERSION, event=key, start=canonical_timestamp(start), home=a["competitor_a_id"],
+    return dict(version=version, event=key, start=canonical_timestamp(start), home=a["competitor_a_id"],
                 away=a["competitor_b_id"], decision=canonical_timestamp(trial), recorded=canonical_timestamp(now),
                 basis=MODEL_VERSION, base=base, p_home=p, input_hash=entry["input_hash"],
                 training_games=entry["training_games"], changes=changes, inputs=inputs)
+
+
+def _entries(entry):
+    yield VERSION, entry
+    context = entry.get("context_v4")
+    if (not isinstance(context, dict) or context.get("version") != contextual.VERSION
+            or context.get("used_for_tips") is not False or entry.get("version") != VERSION
+            or entry.get("used_for_tips") is not False or not isinstance(context.get("fits"), list)
+            or len(context["fits"]) > len(contextual.GROUPS)):
+        return
+    for fit in context["fits"]:
+        if isinstance(fit, dict) and set(fit) == {"base", "p_home", "p_away", "training_games", "log_odds_changes"}:
+            yield contextual.VERSION, {**entry, **fit, "version": contextual.VERSION, "facts": context.get("facts")}
 
 
 def capture(document, root, now):
@@ -76,22 +95,30 @@ def capture(document, root, now):
     records = []
     for report in reports:
         for key, entry in report.items():
-            try:
-                item = _bind(pairs.get(key, []), entry, now)
-            except (KeyError, TypeError, ValueError, ArithmeticError):
+            if not isinstance(entry, dict):
                 continue
-            if item:
-                group = ",".join(sorted(item["changes"]))
-                records.append((VERSION, key, group, item["recorded"], digest(item),
-                                json.dumps(item, separators=(",", ":"), allow_nan=False)))
+            for version, variant in _entries(entry):
+                try:
+                    item = _bind(pairs.get(key, []), variant, now, version=version)
+                except (KeyError, TypeError, ValueError, ArithmeticError):
+                    continue
+                if item:
+                    group = ",".join(sorted(item["changes"]))
+                    records.append((version, key, group, item["recorded"], digest(item),
+                                    json.dumps(item, separators=(",", ":"), allow_nan=False)))
     if not records:
         return {"recorded": 0}
     with closing(sqlite3.connect(root/FILENAME, timeout=1)) as db, db:
         db.execute("""CREATE TABLE IF NOT EXISTS trials_v1(
             version TEXT, game TEXT, factors TEXT, received TEXT, digest TEXT, body TEXT,
             PRIMARY KEY(version, game, factors))""")
-        db.executemany("INSERT OR IGNORE INTO trials_v1 VALUES (?,?,?,?,?,?)", records)
-        return {"recorded": db.total_changes}
+        counts = {}
+        for version, label in ((VERSION, "recorded"), (contextual.VERSION, "recorded_v4")):
+            before = db.total_changes
+            db.executemany("INSERT OR IGNORE INTO trials_v1 VALUES (?,?,?,?,?,?)",
+                           (r for r in records if r[0] == version))
+            counts[label] = db.total_changes - before
+        return counts
 
 
 def after_publication(document, root):
@@ -147,13 +174,24 @@ def reconsider(root, game, now, *, context_path=None):
         # exactly the original hashed model identity, including its neutral bit.
     day = made.astimezone(SEARCH_TIMEZONE).date()
     latest = {}
+    teams = {row["competitor_a_id"], row["competitor_b_id"]}
     with _reader(history) as db:
         for key, stamp, checksum, body in db.execute("SELECT event_id,observed_at,digest,payload FROM "
                 "history_result_revisions WHERE provider='NHL' AND observed_at<? ORDER BY observed_at",
-                (made.isoformat(),)):
+                (now.isoformat(),)):
             if hashlib.sha256(body.encode()).hexdigest() != checksum:
                 raise ValueError("NHL history checksum")
-            latest[key] = dict(json.loads(body), result_observed_at=stamp)
+            revision = dict(json.loads(body), result_observed_at=stamp)
+            if utc_time(stamp) >= made:
+                # Do not attach new personnel to a stale team fit. Only
+                # nhl_refresh may replace both published baseline sides.
+                if any(r and r.get("game_type") == scope["game_type"]
+                       and teams.intersection((r.get("home_team_id"), r.get("away_team_id")))
+                       and day-timedelta(days=365) <= utc_time(r["start_time"]).astimezone(SEARCH_TIMEZONE).date()
+                       for r in (revision, latest.get(key))):
+                    return {"recorded": 0, "reason": "new_team_result"}
+                continue
+            latest[key] = revision
     results = [r for r in latest.values() if r["status"] == "completed" and
                day-timedelta(days=365) <= utc_time(r["start_time"]).astimezone(SEARCH_TIMEZONE).date() <= day]
     event = dict(provider="NHL", competition="NHL", provider_event_id=str(game),
@@ -203,18 +241,18 @@ def _paired(db, item, now):
     return False
 
 
-def coverage(root, now):
+def coverage(root, now, *, version=VERSION):
     """Counts only: availability is not the quality test."""
     groups, games, paired = {}, set(), set()
     trial, history = root/FILENAME, root/"sports_completed_history.db"
     if trial.is_file():
         with _reader(trial) as db:
             rows = db.execute("SELECT game,factors,received,digest,body FROM trials_v1 "
-                              "WHERE version=? AND received<=?", (VERSION, canonical_timestamp(now))).fetchall()
+                              "WHERE version=? AND received<=?", (version, canonical_timestamp(now))).fetchall()
         with _reader(history) if history.is_file() else nullcontext() as results:
             for key, group, stamp, fingerprint, payload in rows:
                 item = json.loads(payload)
-                if (digest(item) != fingerprint or item["version"] != VERSION or item["event"] != key
+                if (digest(item) != fingerprint or item["version"] != version or item["event"] != key
                         or item["recorded"] != stamp or ",".join(sorted(item["changes"])) != group):
                     raise ValueError("inconsistent NHL trial")
                 counted = groups.setdefault(group, {"recorded": 0, "paired": 0})

@@ -21,6 +21,7 @@ from context_sources.nhl import validate_nhl_boxscore_receipt
 from context_sources.nhl_capture import _candidate, _matches
 from context_sources.nhl_reports import ESPN, GOALIE, INJURY, PLAYERWON, selected as reported_personnel
 from scanners.completed_history import utc_time
+import nhl_context_fit as contextual
 from sports_prematch import MIN_TRAINING_GAMES, RIDGE_PSEUDO_GAMES, _predict
 
 VERSION = "nhl-context-comparison-v3"
@@ -35,11 +36,11 @@ def _number(row, key):
     return a - b
 
 
-def estimate(base, examples, target):
+def estimate(base, examples, target, *, factors=FACTORS):
     """Fit on paired observations only. Missing factors are never zero-filled."""
     usable = []
     training = list(examples)
-    for key in FACTORS:
+    for key in factors:
         if _number(target, key) is None:
             continue
         paired = [r for r in training if _number(r[2], key) is not None]
@@ -137,7 +138,7 @@ def _roster(box):
     return players if len(players) == 18 and all(players.values()) else None
 
 
-def _side(team, prior, current, start):
+def _side(team, prior, current, start, *, personnel=None):
     native = "nhl:ice_hockey:team:" + team
     starter = current.get("starter", {}).get(native, {})
     active = starter.get("player_id") if starter.get("status") == "confirmed" else None
@@ -158,6 +159,8 @@ def _side(team, prior, current, start):
         availability.clear()
     if not report.get("complete"):
         availability.clear()
+    if active and personnel is not None:
+        personnel.update(contextual.goalie_window(native, active, prior, start))
     load = sum(0 < (start - t).total_seconds() <= 72*3600 for t, _ in prior)
     result = dict.fromkeys(FACTORS)
     result["espn_out_count"] = current.get(ESPN, {}).get(native)
@@ -190,6 +193,9 @@ def _side(team, prior, current, start):
     groups = [goalies]
     if older_box and older_box["players"] and not older_box["missing_groups"]:
         groups.append([p for p in older_box["players"] if p["role"] == "goalie"])
+    if any(p["total_seconds"] == 0 and (p["stats"]["shots_against"] or p["stats"]["saves"])
+           for group in groups for p in group):
+        return result
     individual = [p for group in groups for p in group if p["player_id"] == active]
     if active and individual and load <= len(groups) and all(groups[:load]):
         seconds = [p["total_seconds"] for group in groups[:load] for p in group if p["player_id"] == active]
@@ -204,8 +210,9 @@ def _side(team, prior, current, start):
     return result
 
 
-def measure(path, target, history, cutoff, *, archive=None):
-    """Use the last two consecutive games only; never skip a missing box."""
+def measure(path, target, history, cutoff, *, archive=None, personnel=None):
+    """v3 uses two reports. The optional v4 keeper window sees at most five."""
+    window = 5 if personnel is not None else 2
     start = utc_time(target["start_time"])
     teams = {side: target[side+"_team_id"] for side in ("home", "away")}
     previous = defaultdict(list)
@@ -224,21 +231,32 @@ def measure(path, target, history, cutoff, *, archive=None):
         games.sort(key=lambda r: r[0])
     if archive is None:
         ids = [target["provider_event_id"], *(r["provider_event_id"] for games in previous.values()
-                                              for _, r in games[-2:])]
+                                              for _, r in games[-window:])]
         archive = _receipts(path, ids, cutoff)
     current = _current(archive.get(target["provider_event_id"], []), target, cutoff, start)
     result = {}
     for side, team in teams.items():
         prior = [(t, None) for t, _ in previous[team]]
-        for idx in range(max(0, len(prior)-2), len(prior)):
+        for idx in range(max(0, len(prior)-window), len(prior)):
             played, match = previous[team][idx]
             box = _prior_box(archive.get(match["provider_event_id"], []), match, cutoff)
             prior[idx] = played, box
-        result[side] = _side(team, prior, current, start)
+        keeper = None if personnel is None else personnel.setdefault(side, {})
+        result[side] = _side(team, prior, current, start, personnel=keeper)
     return result
 
 
-def _training(path, original, history, archive):
+def _with_form(inputs, row, past, start, cutoff, personnel):
+    result = {}
+    for side in ("home", "away"):
+        recent = contextual.recent(past[row[side+"_team_id"]], start, cutoff)
+        result[side] = {k: inputs[side][k] for k in contextual.OUT}
+        result[side].update(personnel[side])
+        result[side].update(recent or {})
+    return result
+
+
+def _training(path, original, history, archive, *, context=None):
     """Anchor weekly offsets strictly before each UTC week, never on its outcomes."""
     from sports_prematch import _fit
     by_id = {r["provider_event_id"]: r for r in history}
@@ -254,8 +272,18 @@ def _training(path, original, history, archive):
         baseline = _predict(model, match.home, match.away, match.neutral) if model else None
         if baseline is not None:
             # The source freshness contract closes confirmed lineups at puck drop.
-            inputs = measure(path, row, earlier, match.start - timedelta(microseconds=1), archive=archive)
+            personnel = {} if context is not None else None
+            inputs = measure(path, row, earlier, match.start - timedelta(microseconds=1),
+                             archive=archive, personnel=personnel)
             examples.append((baseline[0], match.winner_home, inputs))
+            if context is not None:
+                facts = _with_form(inputs, row, context["past"], match.start, match.start, personnel)
+                context["examples"].append((baseline[0], match.winner_home, facts))
+        if context is not None:
+            # Keep a missing offset in the window: never jump to an easier sixth game.
+            for side, sign in (("home", 1), ("away", -1)):
+                delta = sign*(match.winner_home-baseline[0]) if baseline is not None else None
+                context["past"][row[side+"_team_id"]].append((match.start, match.observed, delta))
         earlier.append(row)
     return examples
 
@@ -282,18 +310,25 @@ def recorder(path, report, *, context_at=None):
                            and str(r.get("season")) == season and r.get("provider_event_id") in known
                            and utc_time(r.get("result_observed_at")) == known[r["provider_event_id"]]]
                 archive = _receipts(path, [r["provider_event_id"] for r in history], original.as_of)
-                batches[batch] = history, archive, _training(path, original, history, archive)
-            history, archive, examples = batches[batch]
+                context = {"past": defaultdict(list), "examples": []}
+                examples = _training(path, original, history, archive, context=context)
+                batches[batch] = history, archive, examples, context
+            history, archive, examples, context = batches[batch]
             decision = context_at or original.as_of
             if not original.as_of <= decision < identity.start:
                 return
             archive.update(_receipts(path, [key], decision))
-            inputs = measure(path, target, history, decision, archive=archive)
+            personnel = {}
+            inputs = measure(path, target, history, decision, archive=archive, personnel=personnel)
             trial = estimate(original.probability, examples, inputs)
             report[key] = {"version": VERSION, "used_for_tips": False,
                            "input_hash": original.input_hash, "decision_at": decision.isoformat(),
                            "scheduled_start": identity.start.isoformat(), "facts": inputs,
                            **(trial or {"status": "insufficient_history"})}
+            facts = _with_form(inputs, target, context["past"], identity.start, decision, personnel)
+            report[key]["context_v4"] = {
+                "version": contextual.VERSION, "used_for_tips": False, "facts": facts,
+                "fits": contextual.variants(original.probability, context["examples"], facts)}
         except Exception as exc:
             report[key] = {"status": "error", "error_type": type(exc).__name__, "used_for_tips": False}
 

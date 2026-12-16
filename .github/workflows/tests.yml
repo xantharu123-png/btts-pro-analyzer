@@ -72,6 +72,7 @@ jobs:
           tests/test_nhl_entry_capture.py
           tests/test_nhl_refresh.py
           tests/test_nhl_comparison.py
+          tests/test_nhl_context_fit.py
           tests/test_nhl_personnel.py
           tests/test_nhl_trial_log.py
           tests/test_nhl_reports.py
