@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import Future
 import csv
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 import io
 import json
 import re
@@ -13,7 +14,7 @@ import requests
 
 from config_loader import load_puckapi_key
 from context_observations import append_bounded_observation_batch
-from context_sources.nhl_reports import EAST, GOALIE, INJURY, PLAYERWON, PlayerWONError, receipts
+from context_sources.nhl_reports import EAST, ESPN, GOALIE, INJURY, PLAYERWON, PlayerWONError, receipts
 from nhl_personnel import _strict
 from scanners.completed_history import CompletedHistoryStore, utc_time
 from team_sport_forecasts import SOURCE, valid_research_row
@@ -68,6 +69,30 @@ def _board(day, deadline):
     headers["MCP-Protocol-Version"] = version
     _post(url, dict(jsonrpc="2.0", method="notifications/initialized"), headers, deadline, notice=True)
     return call(2, "tools/call", dict(name="get_starting_goalies", arguments={"date": day}))["structuredContent"]
+
+
+def _espn_report(deadline):
+    url = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/injuries"
+    response = requests.get(url, timeout=(3, 5), allow_redirects=False, stream=True)
+    try:
+        if response.status_code != 200:
+            raise PlayerWONError(f"http_{int(response.status_code)}")
+        if response.history or response.url != url:
+            raise PlayerWONError("redirect")
+        # HTTP metadata dates the response, not the onset of an injury.
+        stamp = utc_time(parsedate_to_datetime(response.headers["Date"]))
+        age = int(response.headers.get("Age", "0"))
+        if not stamp or stamp > _now() or not 0 <= age < 10800:
+            raise PlayerWONError("report_clock")
+        stamp = min(stamp, _now()-timedelta(seconds=age))
+        data = bytearray()
+        for part in response.iter_content(chunk_size=16384):
+            if monotonic() >= deadline or len(data)+len(part) > 2097152:
+                raise PlayerWONError("response_bound")
+            data.extend(part)
+        return {"issued": stamp, "data": json.loads(data, object_pairs_hook=_strict)}
+    finally:
+        response.close()
 
 
 def _availability(day, deadline):
@@ -135,6 +160,8 @@ def _fetch(source, day, key, deadline):
                 answer.set_result((_board(day, limit), None))
             elif source == PLAYERWON:
                 answer.set_result((None, _availability(day, limit)))
+            elif source == ESPN:
+                answer.set_result((None, _espn_report(limit)))
             else:
                 report = _post("https://mcp.puckapi.com/v1/get_injuries", {"date": day},
                                {"x-api-key": key}, limit)["data"]
@@ -185,6 +212,8 @@ def scheduled(root, deadline):
     changes = set()
     credential = load_puckapi_key()
     injury_source = INJURY if credential else PLAYERWON
+    if not credential and store.last_failure(PLAYERWON) in {"http_401", "http_403"}:
+        injury_source = ESPN
     for source in (injury_source, GOALIE):
         key = None
         if monotonic()+10 >= deadline:
@@ -192,11 +221,11 @@ def scheduled(root, deadline):
             continue
         if source == injury_source:
             local = now.astimezone(EAST)
-            if local.date() != date or (local.hour < 12 if source == PLAYERWON else now.hour < 10):
+            if local.date() != date or (local.hour < 12 if source != INJURY else now.hour < 10):
                 continue
             key = credential
-            ttl, maximum = (timedelta(hours=2) if source == PLAYERWON else timedelta(days=1)), 2
-            if source == PLAYERWON:
+            ttl, maximum = (timedelta(hours=2) if source != INJURY else timedelta(days=1)), 2
+            if source != INJURY:
                 # One shared UTC budget can span two US game days. The previous
                 # night's late games must not spend both of today's slots.
                 # Keep the second for the last regular 3h tick before the first
@@ -207,7 +236,8 @@ def scheduled(root, deadline):
                     maximum = 1
         else:
             ttl, maximum = timedelta(hours=2), 8
-        if not store.reserve(source, day, ttl=ttl, daily_limit=maximum):
+        budget = PLAYERWON if source == ESPN else source
+        if not store.reserve(source, day, ttl=ttl, daily_limit=maximum, budget_provider=budget):
             continue
         error = None
         try:
@@ -215,9 +245,9 @@ def scheduled(root, deadline):
             rejected = Counter()
             batch = receipts(rows, board, report, _now(), injury_source=injury_source, rejections=rejected)
             if rejected:
-                result["playerwon_rejections"] = dict(sorted(rejected.items()))
+                result[source+"_rejections"] = dict(sorted(rejected.items()))
             if not batch:
-                if source == PLAYERWON:
+                if source in (PLAYERWON, ESPN):
                     raise PlayerWONError(rejected.most_common(1)[0][0] if rejected else "no_pregame_games")
                 raise ValueError("no matching reports")
             append_bounded_observation_batch(path, batch, max_new_payload_bytes=131072)
@@ -226,6 +256,8 @@ def scheduled(root, deadline):
                 values = r["payload"]["values"]
                 if source == GOALIE:
                     result["keepers"] += sum(v is not None for v in values)
+                elif source == ESPN:
+                    result["listed"] += sum(values)
                 else:
                     result["listed"] += sum(len(v) for v in values)
                 if source == injury_source or any(values):

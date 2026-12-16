@@ -343,3 +343,99 @@ def test_only_regular_service_modes(monkeypatch, tmp_path):
     monkeypatch.delenv("INVOCATION_ID")
     assert app.main([]) == 0
     assert calls == [tmp_path, tmp_path]
+
+
+def espn_injuries():
+    def team(team_id, name, status, person):
+        return dict(id=str(team_id), displayName=name, injuries=[dict(
+            status=status, date=(NOW-timedelta(days=1)).isoformat(), athlete=dict(id=str(person)),
+            longComment="Private", details=dict(type="History"))])
+    return {"injuries": [team(11, "New Jersey Devils", "Out", 17),
+                          team(10, "Montreal Canadiens", "Day-To-Day", 18)]}
+
+
+def test_denial_switches_only_at_next_regular_slot_and_preserves_budget(owner, monkeypatch):
+    import nhl_feed
+    from nhl_comparison import _receipts, _side
+    from context_sources.nhl_reports import selected
+    from scanners.completed_history import CompletedHistoryStore
+    from email.utils import format_datetime
+    monkeypatch.delenv("PUCKAPI_KEY")
+    calls = transport(monkeypatch)
+    gets = []
+    first = NOW.replace(hour=16, minute=15)
+    monkeypatch.setattr(nhl_feed, "_now", lambda: first)
+
+    def send(url, **kw):
+        gets.append(url)
+        if len(gets) == 1:
+            return Response(url, {}, status=403)
+        assert url == "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/injuries"
+        assert len(gets) == 2 and kw["stream"] and kw["allow_redirects"] is False
+        response = Response(url, espn_injuries())
+        response.headers = {"Date": format_datetime(nhl_feed._now(), usegmt=True)}
+        return response
+
+    monkeypatch.setattr(requests, "get", send)
+    assert nhl_feed.scheduled(owner.parent, monotonic()+120)["issues"]["playerwon"] == "http_403"
+    assert len(gets) == 1
+    for hour in (19, 22):
+        monkeypatch.setattr(nhl_feed, "_now", lambda: NOW.replace(hour=hour, minute=15))
+        result = nhl_feed.scheduled(owner.parent, monotonic()+120)
+    assert len(gets) == 2 and len(calls) == 9
+    assert result["received"]["espn-nhl"] == 1 and result["listed"] == 1
+    at = nhl_feed._now()
+    store = CompletedHistoryStore(owner.parent/"sports_completed_history.db", clock=lambda: at)
+    assert not store.reserve("playerwon", "x", ttl=timedelta(hours=2), daily_limit=2)
+    rows = _receipts(owner.parent/"context_models.db", ["2026020001"], at+timedelta(minutes=1))["2026020001"]
+    assert "Private" not in str(rows) and "History" not in str(rows)
+    target = dict(provider_event_id="2026020001", home_team_id="1", away_team_id="8")
+    assert "espn-nhl" not in selected(rows, target, at, OVERNIGHT)
+    cur = selected(rows, target, at+timedelta(minutes=1), OVERNIGHT)
+    assert _side("1", [], cur, OVERNIGHT)["espn_out_count"] == 1
+    assert _side("8", [], cur, OVERNIGHT)["espn_out_count"] == 0
+    assert _side("1", [], cur, OVERNIGHT)["listed_out_share"] is None
+
+
+@pytest.mark.parametrize("problem", ["absent", "other", "empty", "status", "duplicate", "future",
+                                    "old", "blocked", "no_clock", "cache", "future_clock"])
+def test_espn_unusable_never_means_no_injuries(owner, monkeypatch, problem):
+    import nhl_feed
+    from scanners.completed_history import CompletedHistoryStore
+    from email.utils import format_datetime
+    monkeypatch.delenv("PUCKAPI_KEY")
+    transport(monkeypatch)
+    store = CompletedHistoryStore(owner.parent/"sports_completed_history.db", clock=lambda: NOW-timedelta(days=1))
+    store.reserve("playerwon", "2026-10-15", ttl=timedelta(hours=2), daily_limit=2)
+    store.record("playerwon", "2026-10-15", (), error="http_403")
+    doc = espn_injuries()
+    a, b = doc["injuries"]
+    if problem == "absent":
+        doc["injuries"].pop()
+    if problem == "other":
+        a["displayName"] = "Ottawa Senators"
+    if problem == "empty":
+        a["injuries"] = []
+    if problem == "status":
+        a["injuries"][0]["status"] = "Private"
+    if problem == "duplicate":
+        b["injuries"][0]["athlete"]["id"] = "17"
+    if problem == "future":
+        a["injuries"][0]["date"] = (NOW+timedelta(days=1)).isoformat()
+    seen = []
+
+    def get(url, **kw):
+        seen.append(url)
+        resp = Response(url, doc, status=403 if problem == "blocked" else 200)
+        date = NOW-timedelta(days=1) if problem == "old" else NOW
+        if problem == "future_clock":
+            date = NOW+timedelta(hours=1)
+        resp.headers = {} if problem == "no_clock" else {"Date": format_datetime(date, usegmt=True)}
+        if problem == "cache":
+            resp.headers["Age"] = "86400"
+        return resp
+
+    monkeypatch.setattr(requests, "get", get)
+    result = nhl_feed.scheduled(owner.parent, monotonic()+120)
+    assert len(seen) == 1 and result["keepers"] == 1 and "espn-nhl" in result["issues"]
+    assert "espn-nhl" not in result["received"] and "Private" not in str(result)
