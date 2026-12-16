@@ -214,6 +214,11 @@ def scheduled(root, deadline):
     injury_source = INJURY if credential else PLAYERWON
     if not credential and store.last_failure(PLAYERWON) in {"http_401", "http_403"}:
         injury_source = ESPN
+    # Both existing pools need their last slot on the last regular 3h tick
+    # before the earliest game or budget reset. No extra call or retry.
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    first = min(utc_time(r["scheduled_start"]) for r in rows)
+    protect_last = date < now.date() or min(first, midnight) - now > timedelta(hours=3, minutes=15)
     for source in (injury_source, GOALIE):
         key = None
         if monotonic()+10 >= deadline:
@@ -225,17 +230,10 @@ def scheduled(root, deadline):
                 continue
             key = credential
             ttl, maximum = (timedelta(hours=2) if source != INJURY else timedelta(days=1)), 2
-            if source != INJURY:
-                # One shared UTC budget can span two US game days. The previous
-                # night's late games must not spend both of today's slots.
-                # Keep the second for the last regular 3h tick before the first
-                # puck drop or UTC reset, allowing the 12-minute job to finish.
-                midnight = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-                first = min(utc_time(r["scheduled_start"]) for r in rows)
-                if date < now.date() or min(first, midnight) - now > timedelta(hours=3, minutes=15):
-                    maximum = 1
+            if source != INJURY and protect_last:
+                maximum = 1
         else:
-            ttl, maximum = timedelta(hours=2), 8
+            ttl, maximum = timedelta(hours=2), 7 if protect_last else 8
         budget = PLAYERWON if source == ESPN else source
         if not store.reserve(source, day, ttl=ttl, daily_limit=maximum, budget_provider=budget):
             continue
@@ -277,7 +275,11 @@ def scheduled(root, deadline):
         try:
             status = reconsider(root, game, _now(), context_path=path)
             result["recorded"] += status["recorded"]
-            if "facts" not in status:
+            if "recorded_v4" in status:
+                result["recorded_v4"] = result.get("recorded_v4", 0)+status["recorded_v4"]
+            if status.get("reason") == "new_team_result":
+                result["awaiting_team_refresh"] = result.get("awaiting_team_refresh", 0)+1
+            elif "facts" not in status:
                 result["unmatched"] = result.get("unmatched", 0)+1
         except Exception as exc:
             result["issues"]["replay"] = type(exc).__name__

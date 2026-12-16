@@ -184,6 +184,7 @@ def test_confirmation_after_daily_fit_reuses_exact_original_without_new_games(tm
     monkeypatch.setattr(nhl_trial_log, "_now", lambda: clock)
     status = reconsider(tmp_path, future["id"], clock)
     assert status["recorded"] == 1
+    assert status["recorded_v4"] == 1
     if auto:
         assert status["facts"]["away"]["listed_out_share"] == pytest.approx(1/18)
         assert status["facts"]["away"]["out_share"] is None
@@ -191,6 +192,12 @@ def test_confirmation_after_daily_fit_reuses_exact_original_without_new_games(tm
         assert status["facts"]["away"]["out_share"] == pytest.approx(1/18)
     assert status["facts"]["away"]["starter_save_rate"] == .9
     assert coverage(tmp_path, clock)["recorded"] == 1
+    # A late score/retraction after the published fit cannot be silently
+    # skipped when the next roster arrives. Only the owner refreshes both sides.
+    change = dict(prior, event_id="2026020202", provider_event_id="2026020202",
+                  start_time=(NOW-timedelta(hours=2)).isoformat())
+    CompletedHistoryStore(existing, clock=lambda: NOW+timedelta(hours=1)).record("NHL", "intervening", [change])
+    assert reconsider(tmp_path, future["id"], clock) == {"recorded": 0, "reason": "new_team_result"}
     assert reconsider(tmp_path, future["id"], tipoff)["recorded"] == 0
     assert filename.read_bytes() == old
 
@@ -210,3 +217,33 @@ def test_impossible_ot_correction_suspends_credit_until_next_valid_revision(tmp_
         store = CompletedHistoryStore(tmp_path/"sports_completed_history.db", clock=lambda: when)
         store.record("NHL", "corrected", parse_nhl_results(page))
         assert coverage(tmp_path, when)["paired"] == expected
+
+
+@pytest.mark.parametrize("damage", ["none", "bad_form", "bad_starter", "partial", "bad_version", "wrong_base"])
+def test_v4_pairs_stay_separate_and_validate_fitted_feature_contract(tmp_path, document, damage):
+    from nhl_context_fit import VERSION, CORE, KEEPER
+    from nhl_trial_log import capture, coverage
+    entry = document["nhl_context_capture"]["comparison"]["2026020001"]
+    home = dict(form5=-.2, starts_72h=2, back_to_back=1,
+                starter_save_rate=.85, starter_seconds_72h=3000)
+    away = dict(form5=.1, starts_72h=1, back_to_back=0,
+                starter_save_rate=.92, starter_seconds_72h=0)
+    fit = {k: deepcopy(entry[k]) for k in ("base", "p_home", "p_away", "training_games", "log_odds_changes")}
+    fit["log_odds_changes"] = {k: fit["log_odds_changes"].get(k, .0) for k in CORE+KEEPER}
+    v4 = entry["context_v4"] = {"version": VERSION, "used_for_tips": False,
+                                "facts": dict(home=home, away=away), "fits": [fit]}
+    if damage == "bad_form":
+        home["form5"] = -1.1
+    elif damage == "bad_starter":
+        away["starter_save_rate"] = None
+    elif damage == "partial":
+        fit["log_odds_changes"].pop("starter_save_rate")
+    elif damage == "bad_version":
+        v4["version"] = entry["version"]
+    elif damage == "wrong_base":
+        fit["base"] = .1
+    capture(document, tmp_path, NOW)
+    when = finish(tmp_path)
+    assert coverage(tmp_path, when)["paired"] == 1
+    assert coverage(tmp_path, when, version=VERSION)["paired"] == int(damage == "none")
+    assert capture(document, tmp_path, NOW)["recorded"] == 0
