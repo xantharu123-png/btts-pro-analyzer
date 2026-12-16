@@ -159,6 +159,7 @@ def test_unvalidated_transfer_is_comparison_only_after_view_and_price_filters(mo
     rows = [(html, context) for html, _, context in recording.markdown_calls if 'class="rb-row wf-rb-row"' in html]
     assert len(rows) == 1
     assert ('expander', 'Modellvergleich (1)') in rows[0][1]
+    assert not any('data-event-lead' in html for html, _, _ in recording.markdown_calls)
     assert 'data-featured="true"' not in rows[0][0]
     assert bookmarks == []
     assert any('Kein Haupttipp' in html and competition in html and not any(kind == 'expander' for kind, _ in context)
@@ -216,6 +217,7 @@ def test_stylesheet_gives_the_wettfinder_list_the_risikobet_row_rules(monkeypatc
     # RisikoBet keeps its own rules; the Wettfinder list gets the same ones under its keys.
     assert '.st-key-riskobet_page .rb-row {' in css
     assert '.st-key-wettfinder_v2_additional .rb-row {' in css
+    assert '.st-key-wettfinder_v2_additional .wf-rb-row[data-event-lead="true"]' in css
     assert '[class*="st-key-wettfinder_game_row_"]' in css
     assert css.index('.st-key-wettfinder_v2_additional .rb-row {') < css.index('</style>')
 

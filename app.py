@@ -437,6 +437,13 @@ _WETTFINDER_RISK_ROW_EXTRA = """
             grid-template-columns: repeat(2, minmax(0, 1fr));
         }
 
+        .st-key-wettfinder_v2_additional .wf-rb-row[data-event-lead="true"] {
+            background-color: #eaf6ee;
+            border-radius: 8px;
+            padding: 0.75rem;
+            box-sizing: border-box;
+        }
+
         .st-key-wettfinder_v2_additional .rb-row-reasons {
             grid-column: 1 / -1;
         }
@@ -4888,12 +4895,13 @@ def _render_wettfinder_game(group, row_by_key, featured_keys, *, compound_record
     """Render a proved model revision separately from unvalidated transfers."""
     suffix = _wettfinder_game_key(group).removeprefix('wettfinder_v2_game_')
 
-    def render_market(card, *, comparison=False):
+    def render_market(card, *, comparison=False, event_lead=False):
         signal, card = row_by_key[card.key]
         with st.container(key=f'wettfinder_v2_game_market_{card.manual_quote_key}'):
             st.markdown(render_wettfinder_row_html(
                 card, competition=getattr(signal, 'competition', None) or card.competition,
                 featured=not comparison and card.key in featured_keys, show_context=comparison,
+                event_lead=event_lead,
             ), unsafe_allow_html=True)
             if signal is not None and not card.display_only and not comparison:
                 render_tip_bookmark(
@@ -4926,7 +4934,7 @@ def _render_wettfinder_game(group, row_by_key, featured_keys, *, compound_record
     first, *alternatives = (card for card in group.cards if not card.unvalidated_league_transfer)
     display_lead = group.visible_lead if group.lead is not None else first
     with st.container(key=f'wettfinder_game_row_{suffix}'):
-        render_market(first)
+        render_market(first, event_lead=group.visible_lead is not None and first.key == group.visible_lead.key)
         if alternatives:
             with st.expander(f'Weitere Tipps ({len(alternatives)})', expanded=False,
                              key=f'wettfinder_game_alternatives_{suffix}'):
