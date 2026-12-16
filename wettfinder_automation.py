@@ -4444,6 +4444,14 @@ def run_wettfinder(
         {"form_comparison_capture": form_comparison_pairs.append}
         if production_state and not force_football and football_scanner is None else {}
     )
+    away_study = None
+    if form_comparison_options and due.due:
+        try:
+            from football_away_shadow import Collector
+            away_study = Collector(form_comparison_pairs)
+            form_comparison_options["form_comparison_capture"] = away_study
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Away study unavailable: %s", type(exc).__name__)
 
     if force_football or due.due:
         try:
@@ -5742,6 +5750,13 @@ def run_wettfinder(
     if receipt_failures:
         _log_held_receipts_failure(receipt_failures[0], 'failed_raised')
         raise receipt_failures[0]
+    if away_study is not None:
+        try:
+            counts = away_study.publish(Path(state_path).parent,
+                                        lambda: current if fixed_now else _utc(runtime_clock()))
+            print(json.dumps({"diagnostic": "away_goal_shadow", **counts}), file=sys.stderr, flush=True)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Away study unavailable: %s", type(exc).__name__)
     return document
 
 

@@ -53,6 +53,9 @@ jobs:
           tests/test_football_joint_calibration.py
           tests/test_football_form_comparison.py
           tests/test_football_form_comparison_capture.py
+          tests/test_football_away_zero.py
+          tests/test_football_away_opponents.py
+          tests/test_football_away_shadow.py
           tests/test_football_double_chance_basis.py
           tests/test_wettfinder_double_chance_ui.py
           tests/test_catalog_statistical_selection.py

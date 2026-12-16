@@ -21,6 +21,14 @@ def pair(kickoff, captured):
 
 @pytest.mark.parametrize("forced", [False, True])
 def test_regular_today_scan_writes_study_without_adding_forecasts(tmp_path, monkeypatch, forced):
+    import football_away_shadow
+    shadow_calls = []
+
+    def after_publication(self, root, clock):
+        shadow_calls.append((root, state.is_file(), clock()))
+        raise ValueError("measurement failure cannot block the actual forecasts")
+
+    monkeypatch.setattr(football_away_shadow.Collector, "publish", after_publication)
     state = tmp_path / "wettfinder_latest.json"
     monkeypatch.setattr(worker, "STATE_PATH", state)
     monkeypatch.setattr(forecast_evidence, "_now", lambda: NOW)
@@ -42,6 +50,7 @@ def test_regular_today_scan_writes_study_without_adding_forecasts(tmp_path, monk
         evidence_db_path=tmp_path / "evidence.db", evidence_settlement_runner=lambda **_kwargs: {})
 
     assert calls == [(TODAY, not forced), (TOMORROW, False)]
+    assert shadow_calls == ([] if forced else [(tmp_path, True, NOW)])
     assert {row["fixture_id"] for row in result["model_candidates"]} == {1, 2}
     report = tmp_path / "football_form_comparison_latest.json"
     if forced:

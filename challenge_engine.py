@@ -2989,7 +2989,7 @@ def _fixture_identity(fixture: dict[str, Any]) -> Optional[dict[str, Any]]:
     }
 
 
-def _capture_form_comparison(callback, fixture, identity, model, *, model_scope, basis_version):
+def _capture_form_comparison(callback, fixture, identity, model, *, model_scope, basis_version, history=()):
     """Observe active/season 1X2 from this calculation, not a second model pass."""
     if (basis_version != CHALLENGE_PREDICTION_VERSION or model.get("goal_model") != PRODUCTION_GOAL_MODEL
             or model_scope == MODEL_SCOPE_SENIOR_NATIONAL or "national_samples" in model
@@ -3028,11 +3028,14 @@ def _capture_form_comparison(callback, fixture, identity, model, *, model_scope,
     captured_at = datetime.now(timezone.utc)
     if captured_at >= kickoff:
         return
-    callback({"fixture_id": identity["fixture_id"], "league_id": identity["league_id"],
+    pair = {"fixture_id": identity["fixture_id"], "league_id": identity["league_id"],
               "home_id": identity["home_team_id"], "away_id": identity["away_team_id"],
               "kickoff": identity["kickoff"], "captured_at": captured_at.isoformat(),
               "model_version": basis_version, "model_scope": model_scope,
-              "with_form": with_form, "without_form": without_form})
+              "with_form": with_form, "without_form": without_form}
+    callback(pair)
+    if hasattr(type(callback), "observe_goal_law"):
+        callback.observe_goal_law(pair, fixture, history, goals_capture["active"]["effective_cells"])
 
 
 def _capture_supplemental_goals(callback, fixture, identity, model, *, model_scope, basis_version):
@@ -3140,7 +3143,7 @@ def build_fixture_candidates(
     if form_comparison_capture is not None and goal_model == PRODUCTION_GOAL_MODEL:
         try:
             _capture_form_comparison(form_comparison_capture, fixture, identity, model,
-                                     model_scope=model_scope, basis_version=basis_version)
+                                     model_scope=model_scope, basis_version=basis_version, history=league_history)
         except Exception as exc:
             logging.getLogger(__name__).warning("Football form comparison capture failed (%s)", type(exc).__name__)
 
