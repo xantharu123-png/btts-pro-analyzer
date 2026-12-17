@@ -19,14 +19,14 @@ from context_models.ice_hockey import _selection
 from context_observations import _SELECT, _decode_receipt
 from context_sources.nhl import validate_nhl_boxscore_receipt
 from context_sources.nhl_capture import _candidate, _matches
-from context_sources.nhl_reports import ESPN, GOALIE, INJURY, PLAYERWON, selected as reported_personnel
+from context_sources.nhl_reports import ESPN, GOALIE, INJURY, NIGHTLY, PLAYERWON, selected as reported_personnel
 from scanners.completed_history import utc_time
 import nhl_context_fit as contextual
 from sports_prematch import MIN_TRAINING_GAMES, RIDGE_PSEUDO_GAMES, _predict
 
 VERSION = "nhl-context-comparison-v3"
 FACTORS = ("starts_72h", "save_rate", "rotation_share", "starter_save_rate", "starter_seconds_72h",
-           "out_share", "listed_out_share", "reported_absence_share", "espn_out_count")
+           "out_share", "listed_out_share", "reported_absence_share", "espn_out_count", "nightly_out_count")
 
 
 def _number(row, key):
@@ -164,6 +164,7 @@ def _side(team, prior, current, start, *, personnel=None):
     load = sum(0 < (start - t).total_seconds() <= 72*3600 for t, _ in prior)
     result = dict.fromkeys(FACTORS)
     result["espn_out_count"] = current.get(ESPN, {}).get(native)
+    result["nightly_out_count"] = current.get(NIGHTLY, {}).get(native)
     result["starts_72h"] = load if prior else None
     if not prior or prior[-1][1] is None:
         return result

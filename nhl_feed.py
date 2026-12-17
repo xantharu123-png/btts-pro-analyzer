@@ -14,7 +14,8 @@ import requests
 
 from config_loader import load_puckapi_key
 from context_observations import append_bounded_observation_batch
-from context_sources.nhl_reports import EAST, ESPN, GOALIE, INJURY, PLAYERWON, PlayerWONError, receipts
+from context_sources.nhl_nightly import URL as NIGHTLY_URL, parse_bulletin as _nightly_rows
+from context_sources.nhl_reports import COUNTS, EAST, ESPN, GOALIE, INJURY, NIGHTLY, PLAYERWON, PlayerWONError, receipts
 from nhl_personnel import _strict
 from scanners.completed_history import CompletedHistoryStore, utc_time
 from team_sport_forecasts import SOURCE, valid_research_row
@@ -71,8 +72,8 @@ def _board(day, deadline):
     return call(2, "tools/call", dict(name="get_starting_goalies", arguments={"date": day}))["structuredContent"]
 
 
-def _espn_report(deadline):
-    url = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/injuries"
+def _public_report(source, deadline):
+    url = NIGHTLY_URL if source == NIGHTLY else "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/injuries"
     response = requests.get(url, timeout=(3, 5), allow_redirects=False, stream=True)
     try:
         if response.status_code != 200:
@@ -90,6 +91,14 @@ def _espn_report(deadline):
             if monotonic() >= deadline or len(data)+len(part) > 2097152:
                 raise PlayerWONError("response_bound")
             data.extend(part)
+        if source == NIGHTLY:
+            if (response.headers.get("Content-Type", "").split(";")[0].lower() != "text/html"
+                    or _now()-stamp >= timedelta(hours=3)):
+                raise PlayerWONError("report_envelope")
+            report = _nightly_rows(data.decode("utf-8-sig"), _now())
+            if report["issued"] > stamp:
+                raise PlayerWONError("report_clock")
+            return report
         return {"issued": stamp, "data": json.loads(data, object_pairs_hook=_strict)}
     finally:
         response.close()
@@ -160,8 +169,8 @@ def _fetch(source, day, key, deadline):
                 answer.set_result((_board(day, limit), None))
             elif source == PLAYERWON:
                 answer.set_result((None, _availability(day, limit)))
-            elif source == ESPN:
-                answer.set_result((None, _espn_report(limit)))
+            elif source in COUNTS:
+                answer.set_result((None, _public_report(source, limit)))
             else:
                 report = _post("https://mcp.puckapi.com/v1/get_injuries", {"date": day},
                                {"x-api-key": key}, limit)["data"]
@@ -213,7 +222,7 @@ def scheduled(root, deadline):
     credential = load_puckapi_key()
     injury_source = INJURY if credential else PLAYERWON
     if not credential and store.last_failure(PLAYERWON) in {"http_401", "http_403"}:
-        injury_source = ESPN
+        injury_source = NIGHTLY if store.last_failure(ESPN) in {"http_401", "http_403"} else ESPN
     # Both existing pools need their last slot on the last regular 3h tick
     # before the earliest game or budget reset. No extra call or retry.
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
@@ -234,7 +243,7 @@ def scheduled(root, deadline):
                 maximum = 1
         else:
             ttl, maximum = timedelta(hours=2), 7 if protect_last else 8
-        budget = PLAYERWON if source == ESPN else source
+        budget = PLAYERWON if source in COUNTS else source
         if not store.reserve(source, day, ttl=ttl, daily_limit=maximum, budget_provider=budget):
             continue
         error = None
@@ -245,7 +254,7 @@ def scheduled(root, deadline):
             if rejected:
                 result[source+"_rejections"] = dict(sorted(rejected.items()))
             if not batch:
-                if source in (PLAYERWON, ESPN):
+                if source in (PLAYERWON, *COUNTS):
                     raise PlayerWONError(rejected.most_common(1)[0][0] if rejected else "no_pregame_games")
                 raise ValueError("no matching reports")
             append_bounded_observation_batch(path, batch, max_new_payload_bytes=131072)
@@ -254,7 +263,7 @@ def scheduled(root, deadline):
                 values = r["payload"]["values"]
                 if source == GOALIE:
                     result["keepers"] += sum(v is not None for v in values)
-                elif source == ESPN:
+                elif source in COUNTS:
                     result["listed"] += sum(values)
                 else:
                     result["listed"] += sum(len(v) for v in values)

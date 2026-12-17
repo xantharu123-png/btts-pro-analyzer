@@ -8,7 +8,7 @@ from sports_prematch import MIN_TRAINING_GAMES
 VERSION = "nhl-form-load-personnel-v4"
 CORE = ("form5", "starts_72h", "back_to_back")
 KEEPER = ("starter_save_rate", "starter_seconds_72h")
-OUT = ("espn_out_count", "listed_out_share", "reported_absence_share", "out_share")
+OUT = ("espn_out_count", "listed_out_share", "reported_absence_share", "out_share", "nightly_out_count")
 # Report sources have different semantics and cannot be summed or interchanged.
 GROUPS = tuple(CORE + goalie + injury for goalie in ((), KEEPER)
                for injury in ((), *((key,) for key in OUT)))
@@ -63,9 +63,10 @@ def valid(key, value):
         return False
     if key == "form5":
         return -1 <= value <= 1
-    if key in ("starts_72h", "back_to_back", "espn_out_count"):
-        return type(value) is int and 0 <= value <= {"starts_72h": 4, "back_to_back": 1,
-                                                     "espn_out_count": 60}[key]
+    if key in ("espn_out_count", "nightly_out_count"):
+        return type(value) is int and 0 <= value <= 60
+    if key in ("starts_72h", "back_to_back"):
+        return type(value) is int and 0 <= value <= {"starts_72h": 4, "back_to_back": 1}[key]
     if key == "starter_seconds_72h":
         return type(value) is int and value >= 0
     return key in KEEPER + OUT and 0 <= value <= 1

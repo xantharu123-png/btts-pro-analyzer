@@ -5,6 +5,7 @@ from datetime import timedelta
 import json
 import logging
 import re
+import sqlite3
 from time import monotonic
 
 import requests
@@ -97,8 +98,12 @@ def parse(doc, day, received, *, rejected=None):
     if doc.get("stale") is not False:
         raise _SlateError("slate_stale")
     stamp = utc_time(doc.get("generated_at"))
-    if not stamp or not received-timedelta(days=1) < stamp <= received:
+    if not stamp:
         raise _SlateError("slate_clock")
+    if stamp <= received-timedelta(days=1):
+        raise _SlateError("slate_clock_expired")
+    if stamp > received:
+        raise _SlateError("slate_clock_future")
     games = doc.get("games")
     if (type(games) is not list or len(games) > 30 or type(doc.get("count")) is not int
             or doc["count"] != len(games)):
@@ -143,14 +148,50 @@ def previous_fixtures(rows):
         if not isinstance(row, dict) or row.get("fixture_source") != PROVIDER or not valid_research_row(row):
             continue
         snapshot = row["team_sport_snapshot"]
-        f = snapshot["team_sport_forecast"]
         if snapshot["snapshot_id"] in seen:
             continue
         seen.add(snapshot["snapshot_id"])
-        yield dict(provider=f["provider"], game_id=f["provider_event_id"], provider_event_id=f["provider_event_id"],
-                   sport=snapshot["sport"], league=snapshot["competition"], competition=snapshot["competition"],
-                   home_team=f["home"], away_team=f["away"], home_team_id=f["home_id"], away_team_id=f["away_id"],
-                   start_time=snapshot["starts_at"], source_observed_at=snapshot["modeled_at"])
+        yield _fixture(snapshot)
+
+
+def _fixture(snapshot):
+    f = snapshot["team_sport_forecast"]
+    return dict(provider=f["provider"], game_id=f["provider_event_id"], provider_event_id=f["provider_event_id"],
+                sport=snapshot["sport"], league=snapshot["competition"], competition=snapshot["competition"],
+                home_team=f["home"], away_team=f["away"], home_team_id=f["home_id"], away_team_id=f["away_id"],
+                start_time=snapshot["starts_at"], source_observed_at=snapshot["modeled_at"])
+
+
+def _archived_fixtures(path, now):
+    """Recover identities after the daily card rotates, never scores or model inputs."""
+    if path is None or not path.is_file():
+        return ()
+    from riskobet_automation import snapshot_from_dict
+    from riskobet_store import RiskBetStore
+    # At most three days before tip-off plus three days for a late result.
+    since = (now-timedelta(days=6)).isoformat()
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=2)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA query_only=ON")
+        db.execute("PRAGMA trusted_schema=OFF")
+        rows = db.execute("""
+            SELECT s.*, r.completed_at AS run_end FROM snapshots s
+            JOIN run_snapshots rs USING(snapshot_id) JOIN runs r USING(run_id)
+            WHERE s.sport='basketball' AND s.modeled_at BETWEEN ? AND ?
+              AND r.status IN ('COMPLETE','PARTIAL') LIMIT 513
+        """, (since, now.isoformat())).fetchall()
+    if len(rows) > 512:
+        raise _SlateError("archive_bound")
+    fixtures = []
+    for row in rows:
+        payload = RiskBetStore._verified_snapshot_row(row)
+        if payload.get("competition") != "NBA" or not payload.get("team_sport_forecast"):
+            continue
+        snapshot = snapshot_from_dict(payload)
+        completed = utc_time(row["run_end"])
+        if completed and snapshot.modeled_at <= completed < snapshot.starts_at and completed <= now:
+            fixtures.append(_fixture(payload))
+    return fixtures
 
 
 def _observed(events, now):
@@ -297,8 +338,9 @@ def _training_view(rows):
 
 class ScheduledNBA:
     """Single regular discovery owner shared by both Zürich day windows."""
-    def __init__(self, target, store, *, previous_events=()):
+    def __init__(self, target, store, *, previous_events=(), archive_path=None):
         self.target, self.store = target, store
+        self.archive_path = archive_path
         self.previous_events = tuple(previous_events)
         self.events, self.errors = [], {}
         self.started = False
@@ -307,6 +349,14 @@ class ScheduledNBA:
         if self.started:
             return
         self.started = True
+        try:
+            archived = _archived_fixtures(self.archive_path, self.store.clock())
+        except (sqlite3.Error, OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
+            self.errors["archive"] = type(exc).__name__
+            logging.getLogger(__name__).warning("NBA-Slate archive: %s", type(exc).__name__)
+            archived = ()
+        bindings = _remember(self.store, (*self.previous_events, *archived))
+        slate_blocked = False
         # Replace only the fourth slot if we have an outstanding, previously
         # modelled fixture. Never request an independent per-game follow-up.
         seen = []
@@ -314,13 +364,16 @@ class ScheduledNBA:
             day = (self.target+timedelta(days=delta)).strftime("%Y%m%d")
             independent = False
             if delta == -2:
-                bindings = _remember(self.store, (*self.previous_events, *self.events))
+                if self.events:
+                    bindings = _remember(self.store, self.events)
                 existing = self.store.read((PROVIDER,), self.target-timedelta(days=4), self.target,
                                            include_retracted=True)
                 known = [*existing, *seen]
                 independent = bool(_pending(bindings, known, self.store.clock()))
                 if independent:
                     day = "nba.com-"+day
+            if slate_blocked and not independent:
+                continue
             if not self.store.reserve(PROVIDER, day, ttl=timedelta(hours=12), daily_limit=4):
                 self.errors[day] = "day budget"
                 continue
@@ -349,7 +402,8 @@ class ScheduledNBA:
                 self.errors[day] = error
                 logging.getLogger(__name__).warning("NBA-Slate %s: %s", day, error)
                 if error in {"HTTP 401", "HTTP 403", "HTTP 429"}:
-                    break
+                    # Stop this host, not the independent result slot.
+                    slate_blocked = True
         counts = Counter(e["game_id"] for e in self.events)
         if any(n > 1 for n in counts.values()):
             self.errors["moved"] = "ambiguous event"
