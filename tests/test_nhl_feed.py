@@ -456,3 +456,102 @@ def test_espn_unusable_never_means_no_injuries(owner, monkeypatch, problem):
     result = nhl_feed.scheduled(owner.parent, monotonic()+120)
     assert len(seen) == 1 and result["keepers"] == 1 and "espn-nhl" in result["issues"]
     assert "espn-nhl" not in result["received"] and "Private" not in str(result)
+
+
+def nightly_html():
+    from context_sources.nhl_reports import _CLUBS
+    parts = ["<html><body>All 32 teams · checked Oct 16, 3:45 PM ET",
+             "<h1>NHL injury report</h1><p>3 players on the report right now.</p>",
+             "<h2>On and off</h2><div>Off report</div><span>IR</span><h2>Atlantic</h2>"]
+    for code, (_, name) in _CLUBS.items():
+        parts.append("<h2><a>"+name.replace("Montreal", "Montréal")+"</a></h2>")
+        if code == "NJD":
+            parts.append("<div>3 out · <a>lines</a></div>")
+            for i, status in enumerate(("Out", "IR", "Day-to-day")):
+                parts.append(f"<div><a>Private player {i}</a><span>{status}</span></div>"
+                             "<div>Defense · Undisclosed</div><p>Latest note · Oct 14</p>")
+        else:
+            parts.append("<div>healthy · <a>lines</a></div>")
+    return "".join(parts)+"<h2>Quick answers</h2><script>Out</script></body></html>"
+
+
+def test_nightly_replaces_denied_sources_without_new_budget(owner, monkeypatch):
+    import nhl_feed
+    from context_sources.nhl_reports import selected
+    from nhl_comparison import _receipts, _side
+    from scanners.completed_history import CompletedHistoryStore
+    from email.utils import format_datetime
+    monkeypatch.delenv("PUCKAPI_KEY")
+    transport(monkeypatch)
+    now = NOW.replace(hour=22)
+    monkeypatch.setattr(nhl_feed, "_now", lambda: now)
+    store = CompletedHistoryStore(owner.parent/"sports_completed_history.db", clock=lambda: NOW)
+    for source in ("playerwon", "espn-nhl"):
+        store.reserve(source, "2026-10-15", ttl=timedelta(hours=2), daily_limit=2)
+        store.record(source, "2026-10-15", (), error="http_403")
+    gets = []
+
+    def get(url, **kw):
+        gets.append(url)
+        assert kw["stream"] and not kw["allow_redirects"] and "params" not in kw
+        response = Response(url, {}, chunks=[nightly_html().encode()])
+        response.headers = {"Date": format_datetime(now, usegmt=True), "Content-Type": "text/html"}
+        return response
+
+    monkeypatch.setattr(requests, "get", get)
+    result = nhl_feed.scheduled(owner.parent, monotonic()+120)
+    nhl_feed.scheduled(owner.parent, monotonic()+120)
+    assert gets == ["https://pucknightly.com/injuries"]
+    assert result["received"]["puck-nightly"] == 1
+    assert result["listed"] == 2 and result["keepers"] == 1
+    assert not store.reserve("playerwon", "next", ttl=timedelta(hours=2), daily_limit=2)
+    after = now+timedelta(minutes=1)
+    rows = _receipts(owner.parent/"context_models.db", ["2026020001"], after)["2026020001"]
+    assert "Private" not in str(rows) and "Undisclosed" not in str(rows)
+    target = dict(provider_event_id="2026020001", home_team_id="1", away_team_id="8")
+    cur = selected(rows, target, after, OVERNIGHT)
+    assert _side("1", [], cur, OVERNIGHT)["nightly_out_count"] == 2
+    assert _side("8", [], cur, OVERNIGHT)["nightly_out_count"] == 0
+    assert _side("1", [], cur, OVERNIGHT)["espn_out_count"] is None
+    assert "puck-nightly" not in selected(rows, target, NOW+timedelta(hours=3), OVERNIGHT)
+
+
+@pytest.mark.parametrize("old,new", [
+    ("Oct 16", "Oct 15"), ("3:45 PM", "1:04 PM"), ("3:45 PM", "4:05 PM"),
+    ("3 out", "2 out"), ("3 players", "4 players"), (">IR<", ">Unknown<"),
+    ("New Jersey Devils", "Canadiens"), ("Boston Bruins", "New Jersey Devils"),
+    ("Private player 1", "Private player 0"), ("healthy ·", "unknown ·"),
+    ("NHL injury report", "unavailable"), ("3 out", "healthy"),
+])
+def test_nightly_inconsistent_is_never_treated_as_healthy(old, new):
+    from context_sources.nhl_reports import PlayerWONError
+    from nhl_feed import _nightly_rows
+    with pytest.raises(PlayerWONError):
+        _nightly_rows(nightly_html().replace(old, new), NOW)
+
+
+@pytest.mark.parametrize("fault", ["redirect", "blocked", "cache", "time_order", "partial", "bad_mime", "large"])
+def test_nightly_transport_never_uses_untrusted_bulletin(fault, monkeypatch):
+    import nhl_feed
+    from email.utils import format_datetime
+    monkeypatch.setattr(nhl_feed, "_now", lambda: NOW)
+    calls = []
+
+    def get(url, **kw):
+        calls.append(url)
+        html = nightly_html().encode()
+        if fault == "partial":
+            html = html[:len(html)//2]
+        if fault == "large":
+            html += b" " * 2097152
+        reply = Response(url, {}, chunks=[html], status=403 if fault == "blocked" else 200,
+                         final_url=url+"/wrong" if fault == "redirect" else None)
+        issued = NOW-timedelta(minutes=30 if fault == "time_order" else 0)
+        reply.headers = {"Date": format_datetime(issued, usegmt=True), "Age": "10800" if fault == "cache" else "0",
+                         "Content-Type": "application/json" if fault == "bad_mime" else "text/html; charset=utf-8"}
+        return reply
+
+    monkeypatch.setattr(requests, "get", get)
+    with pytest.raises(nhl_feed.PlayerWONError):
+        nhl_feed._public_report("puck-nightly", monotonic()+10)
+    assert calls == ["https://pucknightly.com/injuries"]

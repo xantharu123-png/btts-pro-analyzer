@@ -60,6 +60,21 @@ def test_absence_not_confused_with_zero_or_suppressed_by_scarce_starter_pairs():
     assert not variants(.6, cases, target)
 
 
+def test_nightly_trials_never_pool_injuries_across_sources():
+    from nhl_context_fit import variants, valid
+    examples = _cases()
+    target = examples[0][2]
+    for _, _, row in examples[:39]:
+        for side in row.values():
+            side["nightly_out_count"] = side.pop("espn_out_count")
+    assert not any("nightly_out_count" in v["log_odds_changes"] for v in variants(.55, examples, target))
+    for _, _, row in examples[39:]:
+        for side in row.values():
+            side["nightly_out_count"] = side.pop("espn_out_count")
+    assert any("nightly_out_count" in v["log_odds_changes"] for v in variants(.55, examples, target))
+    assert not any(valid("nightly_out_count", v) for v in (True, None, .5, -1, 61))
+
+
 def test_daily_and_late_replay_get_causal_form_without_new_request(tmp_path):
     from nhl_comparison import recorder
     from sports_prematch import predict_prematch

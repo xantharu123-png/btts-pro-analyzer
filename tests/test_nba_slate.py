@@ -59,6 +59,60 @@ def test_reject_bad_identity_or_receipt(defect):
         parse(doc, "20261213", NOW)
 
 
+@pytest.mark.parametrize("condition", ["ok", "tampered", "late_run", "expired", "conflict"])
+def test_portland_recovers_only_from_intact_prior_run_within_72_hours(tmp_path, monkeypatch, condition):
+    import sqlite3
+    from riskobet_candidates import adapt_research_matchwinner
+    from riskobet_domain import RiskRunSnapshot, RunStatus
+    from riskobet_store import RiskBetStore
+    from scanners import nba_slate as nba
+    from scanners.completed_history import CompletedHistoryStore
+
+    tip = datetime(2026, 12, 16, 4, tzinfo=timezone.utc)
+    frozen = tip-timedelta(hours=1)
+    observed = tip+timedelta(hours=73 if condition == "expired" else 47)
+    event = dict(binding(), game_id="401910116", provider_event_id="401910116",
+                 home_team="Portland Trail Blazers", home_team_id="POR",
+                 away_team="Denver Nuggets", away_team_id="DEN",
+                 start_time=tip.isoformat(), source_observed_at=frozen.isoformat())
+    snapshot = adapt_research_matchwinner("basketball", event, (), modeled_at=frozen).snapshot
+    db = tmp_path/"riskobet.db"
+    RiskBetStore(db).append_run(RiskRunSnapshot(
+        frozen, tip if condition == "late_run" else frozen+timedelta(seconds=20),
+        RunStatus.PARTIAL, snapshots=(snapshot,), errors=("unrelated",)))
+    if condition == "tampered":
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE snapshots SET content_hash='bad'")
+        conn.close()
+    prior = [] if condition != "conflict" else [dict(event, start_time=(tip+timedelta(hours=1)).isoformat())]
+    calls = []
+
+    def page(url, params, limit):
+        calls.append(url)
+        if url == nba.LEAGUE_URL:
+            # Synthetic score, not a recorded Portland result.
+            return schedule(cdn_game(gameDateTimeUTC=tip.isoformat(),
+                homeTeam=dict(teamId=1610612757, teamTricode="POR", score=110),
+                awayTeam=dict(teamId=1610612743, teamTricode="DEN", score=107)))
+        if len(calls) == 3:
+            raise nba.requests.HTTPError(response=SimpleNamespace(status_code=429))
+        return payload(params["date"], [])
+
+    monkeypatch.setattr(nba, "_json_page", page)
+    store = CompletedHistoryStore(tmp_path/"history.db", clock=lambda: observed)
+    owner = nba.ScheduledNBA(observed.date(), store, previous_events=prior, archive_path=db)
+    owner.load()
+    assert len(calls) <= 4
+    found = owner.history(observed)
+    if condition != "ok":
+        assert not found
+        return
+    assert [r["event_id"] for r in found] == ["401910116"]
+    assert found[0]["source_event_id"] == "0022600512"
+    assert not owner.history(observed-timedelta(seconds=1))
+    assert calls == [nba.URL]*3+[nba.LEAGUE_URL]
+
+
 def test_live_postponed_final_and_withdrawn_are_not_upcoming():
     from scanners.nba_slate import parse
     for state, detail in (("in", "Halftime"), ("pre", "Postponed"), ("post", "Canceled")):
@@ -374,3 +428,49 @@ def test_next_service_can_finish_a_late_game_after_card_disappears(tmp_path, mon
     second.load()
     assert seen == [nba.URL]*7+[nba.LEAGUE_URL]
     assert [r["source_event_id"] for r in second.history(NOW)] == ["0022600512"]
+
+
+@pytest.mark.parametrize("blocked", [401, 403, 429])
+def test_refused_slate_still_settles_frozen_game_once(tmp_path, monkeypatch, blocked):
+    from scanners import nba_slate as nba
+    from scanners.completed_history import CompletedHistoryStore
+    store = CompletedHistoryStore(tmp_path/"history.db", clock=lambda: NOW)
+    calls = []
+
+    def page(url, params, bound):
+        calls.append(url)
+        if url == nba.LEAGUE_URL:
+            return schedule(cdn_game())
+        raise nba.requests.HTTPError(response=SimpleNamespace(status_code=blocked))
+
+    monkeypatch.setattr(nba, "_json_page", page)
+    owner = nba.ScheduledNBA(NOW.date(), store, previous_events=[binding()])
+    owner.load()
+    assert calls == [nba.URL, nba.LEAGUE_URL]
+    assert owner.errors == {"20261213": f"HTTP {blocked}"}
+    assert [(r["event_id"], r["source"]) for r in owner.history(NOW)] == [("401937080", "NBA.com")]
+
+
+def test_interruption_keeps_pregame_game_for_next_day(tmp_path, monkeypatch):
+    from scanners import nba_slate as nba
+    from scanners.completed_history import CompletedHistoryStore
+    day = NOW-timedelta(days=1, hours=1)
+    store = CompletedHistoryStore(tmp_path/"history.db", clock=lambda: day)
+    def denied(*args):
+        raise nba.requests.HTTPError(response=SimpleNamespace(status_code=429))
+    monkeypatch.setattr(nba, "_json_page", denied)
+    nba.ScheduledNBA(day.date(), store, previous_events=[binding()]).load()
+    store.clock = lambda: NOW
+    monkeypatch.setattr(nba, "_json_page", lambda url, params, limit:
+                        schedule(cdn_game()) if url == nba.LEAGUE_URL else payload(params["date"], []))
+    owner = nba.ScheduledNBA(NOW.date(), store)
+    owner.load()
+    assert [r["event_id"] for r in owner.history(NOW)] == ["401937080"]
+
+
+@pytest.mark.parametrize(("delta", "expected"), [(-24, "slate_clock_expired"), (1, "slate_clock_future")])
+def test_clock_rejection_reason_is_safe_and_precise(delta, expected):
+    from scanners.nba_slate import parse
+    doc = dict(payload("20261213", [game()]), generated_at=(NOW+timedelta(hours=delta)).isoformat())
+    with pytest.raises(ValueError, match=f"^{expected}$"):
+        parse(doc, "20261213", NOW)

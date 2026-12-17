@@ -5226,6 +5226,7 @@ def run_wettfinder(
                     from scanners.completed_history import CompletedHistoryStore
                     default_source_kwargs["nba"] = ScheduledNBA(
                         target, CompletedHistoryStore(clock=runtime_clock),
+                        archive_path=resolved_riskobet_db,
                         previous_events=previous_fixtures(previous.get("model_candidates") or ()),
                     )
             if riskobet_history_loaders is not None:
