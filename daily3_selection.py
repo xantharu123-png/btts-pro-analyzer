@@ -20,16 +20,16 @@ from zoneinfo import ZoneInfo
 from betting_math import MINIMUM_RECOMMENDED_DECIMAL_ODDS
 from challenge_engine import MARKET_BY_KEY
 from daily3_identity import event_guard, events_overlap
-from daily3_comparison import NATIONAL_SCOPE, Comparison, daily3_comparison
+from daily3_comparison import Comparison, daily3_comparison
+from daily_football_absences import daily_football_allowed
 from daily3_schedule import fits_daily3_window, planned_ready_at
-from forecast_analysis import (DAILY_MODEL_HIGHLIGHT_MAX_AGE, build_forecast_analysis,
-    football_context_highlight_reason, forecast_highlight_reason, read_football_analysis)
+from forecast_analysis import build_forecast_analysis, forecast_highlight_reason
 from forecast_selection import select_consumer_forecasts
 from forecast_price_checks import has_current_price_check
 from quote_publication import publication_quote
 from selection_coherence import consumer_event_identity
 
-POLICY_VERSION = 'doublebet-odds-around-2-most-probable-v16'
+POLICY_VERSION = 'doublebet-odds-around-2-most-probable-v17'
 # Owner decision 03.11.2026: "um 2,00" is an admitted median quote from 1.80 to 2.20.
 DOUBLEBET_ODDS_MIN = 1.80
 DOUBLEBET_ODDS_MAX = 2.20
@@ -38,9 +38,7 @@ DOUBLEBET_ODDS_MAX = 2.20
 # the basketball model (51.7 % against 67.6 %, 29 EuroLeague games) stays out, and every other
 # surface keeps the research gate (docs/audits/2026-11-11-doublebet-eishockey.md).
 DOUBLEBET_RESEARCH_SPORTS = frozenset({'eishockey', 'ice_hockey'})
-# Owner decision 12.11.2026 ("Ja, zulassen", v16): A-Länderspiele (model_scope NATIONAL_SCOPE)
-# may enter Doublebet although the provider covers no injuries for them; the card says so
-# (docs/audits/2026-11-12-doublebet-laenderspiele.md).
+# v17: missing injury coverage is neutral for national and club fixtures.
 MAX_LEGS = 3
 _TZ = ZoneInfo('Europe/Zurich')
 _SPORTS = {'fussball': 'football', 'fußball': 'football', 'football': 'football',
@@ -144,24 +142,13 @@ def in_doublebet_band(odds):
     return odds is not None and DOUBLEBET_ODDS_MIN - 1e-9 <= odds <= DOUBLEBET_ODDS_MAX + 1e-9
 
 
-def _explanation(signal, sport, now, match_day=None):
+def _explanation(signal, sport, now, match_day=None, *, absences=None):
     analysis = build_forecast_analysis(signal, now=now)
     if forecast_highlight_reason(signal, now=now, analysis=analysis, check_context=False, match_day=match_day,
                                  admit_research_sports=DOUBLEBET_RESEARCH_SPORTS):
         return None
-    if sport == 'football':
-        evidence = read_football_analysis(vars(signal), now=now)
-        context = evidence.get('context', {}) if evidence else {}
-        # The daily automatic model uses the original daily observations, not
-        # the 75-minute TOP-review window. Do not renew or invent their clocks;
-        # actual vetoes, conflicts and missing observations remain exclusions.
-        kwargs = ({'max_age': DAILY_MODEL_HIGHLIGHT_MAX_AGE}
-                  if signal.source == 'automated_wettfinder_forecast' else {})
-        # Owner 12.11.2026 (v16): the provider covers no injuries for senior national teams.
-        # model_scope is bound to the evidence identity; club games keep the full requirement.
-        national = getattr(signal, 'model_scope', None) == NATIONAL_SCOPE
-        if football_context_highlight_reason(context, now=now, uncovered_injuries_ok=national, **kwargs):
-            return None
+    if sport == 'football' and not daily_football_allowed(signal, now, absences):
+        return None
     basis = ' '.join(part for part in (analysis.basis, analysis.samples, analysis.data_age) if part)
     return basis, analysis.caution
 
@@ -191,6 +178,7 @@ def daily3_choices(signals, *, now, occupied_events=(), occupied_guards=(), used
     guards = tuple(occupied_guards)
     slots = max(0, MAX_LEGS - used_slots)
     prepared = []
+    absences = {}
     for s in select_consumer_forecasts(signals, now=now):
         if not has_current_price_check(s, now=now):
             continue
@@ -211,7 +199,7 @@ def daily3_choices(signals, *, now, occupied_events=(), occupied_guards=(), used
             continue
         if any(events_overlap(event_guard(s), guard) for guard in guards):
             continue
-        explanation = _explanation(s, sport, now, today)
+        explanation = _explanation(s, sport, now, today, absences=absences)
         if explanation is None or not 0 < s.probability < 1:
             continue
         # Supporting information only (owner 03.11.2026): no probability floor, no form bonus.

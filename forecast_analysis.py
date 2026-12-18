@@ -218,6 +218,21 @@ def _context_projection(raw: Mapping, *, include_names: bool = True) -> dict:
                 names = _player_names(injuries.get(side + suffix))
                 if names is not None:
                     result["injuries"][side + suffix] = names
+    # Do not erase malformed or negative records into an innocent gap.
+    provider_gap = (injuries.get("availability") == "provider_unavailable"
+                    and injuries.get("status") == "unavailable")
+    uncovered = result.get("injuries", {}).get("availability") == "not_covered"
+    has_players = any(injuries.get(side + field) for side in ("home", "away")
+                      for field in ("_missing", "_questionable", "_names", "_missing_names", "_questionable_names"))
+    if (injuries.get("veto_applied") is True or injuries.get("material_vetoes")
+            or injuries.get("status") == "blocked"
+            or (raw.get("injuries") not in (None, {}) and "injuries" not in result and not provider_gap)
+            or ((provider_gap or uncovered) and has_players)
+            or (uncovered
+                and (injuries.get("status") not in (None, "unavailable")
+                     or injuries.get("availability") not in (None, "not_covered")
+                     or injuries.get("coverage_available") not in (None, False)))):
+        result["conflicting"] = True
     lineups = _mapping(raw.get("lineups"))
     if lineups.get("status") == "blocked":
         # Preserve an explicit negative even when its clock is unavailable.
@@ -594,9 +609,8 @@ def _sport_analysis(signal, sport, now):
 def football_context_highlight_reason(context, *, now, max_age=_CONTEXT_MAX_AGE, uncovered_injuries_ok=False):
     """Qualify typed original football checks, not lineup completeness or prose.
 
-    ``uncovered_injuries_ok`` accepts only the provider's explicit "not covered" injury fact
-    (Doublebet for senior national teams, owner 12.11.2026); a failed or missing injury
-    check and every other veto still exclude the row.
+    Only daily picks may treat unavailable injuries as unknown. Contradictory
+    data, actual vetoes and all other checks still exclude the row.
     """
     if _mapping(_mapping(context).get('lineups')).get('status') == 'blocked':
         return 'Spielinformationen sprechen gegen die Auswahl'
@@ -613,8 +627,8 @@ def football_context_highlight_reason(context, *, now, max_age=_CONTEXT_MAX_AGE,
         ('injuries', ('passed', 'observed')),
     ):
         check = _mapping(context.get(axis))
-        if (axis == 'injuries' and uncovered_injuries_ok and check.get('availability') == 'not_covered'
-                and check.get('coverage_available') is False):
+        if (axis == 'injuries' and uncovered_injuries_ok
+                and (not check or check.get('availability') == 'not_covered')):
             continue
         checked = _clock(check.get('checked_at'))
         if (check.get('status') not in statuses or check.get('availability') != 'available'
