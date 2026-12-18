@@ -222,7 +222,7 @@ def _best(pool, size, prior, confirmed, joint_score=None, *, diversify=False):
         if not confirmed or books:
             ranked.append((leg, events, people, {i for i,_ in hits}, books,
                            _public_family(leg) if diversify else None))
-    family_cap = max(2, size // 2)
+    family_cap = (size + 1) // 2  # At most two for 3/4 legs, three for 5/6.
     if diversify and sum(min(n, family_cap) for n in Counter(r[-1] for r in ranked).values()) < size:
         return None
     used_families = Counter()
