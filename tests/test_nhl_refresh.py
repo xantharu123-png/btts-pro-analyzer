@@ -112,7 +112,29 @@ def test_worker_reuses_one_week_page_and_publishes_only_the_fresh_pair(slate, tm
         assert summary["closing_evidence"] == {"status": "completed", "recorded": 6, "rejected": 0}
         with sqlite3.connect(tmp_path/"evidence.db") as conn:
             assert conn.execute("SELECT count(*) FROM forecast_rows WHERE decision_at=?", (NOW.isoformat(),)).fetchone() == (2,)
-            assert conn.execute("SELECT count(*) FROM forecast_rows").fetchone() == (2,)
+    # The nightly decision remains immutable. Only a real new decision adds
+    # another pair, with exactly the probabilities subsequently published.
+    import json
+    from tip_publication import bind_forecast_ids, compact_signal_row
+    with sqlite3.connect(tmp_path/"evidence.db") as conn:
+        stored = conn.execute("SELECT forecast_id,decision_at,selection,payload_json FROM forecast_rows").fetchall()
+        assert len(stored) == 4
+        for clock, expected in ((NOW, before), (decision, after)):
+            assert {s: json.loads(p)["probability"] for _, d, s, p in stored if d == clock.isoformat()} == expected
+        revisions = {i for i, d, _, _ in stored if d == decision.isoformat()}
+        assert not any(i in revisions for i, in conn.execute("SELECT forecast_id FROM forecast_quotes"))
+    cards = [compact_signal_row(r) for r in json.loads(path.read_bytes())["model_candidates"]
+             if r.get("fixture_source") == "NHL"]
+    bound = bind_forecast_ids(cards, as_of=decision, db_path=tmp_path/"evidence.db")
+    assert {b["forecast_id"] for b in bound} == revisions
+    # A subsequent ordinary price tick cannot mint yet another decision.
+    later = decision+timedelta(minutes=1)
+    monkeypatch.setattr(forecast_evidence, "_now", lambda: later)
+    again = refresh_prices_only(state_path=path, quote_sport="all", config=AppConfig(api_football_key="fake"),
+                                now=later, evidence_db_path=tmp_path/"evidence.db")
+    assert not again.get("nhl_revision_rows")
+    with sqlite3.connect(tmp_path/"evidence.db") as conn:
+        assert {i for i, in conn.execute("SELECT forecast_id FROM forecast_rows")} == {r[0] for r in stored}
     comparison = summary["sources"]["team_sports"]["nhl_comparison"]["2026020001"]
     assert comparison["facts"]["home"]["starts_72h"] == 1
     assert not comparison["used_for_tips"]
@@ -122,6 +144,70 @@ def test_worker_reuses_one_week_page_and_publishes_only_the_fresh_pair(slate, tm
         assert {f.selection: f.probability for f in late.forecasts} == after
         assert not late.signals and not late.tennis_previews and late.status is None
         assert not automated_wettfinder_snapshot(path, now=start).forecasts
+
+
+@pytest.mark.parametrize("case", ["home", "away", "roles", "time", "clock", "hint", "provider",
+                                  "wrong_side", "conflict", "missing", "same_snapshot", "cutoff"])
+def test_revised_visible_nhl_receipt_can_prove_result_not_an_original_forecast(slate, tmp_path, monkeypatch, case):
+    import consumer_tip_history as history
+    import forecast_evidence as evidence
+    import nhl_refresh
+    from consumer_tip_performance import build_consumer_tip_performance_report
+    from tip_publication import compact_signal_row
+
+    rows, path = slate
+    db, tips = tmp_path/"evidence.db", tmp_path/"tips.db"
+    monkeypatch.setattr(evidence, "_now", lambda: NOW)
+    original = evidence.record_forecast_run(dict(generated_at=NOW.isoformat(), model_candidates=rows,
+        selection_policy_version="nightly"), db, "nightly")
+    assert original["recorded"] == 2
+    old = compact_signal_row(rows[0])
+    assert nhl_refresh.update(rows, [(SEEN, schedule())], path, now=DECISION) == 1
+    card = compact_signal_row(rows[case == "away"])
+    if case == "roles":
+        card["competitor_a_id"], card["competitor_b_id"] = card["competitor_b_id"], card["competitor_a_id"]
+    if case == "wrong_side":
+        card["candidate_id"] = rows[1]["candidate_id"]
+    if case == "same_snapshot":
+        card.update(candidate_id=old["candidate_id"], snapshot_id=old["snapshot_id"])
+    if case == "hint":
+        card["forecast_id"] = original["forecast_ids"][0]
+    if case == "clock":
+        card["input_cutoff_at"] = NOW.isoformat()
+    if case == "time":
+        card["scheduled_start"] = (OVERNIGHT+timedelta(minutes=1)).isoformat()
+    if case == "provider":
+        card["provider_event_id"] = "2026020002"
+    monkeypatch.setattr(history, "_now", lambda: DECISION)
+    history.record_tip_publication(tips, surface="wettfinder_default_inventory",
+        event_lead_candidates=[card["candidate_id"]], rows=[card], as_of=DECISION)
+    end = OVERNIGHT+timedelta(hours=25 if case == "cutoff" else 3)
+    monkeypatch.setattr(evidence, "_now", lambda: end)
+    proof = dict(provider="nhl", provider_event_id="2026020001", source_record_id="nhl:event:2026020001:final",
+                 settlement_rule="riskobet-settlement-v1", payload_sha256="a"*64,
+                 actual_starts_at=OVERNIGHT.isoformat())
+    for team, outcome in [("NJD", "WIN"), ("MTL", "WIN" if case == "conflict" else "LOSS")]:
+        if case == "missing" and team == "NJD":
+            continue
+        evidence.append_result(card["event_key"], "H2H", team, outcome, observed_at=end, provenance=proof, db_path=db)
+    before = (db.read_bytes(), tips.read_bytes())
+    day = OVERNIGHT.date().isoformat()
+    result = build_consumer_tip_performance_report(tips, db, from_day=day, through_day=day,
+        as_of=OVERNIGHT+timedelta(days=1), surface="wettfinder_default_event_leads")
+    lead, = result["first_visible_cards"]
+    assert lead["status"] == {"home": "WIN", "away": "LOSS"}.get(case, "UNMATCHED")
+    assert lead["forecast_id"] is None and lead["probability"] == card["probability"]
+    assert result["linkage_gap_count"] == int(case not in ("home", "away"))
+    if case in ("home", "away"):
+        scored, = result["selections"]
+        assert scored["result_binding"] == "nhl_display_receipt"
+        assert scored["hypothetical_return_units"] is None
+        inventory = build_consumer_tip_performance_report(tips, db, from_day=day, through_day=day,
+            as_of=OVERNIGHT+timedelta(days=1), surface="wettfinder_default_inventory")
+        assert inventory["matchday"]["first_main_card"]["rows"] == [lead]
+        # Neither the unverified inventory nor an older model decision gets credit.
+        assert inventory["selections"] == []
+    assert before == (db.read_bytes(), tips.read_bytes())
 
 
 def test_daily_scanner_skips_postponed_games(monkeypatch):

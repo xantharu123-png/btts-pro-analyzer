@@ -78,7 +78,7 @@ def _target(row, seen, game, now):
                 neutral_site=game.get("neutralSite") is True, source_observed_at=seen.isoformat())
 
 
-def update(rows, pages, path, *, now, comparison=None):
+def update(rows, pages, path, *, now, comparison=None, revised_rows=None):
     """Replace both mutable catalogue rows together, not archived receipts."""
     games = _games(pages, now)
     if not games or not path.is_file():
@@ -130,4 +130,7 @@ def update(rows, pages, path, *, now, comparison=None):
                 changes[index] = dict(by_side[rows[index]["selection"]], status="MODEL_SELECTION")
     for index, row in changes.items():
         rows[index] = row
+    if revised_rows is not None:
+        # Freeze just the new pairs before price attachment mutates catalogue rows.
+        revised_rows.extend(dict(row) for row in changes.values())
     return len(changes) // 2

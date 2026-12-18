@@ -1,16 +1,18 @@
 """Read-only performance of prospectively archived customer-facing selections.
 
-No publication history is backfilled. Outcomes require an exact existing frozen
-forecast binding; prices come from the real publication capture, not from the
-internal model run's earlier quote. Missing linkage is a reported gap.
+No publication history is backfilled. Unlinked NHL revisions may establish
+only a visible H2H outcome against a verified pair of native final receipts,
+never an earlier forecast ID or return. All other missing links remain gaps.
 """
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timezone
 import math
 from pathlib import Path
+import re
 import sqlite3
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 from betting_math import MINIMUM_RECOMMENDED_DECIMAL_ODDS
 from consumer_tip_history import EVENT_LEAD_SURFACES, LEAD_MANIFEST_VERSION, read_tip_publications
@@ -21,6 +23,7 @@ from market_consensus import (
     exact_market_target,
 )
 from selection_performance import (
+    _causal, _forecast, _result,
     _esports_quote_clock_status, _summary, _utc, _verified_actual_start, build_selection_performance_report,
 )
 from tip_publication import bind_forecast_ids
@@ -214,6 +217,73 @@ def _matchday(publications, first, selections, gap_index, in_window, *, confirme
                              "The archive covers inventory, not original tickets, completed wagers or all customer visits."])
 
 
+def _nhl_display_result(forecast_db, pub, tip, cutoff, zone):
+    """Earlier rows attest to the teams only. The archived display owns the pick."""
+    if (pub["surface"] not in EVENT_LEAD_SURFACES.values() or not pub["complete"]
+            or pub["schema_version"] != LEAD_MANIFEST_VERSION or tip.get("forecast_id") is not None
+            or tip.get("fixture_source") != "NHL" or tip["sport"] != "ice_hockey"
+            or tip["market_key"] != "H2H" or not Path(forecast_db).is_file()):
+        return None
+    from riskobet_domain import stable_event_key
+
+    try:
+        event, native = tip["event_key"], tip["provider_event_id"]
+        a, b = tip["competitor_a"], tip["competitor_b"]
+        side = {a: "home", b: "away"}[tip["selection"]]
+        snapshot = tip["snapshot_id"]
+        capture, start = _utc(pub["first_observed_at"]), _utc(tip["starts_at"])
+        modeled = _utc(tip["modeled_at"])
+        if (not native.isdecimal() or event != stable_event_key("ice_hockey", "NHL", native)
+                or not re.fullmatch(r"snapshot_[0-9a-f]{64}", snapshot)
+                or tip["candidate_id"] != f"team_sport_research:{snapshot}:{side}"
+                or a == b or tip["selected_competitor"] != tip["selection"]
+                or tip["competitor_a_id"] == tip["competitor_b_id"]
+                or not _utc(tip["input_cutoff_at"]) == modeled <= capture < start <= cutoff):
+            return None
+        uri = Path(forecast_db).resolve().as_uri()+"?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN")
+            # Exactly one earlier decision on that side. Ambiguous archives,
+            # later model clocks and mismatched team roles stay unlinked.
+            previous, = conn.execute("SELECT * FROM forecast_rows WHERE event_key=? AND market_key='H2H' "
+                                     "AND selection=? AND decision_at<=? LIMIT 2",
+                                     (event, tip["selection"], capture.isoformat()))
+            run, = conn.execute("SELECT * FROM forecast_runs WHERE run_id=?", (previous["run_id"],))
+            anchor = _forecast(dict(previous), dict(run))
+            ident = anchor["quote_identity"]
+            if (anchor["native_event"] != ("ice_hockey", "nhl", native)
+                    or _causal(anchor, start) or _utc(anchor["starts_at"]) != start
+                    or not _utc(anchor["decision_at"]) <= _utc(anchor["recorded_at"]) < modeled
+                    or anchor["candidate_id"] == tip["candidate_id"]
+                    or any(anchor[k] != tip[k] for k in ("model_version", "policy_version"))
+                    or any(not tip[k] or ident[k] != tip[k] for k in (
+                        "competitor_a", "competitor_b", "competitor_a_id", "competitor_b_id", "selected_competitor"))):
+                return None
+            results = [_result(dict(row), anchor, cutoff) for row in conn.execute(
+                "SELECT * FROM forecast_results WHERE event_key=? AND market_key='H2H' LIMIT 3", (event,))]
+        left, right = results
+        proof = left["provenance"]
+        outcomes = {r["selection"]: r["outcome"] for r in results}
+        if (proof != right["provenance"] or proof["settlement_rule"] != "riskobet-settlement-v1"
+                or proof["source_record_id"] != f"nhl:event:{native}:final"
+                or _utc(proof["actual_starts_at"]) != start or set(outcomes) != {a, b}
+                or set(outcomes.values()) != {"WIN", "LOSS"}):
+            return None
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+        return None
+    return dict(result_binding="nhl_display_receipt", forecast_id=None,
+                event_key=event, native_event=list(anchor["native_event"]), sport="ice_hockey",
+                market_key="H2H", selection=tip["selection"], probability=tip["probability"],
+                model_version=tip["model_version"], policy_version=tip["policy_version"],
+                day=start.astimezone(ZoneInfo(zone)).date().isoformat(), effective_start=start.isoformat(),
+                decision_at=pub["first_observed_at"], outcome=outcomes[tip["selection"]],
+                causal=True, clock_exclusion=None, invalid_result_evidence=False, role_binding_status="complete",
+                publication_id=pub["publication_id"], tip_id=tip["tip_id"], surface=pub["surface"],
+                first_observed_at=pub["first_observed_at"], featured_role=tip.get("featured_role"),
+                quote_status="result_only", entry_odds=None, entry_quote_id=None, hypothetical_return_units=None)
+
+
 def _rescheduled_event_starts(forecast_db, cutoff):
     path = Path(forecast_db)
     if not path.is_file():
@@ -338,6 +408,7 @@ def build_consumer_tip_performance_report(
     report["unique_archived_selections"] = sum(in_window(tip) for _, tip in first.values())
     report["archive_revisions_collapsed"] = total-len(first)
     joined, gaps, reasons, gap_index = {}, [], Counter(), {}
+    displayed_results = []
     def gap(publication, tip, reason):
         # An unlinked future/past selection is not a gap in the requested day.
         if not in_window(tip):
@@ -360,6 +431,11 @@ def build_consumer_tip_performance_report(
         bound, = bind_forecast_ids([tip], as_of=capture, db_path=forecast_db)
         forecast_id = bound.get("forecast_id")
         if forecast_id is None:
+            if in_window(tip) and lower <= _utc(tip["starts_at"]) < upper:
+                result = _nhl_display_result(forecast_db, publication, tip, cutoff, timezone_name)
+                if result is not None:
+                    displayed_results.append(result)
+                    continue
             gap(publication, tip, "unlinked_frozen_snapshot" if tip.get("snapshot_id") else "missing_exact_forecast_binding")
             continue
         if tip.get("forecast_id") is not None and tip["forecast_id"] != forecast_id:
@@ -395,6 +471,9 @@ def build_consumer_tip_performance_report(
         if selected["causal"] and status == "fresh" and selected["outcome"] in {"WIN", "LOSS"}:
             selected["hypothetical_return_units"] = odds-1 if selected["outcome"] == "WIN" else -1.0
         selections.append(selected)
+    if displayed_results:
+        selections.extend(displayed_results)
+        selections.sort(key=lambda r: (r["effective_start"], r["sport"], r["event_key"], r["market_key"], r["selection"]))
     report["selections"] = selections
     report["summary"] = _summary(selections, report["hypothetical_unit_stake"])
     groups, days = defaultdict(list), defaultdict(list)
