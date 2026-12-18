@@ -149,6 +149,14 @@ def _append_observation_batch(path, records, max_new_payload_bytes=None, *,
     with closing(_connect(Path(path))) as connection:
         try:
             connection.execute("BEGIN IMMEDIATE")
+            if any(row[0]["source"] == "api-football" and row[0]["kind"] in ("availability", "appearance")
+                   for row in prepared):
+                # Regular football writes only. Never migrate the archive on a UI read.
+                connection.execute("""
+                    CREATE INDEX IF NOT EXISTS context_football_player_games
+                    ON context_observations(subject_id, observed_at, event_key)
+                    WHERE source='api-football' AND kind='appearance'
+                """)
             index_context = _tennis_index.begin_index_append(connection)
             inserted_bytes = 0
             reused = {}

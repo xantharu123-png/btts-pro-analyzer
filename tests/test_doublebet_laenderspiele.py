@@ -1,10 +1,4 @@
-"""Doublebet: A-Länderspiele ohne Verletzungsdaten (Owner 12.11.2026, „Ja, zulassen“, Policy v16).
-
-The provider does not cover injuries for senior national teams. Only the Doublebet accepts
-that explicit "not covered" fact for the pooled national model; club games, a failed
-injury fetch and every other context veto keep excluding the row, and every other
-surface keeps the full context requirement.
-"""
+"""Doublebet v17 and public daily combos: missing injury coverage is neutral."""
 from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
@@ -60,19 +54,28 @@ def test_national_match_without_injury_coverage_enters_doublebet():
     assert choice.signal.key == signal.key and choice.sport == 'football'
     # The card says honestly that injuries were not available for this match.
     assert 'Verletzungsdaten für dieses Spiel nicht abgedeckt' in choice.caution
-    assert choice.snapshot()['policy_version'] == POLICY_VERSION == 'doublebet-odds-around-2-most-probable-v16'
+    assert choice.snapshot()['policy_version'] == POLICY_VERSION == 'doublebet-odds-around-2-most-probable-v17'
 
 
-def test_club_match_without_injury_coverage_stays_out():
+def test_club_match_without_injury_coverage_still_requires_the_right_scope():
     club = _signal(scope='same_competition')
-    assert daily3_choices([club], now=NOW) == ()
+    selected, = daily3_choices([club], now=NOW)
+    assert selected.signal.probability == .55
     # The scope is bound to the evidence identity; relabelling a club row does not admit it.
     assert daily3_choices([replace(club, model_scope='senior_national_pooled')], now=NOW) == ()
 
 
-@pytest.mark.parametrize('injuries', [PROVIDER_DOWN, None])
-def test_failed_or_missing_injury_check_still_excludes_a_national_match(injuries):
-    assert daily3_choices([_signal(injuries=injuries)], now=NOW) == ()
+@pytest.mark.parametrize('scope', ['same_competition', 'senior_national_pooled'])
+@pytest.mark.parametrize('injuries', [NOT_COVERED, PROVIDER_DOWN, None])
+def test_missing_data_is_neutral_only_in_daily_picks(scope, injuries):
+    from daily_accumulators import eligible_combo_legs
+    signal = _signal(scope=scope, injuries=injuries)
+    selected, = daily3_choices([signal], now=NOW)
+    assert selected.signal.probability == .55 and '0/0' not in selected.caution
+    leg, = eligible_combo_legs([signal], as_of=NOW, target_day=NOW.date(), public=True)
+    assert leg['probability'] == .55
+    assert not eligible_combo_legs([signal], as_of=NOW, target_day=NOW.date(), public=False)
+    assert forecast_highlight_reason(signal, now=NOW)
 
 
 @pytest.mark.parametrize('change', [

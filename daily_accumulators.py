@@ -10,6 +10,7 @@ from challenge_engine import (
     MODEL_SCOPE_CROSS_COMPETITION_PROVISIONAL_FORECAST, MODEL_SCOPE_CROSS_COMPETITION_UNVALIDATED,
 )
 from daily3_identity import event_guard
+from daily_football_absences import daily_football_allowed
 from daily_accumulator_prices import point_fetch
 from forecast_analysis import build_forecast_analysis, forecast_highlight_reason
 from forecast_selection import select_consumer_forecasts
@@ -90,7 +91,7 @@ def eligible_combo_legs(signals, *, as_of, target_day, public=False):
     if not now or day != now.astimezone(_ZURICH).date():
         return []
     from ev_signal_sources import ModelSignal
-    inputs, analyses = [], {}
+    inputs, analyses, absences = [], {}, {}
     for s in signals:
         if not isinstance(s, ModelSignal):
             continue
@@ -106,7 +107,7 @@ def eligible_combo_legs(signals, *, as_of, target_day, public=False):
     legs = []
     for s in select_consumer_forecasts(inputs, now=now):
         try:
-            leg = _eligible_leg(s, now, analyses[id(s)], public=public)
+            leg = _eligible_leg(s, now, analyses[id(s)], public=public, absences=absences)
         except (TypeError, ValueError, AttributeError, KeyError, ArithmeticError):
             continue
         if leg is not None:
@@ -114,7 +115,7 @@ def eligible_combo_legs(signals, *, as_of, target_day, public=False):
     return sorted(legs, key=_rank)
 
 
-def _eligible_leg(s, now, analysis, *, public):
+def _eligible_leg(s, now, analysis, *, public, absences):
     # The home-league basis is valid as a model-only scenario, not as proof
     # that it transfers to this competition. Check only new public combo legs,
     # after coherence has fixed the original revision, without a fallback.
@@ -122,7 +123,10 @@ def _eligible_leg(s, now, analysis, *, public):
             and s.model_scope in (MODEL_SCOPE_CROSS_COMPETITION_PROVISIONAL_FORECAST,
                                   MODEL_SCOPE_CROSS_COMPETITION_UNVALIDATED)):
         return None
-    if forecast_highlight_reason(s, now=now, analysis=analysis):
+    daily_football = public and _SPORTS.get(_name(s.sport)) == "football"
+    if forecast_highlight_reason(s, now=now, analysis=analysis, check_context=not daily_football):
+        return None
+    if daily_football and not daily_football_allowed(s, now, absences):
         return None
     row = compact_signal_row(s, featured_role="catalogue")
     native, sport = row.get('event_key'), _SPORTS.get(_name(s.sport))
