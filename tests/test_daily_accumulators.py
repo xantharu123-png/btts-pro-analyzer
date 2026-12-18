@@ -234,11 +234,32 @@ def test_public_search_finds_diverse_slips_among_many_top_ranked_goal_markets():
                  probability=.90 if i <= 300 else .70,
                  market_key="TOTAL_UNDER_2_5" if i <= 300 else "RESULT_HOME")
             for i in range(1, 306)]
-    three, four = select_public_combo_set(legs)
-    assert [three["size"], four["size"]] == [3, 4]
+    three, four, five = select_public_combo_set(legs)
+    assert [three["size"], four["size"], five["size"]] == [3, 4, 5]
     assert three["reference_probability"] == pytest.approx(.90 * .90 * .70)
     assert four["reference_probability"] == pytest.approx(.90 * .90 * .70 * .70)
+    assert five["reference_probability"] == pytest.approx(.90 ** 3 * .70 ** 2)
+    assert Counter(leg["market_key"] for leg in five["legs"]) == {"TOTAL_UNDER_2_5": 3, "RESULT_HOME": 2}
     assert not ({leg["event_key"] for leg in three["legs"]} & {leg["event_key"] for leg in four["legs"]})
+    assert len({leg["event_key"] for slip in (three, four, five) for leg in slip["legs"]}) == 12
+
+
+@pytest.mark.parametrize("majority,minority", [
+    ("TOTAL_UNDER_2_5", "RESULT_HOME"), ("RESULT_HOME", "TOTAL_UNDER_2_5"),
+])
+def test_public_five_caps_either_family_at_three_without_lowering_the_frozen_floor(majority, minority):
+    from daily_accumulators import select_public_combo_set
+
+    frozen = select_public_combo_set([dict(leg, probability=.85) for leg in _public_probability_pool()])
+    assert [slip["size"] for slip in frozen] == [3, 4]
+    legs = pool(*(model(i, .90 if i < 12 else .85, key=majority if i < 12 else minority)
+                  for i in range(8, 14)))
+    five, = select_public_combo_set(legs, frozen=frozen)
+    assert five["size"] == 5
+    assert Counter(leg["market_key"] for leg in five["legs"]) == {majority: 3, minority: 2}
+    # A fourth strong leg from the same family cannot replace a below-floor fifth leg.
+    weaker = [*legs[:-1], dict(legs[-1], probability=.84999999)]
+    assert select_public_combo_set(weaker, frozen=frozen) == []
 
 
 def test_competing_sides_not_reused_even_when_they_become_more_probable():
