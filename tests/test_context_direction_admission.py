@@ -50,7 +50,18 @@ def test_context_admission_cannot_replace_home_model_direction_in_signals_or_car
         assert not catalog.additional[0].highlight_eligible
         assert all(card.observed_odds == 1.9 and card.reference_quote is not None
                    and not card.quote_floor_excluded for card in cards)
-    if problem in ("stale", "daily_boundary"):
+    if problem == "missing" and axis == "injuries":
+        # v17: an absent injury feed is neutral exclusively for these daily
+        # selectors. It must neither remove the model winner nor admit its rival.
+        from daily_accumulators import eligible_combo_legs
+        from forecast_analysis import forecast_highlight_reason
+        choice, = daily3_choices(signals, now=NOW)
+        assert choice.signal is home and choice.signal.probability == .75
+        leg, = eligible_combo_legs(signals, as_of=NOW, target_day=NOW.date(), public=True)
+        assert (leg["signal_key"], leg["probability"]) == (home.key, .75)
+        assert not eligible_combo_legs(signals, as_of=NOW, target_day=NOW.date(), public=False)
+        assert forecast_highlight_reason(home, now=NOW)
+    elif problem in ("stale", "daily_boundary"):
         # The 75-minute TOP rule is unchanged, but the automatic Daily3 day
         # view keeps its original observations for 24h. It cannot re-anchor
         # the opposing side merely because one observation is 76 minutes old.
