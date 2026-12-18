@@ -6148,7 +6148,8 @@ def _refresh_price_document(document, *, quote_sport, config, now, quote_loader=
     return summary
 
 
-def _refresh_scheduled_prices(document, *, path, config, now, compound_packets=(), compound_quotes=None):
+def _refresh_scheduled_prices(document, *, path, config, now, compound_packets=(), compound_quotes=None,
+                              nhl_revisions=None):
     """Observe stored fixtures; only an intervening NHL final revises a forecast."""
     current = _utc(now or datetime.now(timezone.utc))
     cfg = config or load_app_config()
@@ -6242,7 +6243,7 @@ def _refresh_scheduled_prices(document, *, path, config, now, compound_packets=(
                 try:
                     count = update(document['model_candidates'], nhl_pages,
                                    path.parent/'sports_completed_history.db', now=completed,
-                                   comparison=summary.setdefault('nhl_comparison', {}))
+                                   comparison=summary.setdefault('nhl_comparison', {}), revised_rows=nhl_revisions)
                 except Exception as exc:
                     summary['nhl_update_error'] = type(exc).__name__
                 else:
@@ -6374,8 +6375,10 @@ def refresh_prices_only(*, state_path=STATE_PATH, config=None, now=None, quote_l
             ).values())
         compound_options = ({'compound_packets': compound_packets, 'compound_quotes': compound_quotes}
                             if compound_packets else {})
+        nhl_revisions = []
         if quote_sport == 'all':
-            summary = _refresh_scheduled_prices(document, path=path, config=config, now=now, **compound_options)
+            summary = _refresh_scheduled_prices(document, path=path, config=config, now=now,
+                                                nhl_revisions=nhl_revisions, **compound_options)
         else:
             summary = _refresh_price_document(document, quote_sport=quote_sport, config=config,
                 now=now, quote_loader=quote_loader, **compound_options)
@@ -6385,9 +6388,22 @@ def refresh_prices_only(*, state_path=STATE_PATH, config=None, now=None, quote_l
             raise RuntimeError('snapshot changed during price refresh; nothing published')
         if canonical or evidence_db_path is not None:
             from forecast_evidence import record_current_closing_quotes
+            db_path = evidence_db_path or ROOT / 'runtime_state' / 'forecast_evidence.db'
+            if nhl_revisions:
+                # Unlike a pure price change, a fresh NHL fit is a new decision.
+                # Seal its two sides before publication, never backdate to the nightly run.
+                from forecast_evidence import record_forecast_run
+                first = nhl_revisions[0]
+                evidence = record_forecast_run({
+                    'decision_at': first['modeled_at'], 'model_candidates': nhl_revisions,
+                    'selection_policy_version': first['policy_version'],
+                }, db_path, first['model_version'])
+                if evidence['rejected'] or evidence['recorded'] != len(nhl_revisions):
+                    raise RuntimeError('incomplete NHL revision evidence; nothing published')
+                summary['nhl_revision_rows'] = evidence['recorded']
             try:
                 summary['closing_evidence'] = record_current_closing_quotes(
-                    document, db_path=evidence_db_path or ROOT / 'runtime_state' / 'forecast_evidence.db',
+                    document, db_path=db_path,
                     model_version=CHALLENGE_PREDICTION_VERSION)
             except Exception as exc:
                 summary['closing_evidence'] = {'status': 'failed', 'error_type': type(exc).__name__}
