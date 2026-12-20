@@ -42,8 +42,15 @@ def _id(value):
 
 
 def _parse_archive(study_input, *, as_of, season, league_clock):
+    if season != STUDY_SEASON:
+        return None
+    return parse_season_results(study_input, as_of=as_of, season=season, league_clock=league_clock)
+
+
+def parse_season_results(study_input, *, as_of, season, league_clock):
+    """Validate the existing single-league result archive before display or replay."""
     if (not isinstance(study_input, dict) or type(study_input.get("version")) is not int
-            or study_input["version"] != 1 or season != STUDY_SEASON):
+            or study_input["version"] != 1 or type(season) is not int or not 1900 <= season <= 2100):
         return None
     observed = _utc(study_input.get("observed_at"))
     games = study_input.get("games")
@@ -61,7 +68,7 @@ def _parse_archive(study_input, *, as_of, season, league_clock):
                 or any(type(score) is not int or not 0 <= score <= 999 for score in (home_goals, away_goals))):
             return None
         day = instant.astimezone(league_clock).date()
-        if not date(season, 7, 1) <= day <= TEST_LAST_DAY:
+        if not date(season, 7, 1) <= day <= date(season + 1, 6, 30):
             return None
         seen.add(fixture_id)
         rows.append((day, instant, fixture_id, home, away, home_goals, away_goals))

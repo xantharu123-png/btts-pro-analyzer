@@ -1,0 +1,505 @@
+"""Offline contracts for the isolated, regular-only API-Volleyball publication."""
+
+from datetime import UTC, datetime, timedelta
+import json
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+import requests
+
+from api_budget import APIBudgetGovernor
+
+
+NOW = datetime(2026, 12, 20, 3, tzinfo=UTC)
+
+
+def test_regular_only(tmp_path, monkeypatch, capsys):
+    import wettfinder_automation as automation
+
+    target = tmp_path / "runtime_state" / "wettfinder_latest.json"
+    monkeypatch.setattr(automation, "ROOT", tmp_path)
+    monkeypatch.setattr(automation, "STATE_PATH", target)
+    monkeypatch.setattr(automation, "_scheduled_nhl_reports", lambda *_: None)
+    monkeypatch.setattr(automation, "refresh_prices_only", lambda **kw: {"errors": 0})
+    monkeypatch.delenv("BETBOY_HANDBALL_PILOT", raising=False)
+    monkeypatch.setenv("INVOCATION_ID", "a"*32)
+    calls = []
+
+    def publish(**kwargs):
+        return dict(generated_at=NOW.isoformat(), candidates=[], model_candidates=[], run_status="completed",
+                    sources={"football": dict(status="ok", due_reason="scheduled", context_status="ok",
+                                              discovery_scope="all")}, bookmaker_data_used=False)
+
+    def worker():
+        with automation._quote_publication_lock(target):
+            calls.append("volleyball")
+        raise OSError("private transport detail")
+
+    monkeypatch.setattr(automation, "run_wettfinder", publish)
+    monkeypatch.setitem(sys.modules, "volleyball_daily", SimpleNamespace(scheduled_volleyball=worker))
+    for args in (["--force-football"], ["--quotes-only"], ["--quotes-only", "--quote-sport", "all"],
+                 ["--state-path", str(tmp_path/"other.json")]):
+        monkeypatch.setattr(sys, "argv", ["wettfinder_automation.py", *args])
+        assert automation.main() == 0
+    monkeypatch.setattr(sys, "argv", ["wettfinder_automation.py"])
+    assert automation.main([]) == 0
+    monkeypatch.delenv("INVOCATION_ID")
+    assert automation.main() == 0
+    assert calls == []
+    capsys.readouterr()
+
+    monkeypatch.setenv("INVOCATION_ID", "b"*32)
+    assert automation.main() == 0
+    assert calls == ["volleyball"]
+    message = capsys.readouterr().out
+    assert "private transport detail" not in message
+    assert json.loads(message)["volleyball"] == {"status": "unavailable", "error_type": "OSError"}
+    times = iter([0, 56*60])
+    monkeypatch.setattr(automation, "monotonic", lambda: next(times))
+    assert automation.main() == 0
+    assert json.loads(capsys.readouterr().out)["volleyball"]["status"] == "skipped_service_deadline"
+    assert calls == ["volleyball"]
+
+
+def test_worker_timeout_is_isolated(monkeypatch):
+    import volleyball_daily as daily
+
+    monkeypatch.delenv("INVOCATION_ID", raising=False)
+    assert daily.scheduled_volleyball() == {"status": "not_scheduled"}
+    monkeypatch.setenv("INVOCATION_ID", "c"*32)
+
+    def timeout(command, **kwargs):
+        assert 0 < kwargs["timeout"] < 200
+        assert command == [sys.executable, "-m", "volleyball_daily", "--scheduled"]
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    assert daily.scheduled_volleyball() == {"status": "timed_out"}
+
+
+class Provider:
+    """Synthetic HTTP boundary; retain a real SQLite quota ledger and real clock arithmetic."""
+
+    def __init__(self, path):
+        self.responses = {}
+        self.calls = []
+        self.waits = []
+        self.now = NOW
+        self.path = path / "volleyball.json"
+        self.governor = APIBudgetGovernor(path / "ledger.db", daily_limit=100, critical_floor=5,
+                                          recommendation_reserve=10, background_reserve=15)
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.waits.append(seconds)
+        self.now += timedelta(seconds=seconds)
+
+    def get(self, url, *, params, timeout, allow_redirects, headers):
+        endpoint = url.rsplit("/", 1)[-1]
+        assert url == "https://v1.volleyball.api-sports.io/" + endpoint
+        assert set(params) == {"league", "season"}
+        assert timeout <= 10 and not allow_redirects
+        key = endpoint, params["league"], params["season"]
+        self.calls.append(key)
+        rows = self.responses.get(key, [])
+        if isinstance(rows, Exception):
+            raise rows
+        if isinstance(rows, int):
+            return SimpleNamespace(status_code=rows, headers={})
+        payload = (rows if isinstance(rows, dict) else
+                   dict(get=endpoint, parameters=params, errors=[], results=len(rows), response=rows))
+        return SimpleNamespace(status_code=200, headers={}, json=lambda: payload)
+
+    def client(self):
+        from volleyball_daily import VolleyballSource
+
+        return VolleyballSource("synthetic", governor=self.governor, clock=self.clock,
+                                get=self.get, sleep=self.sleep)
+
+
+@pytest.fixture
+def provider(tmp_path):
+    return Provider(tmp_path)
+
+
+def test_nine_calls_per_minute_and_protected_daily_reserve(provider):
+    source = provider.client()
+    for year in (2026, 2025):
+        for league in (63, 66, 97, 113, 162, 172):
+            source.rows("games", league, year)
+    assert len(provider.calls) == 12
+    assert provider.waits == [61]
+    assert provider.governor.recent_request_count(api_key="synthetic", provider="api-sports-volleyball",
+                                                 seconds=60, now=provider.now) == 3
+    provider.responses["odds", 97, 2026] = {"errors": {"plan": "private detail"}}
+    from volleyball_daily import SourceError
+
+    with pytest.raises(SourceError, match="plan_denied"):
+        source.rows("odds", 97, 2026)
+    with pytest.raises(SourceError):
+        source.rows("odds", 63, 2026)
+    assert len(provider.calls) == 13
+
+
+def test_budget_blocks_without_an_http_call(provider):
+    from api_budget import APIBudgetPriority
+    from volleyball_daily import SourceError
+
+    provider.governor.reserve(api_key="synthetic", provider="api-sports-volleyball", endpoint="games",
+                              priority=APIBudgetPriority.BACKGROUND, now=NOW, cost=85)
+    with pytest.raises(SourceError, match="budget"):
+        provider.client().rows("games", 97, 2026)
+    assert not provider.calls
+
+
+def fixture(number, at, *, league=97, season=2026, home=1, away=2, finished=False):
+    score = (3, 0) if finished else (None, None)
+    played = {"home": 25, "away": 20}
+    return {
+        "id": number, "league": {"id": league, "season": season, "type": "League"}, "week": "12",
+        "timestamp": int(at.timestamp()), "date": at.isoformat(), "timezone": "UTC",
+        "teams": {"home": {"id": home, "name": f"Team {home}"}, "away": {"id": away, "name": f"Team {away}"}},
+        "status": {"short": "FT" if finished else "NS"},
+        "scores": {"home": score[0], "away": score[1]},
+        "periods": {key: played if finished and i < 3 else {"home": None, "away": None}
+                    for i, key in enumerate(("first", "second", "third", "fourth", "fifth"))},
+    }
+
+
+START = NOW + timedelta(hours=14)
+
+
+def schedule(provider, league=97):
+    offset = 100 * league
+    previous = [fixture(offset+i, NOW-timedelta(days=i+180), league=league, season=2025, finished=True)
+                for i in range(1, 5)]
+    current = [fixture(offset+i, NOW-timedelta(days=i), league=league, finished=True) for i in range(5, 9)]
+    current.append(fixture(offset+10, START, league=league))
+    provider.responses["games", league, 2026] = current
+    provider.responses["games", league, 2025] = previous
+    return current
+
+
+def run(provider):
+    from volleyball_daily import publish, read_volleyball
+
+    report = publish(provider.client(), path=provider.path)
+    return report, read_volleyball(path=provider.path, now=provider.now)
+
+
+def test_two_zurich_days_boundaries_and_following_games(provider):
+    from volleyball_daily import read_volleyball
+
+    games = schedule(provider)
+    games.extend([fixture(9711, NOW, home=3, away=4), fixture(9712, NOW + timedelta(hours=20)),
+                  fixture(9713, NOW + timedelta(hours=44)), fixture(9714, START+timedelta(days=4), away=4)])
+    report, cards = run(provider)
+    assert report["status"] == "completed"
+    assert [card.game.game_id for card in cards] == [9710, 9712]
+    assert cards[0].forecast.home_games == cards[0].forecast.h2h_home_wins == 8
+    assert cards[0].observed_at == NOW
+    assert cards[0].next_home.game_id == cards[0].next_away.game_id == 9712
+    assert cards[1].next_home.game_id == 9713
+    assert len(cards[0].markets) == 16
+    assert all(a.probability >= b.probability for a, b in zip(cards[0].markets, cards[0].markets[1:]))
+    assert len(read_volleyball(path=provider.path, now=START)) == 1
+    assert not read_volleyball(path=provider.path, now=NOW-timedelta(seconds=1))
+    assert not read_volleyball(path=provider.path, now=NOW+timedelta(hours=20))
+    assert sorted(provider.calls) == sorted([("games", i, 2026) for i in [63, 66, 97, 113, 162, 172]]
+                                             + [("games", 97, 2025), ("odds", 97, 2026)])
+
+
+def test_preview_expires_at_zurich_midnight_before_its_kickoff(provider):
+    from volleyball_daily import read_volleyball
+
+    midnight = datetime(2026, 12, 20, 23, tzinfo=UTC)
+    schedule(provider).append(fixture(9711, midnight + timedelta(hours=1)))
+    run(provider)
+    preview = read_volleyball(path=provider.path, now=midnight - timedelta(minutes=1))
+    assert [c.game.game_id for c in preview] == [9711]
+    assert not read_volleyball(path=provider.path, now=midnight)
+
+
+@pytest.mark.parametrize("fault", ["revision", "duplicate_pair", "simultaneous_team", "cancelled", "foreign",
+                                   "timeout", "paging"])
+def test_revision(provider, fault):
+    games = schedule(provider)
+    schedule(provider, 162)
+    if fault == "revision":
+        games.append(fixture(9710, START + timedelta(days=2)))
+    elif fault == "duplicate_pair":
+        games.append(fixture(9711, START + timedelta(minutes=1), home=2, away=1))
+    elif fault == "simultaneous_team":
+        games.append(fixture(9711, START, home=3, away=1))  # team 3 has no history of its own
+    elif fault == "cancelled":
+        games.append({**games[-1], "status": {"short": "PST"}})
+    elif fault == "foreign":
+        games[-1]["league"]["id"] = 63
+    elif fault == "timeout":
+        provider.responses["games", 97, 2026] = requests.Timeout("private detail")
+    elif fault == "paging":
+        provider.responses["games", 97, 2026] = dict(get="games", results=5, response=games,
+                                                    paging={"current": 1, "total": 2})
+    report, cards = run(provider)
+    assert [card.game.game_id for card in cards] == [16210]
+    assert "private detail" not in json.dumps(report)
+    assert ("odds", 97, 2026) not in provider.calls
+
+
+def test_simultaneous_followups_are_both_skipped_even_without_a_forecast(provider):
+    games = schedule(provider)
+    later = START + timedelta(days=3)
+    games.extend([fixture(9711, later, away=3), fixture(9712, later, home=4, away=1),
+                  fixture(9713, later + timedelta(days=1), away=5)])
+    _, (card,) = run(provider)
+    assert card.next_home.game_id == 9713
+    assert card.next_away is None
+
+
+def test_reader_rejects_simultaneous_cards_and_their_followup_references(provider):
+    from volleyball_daily import _checksum, read_volleyball
+
+    schedule(provider).append(fixture(9711, START + timedelta(days=1)))
+    schedule(provider, 162)
+    _, cards = run(provider)
+    assert [c.game.game_id for c in cards] == [9710, 16210, 9711]
+    data = json.loads(provider.path.read_text(encoding="utf-8"))
+    # Simulate two independently checksummed revisions of tomorrow's schedule.
+    other = next(row.copy() for row in data["cards"] if row["game"]["game_id"] == 9711)
+    other.pop("checksum")
+    other["game"] = dict(other["game"], game_id=9712, home_id=3, home_name="Team 3")
+    other["checksum"] = _checksum(other, datetime.fromisoformat(data["generated_at"]))
+    data["cards"].append(other)
+    provider.path.write_text(json.dumps(data), encoding="utf-8")
+    actual = read_volleyball(path=provider.path, now=provider.now)
+    assert [c.game.game_id for c in actual] == [9710, 16210]
+    assert actual[0].next_home is actual[0].next_away is None
+
+
+@pytest.mark.parametrize("denied", [401, 403, 429, {"errors": {"plan": "forbidden season"}},
+                                   {"errors": {"access": "inactive"}}])
+def test_denied_stops_immediately(provider, denied):
+    provider.responses["games", 63, 2026] = denied
+    schedule(provider)
+    report, cards = run(provider)
+    assert not cards
+    assert report["status"] in {"access_denied", "plan_denied", "rate_denied"}
+    assert provider.calls == [("games", 63, 2026)]
+
+
+def test_corrupt_publication_is_not_read(provider):
+    from volleyball_daily import read_volleyball
+
+    schedule(provider)
+    _, cards = run(provider)
+    assert len(cards) == 1
+    data = json.loads(provider.path.read_text(encoding="utf-8"))
+    for invalid in ("{", json.dumps({**data, "schema": "changed"}),
+                    json.dumps(data).replace(START.isoformat(), (START+timedelta(hours=1)).isoformat()),
+                    json.dumps({**data, "cards": data["cards"]*2})):
+        provider.path.write_text(invalid, encoding="utf-8")
+        assert not read_volleyball(path=provider.path, now=provider.now)
+
+
+def test_midyear_season_rollover(provider):
+    for when in [datetime(2027, 6, 30, 21, 59, tzinfo=UTC), datetime(2027, 6, 30, 22, tzinfo=UTC)]:
+        provider.now = when
+        run(provider)
+    assert [year for endpoint, league, year in provider.calls if league == 66] == [2026, 2027]
+
+
+def offer(number, value, odd, market="Set Handicap"):
+    return {"id": number, "name": f"Book {number}", "bets": [
+        {"name": market, "values": [{"value": value, "odd": odd}]}]}
+
+
+def price(*books):
+    game = fixture(9710, START)
+    return {"game": {k: game[k] for k in ("id", "date", "timestamp", "teams")},
+            "league": game["league"], "update": NOW.isoformat(), "bookmakers": list(books)}
+
+
+def test_floor(provider):
+    schedule(provider)
+    provider.responses["odds", 97, 2026] = [price(
+        offer(1, "Home +1.5", "1.19"), offer(2, "Home +1.5", "1.14"), offer(3, "Home +1.5", "3.4"),
+        offer(4, "Away -1.5", "1.20"), offer(5, "Home -1.5", "1.19", "Point Handicap"),
+        offer(6, "Over 3.5", "1.14", "Total Sets"), offer(7, "Away", "1.12", "1st Set Winner"),
+        offer(8, "Home", "1.19", "Match Winner"), offer(9, "Home", "1.21", "Match Winner"),
+    )]
+    _, (card,) = run(provider)
+    allowed = {(m.kind, m.side, m.line) for m in card.markets}
+    all_markets = {(m.kind, m.side, m.line) for m in card.forecast.markets}
+    assert len(all_markets) == 16
+    assert all_markets - allowed == {("set_handicap", "home", 1.5),
+                                     ("total_sets", "over", 3.5), ("first_set", "away", None)}
+    assert ("set_handicap", "home", -1.5) in allowed
+    assert ("set_handicap", "away", -1.5) in allowed
+    assert ("winner", "home", None) in allowed
+    provider.responses["odds", 97, 2026] = []
+    _, (unpriced,) = run(provider)
+    assert unpriced.forecast == card.forecast
+
+
+@pytest.mark.parametrize("bad", ["missing", "future", "stale", "nonfinite", "ambiguous", "unsigned", "unbound"])
+def test_no_false_price_exclusion(provider, bad):
+    schedule(provider)
+    row = price(offer(1, "Home +1.5", "1.02"))
+    if bad == "missing":
+        del row["update"]
+    elif bad == "future":
+        row["update"] = (NOW+timedelta(seconds=1)).isoformat()
+    elif bad == "stale":
+        row["update"] = (NOW-timedelta(days=3)).isoformat()
+    elif bad == "nonfinite":
+        row["bookmakers"] = [offer(1, "Home +1.5", "NaN")]
+    elif bad == "ambiguous":
+        row["bookmakers"].append(offer(1, "Home +1.5", "1.7"))
+    elif bad == "unsigned":
+        row["bookmakers"] = [offer(1, "Home 1.5", "1.02")]
+    else:
+        del row["game"]["teams"]
+    provider.responses["odds", 97, 2026] = [row]
+    _, (card,) = run(provider)
+    assert len(card.markets) == 16
+
+
+@pytest.mark.parametrize("fault", ["date", "teams", "status", "duplicate"])
+def test_new_fixture_evidence_withdraws_revision(provider, fault):
+    schedule(provider)
+    row = price(offer(1, "Home +1.5", "1.02"))
+    if fault == "date":
+        row["game"]["date"] = (START + timedelta(hours=1)).isoformat()
+    elif fault == "teams":
+        row["game"]["teams"]["home"]["id"] = 999
+    elif fault == "status":
+        row["game"]["status"] = {"short": "PST"}
+    provider.responses["odds", 97, 2026] = [row] * (2 if fault == "duplicate" else 1)
+    _, cards = run(provider)
+    assert not cards
+
+
+@pytest.mark.parametrize("opponent", [2, 3], ids=["with_fit", "no_fit"])
+@pytest.mark.parametrize("fault", ["postponed", "swap", "changed_start", "duplicate"])
+def test_following_game_revision(provider, opponent, fault):
+    games = schedule(provider)
+    next_day = START + timedelta(days=1)
+    second = fixture(9711, next_day, away=opponent)
+    games.extend([second, fixture(9712, START + timedelta(days=4), away=4)])
+    _, before = run(provider)
+    assert before[0].next_home.game_id == 9711
+    assert [card.game.game_id for card in before] == ([9710, 9711] if opponent == 2 else [9710])
+
+    changed = second.copy()
+    if fault == "postponed":
+        changed["status"] = {"short": "PST"}
+    elif fault == "swap":
+        changed = fixture(9711, next_day, home=opponent, away=1)
+    elif fault == "changed_start":
+        changed = fixture(9711, next_day + timedelta(hours=2), away=opponent)
+    row = {**price(), "game": changed}
+    provider.responses["odds", 97, 2026] = [row] * (2 if fault == "duplicate" else 1)
+    _, (card,) = run(provider)
+    assert card.game.game_id == 9710
+    assert card.forecast == before[0].forecast
+    assert card.next_home.game_id == 9712
+    assert card.next_away is None
+
+
+def test_actual_empty_envelope_shape(provider):
+    from volleyball_daily import SourceError
+
+    page = dict(get="odds", parameters={"league": "97", "season": "2026"},
+                errors=[], results=0, paging=None, response=[])
+    provider.responses["odds", 97, 2026] = page
+    assert provider.client().rows("odds", 97, 2026) == []
+    page["parameters"]["league"] = "63"
+    with pytest.raises(SourceError):
+        provider.client().rows("odds", 97, 2026)
+
+
+def test_native_id_only_price_requires_the_unique_league_game(provider):
+    schedule(provider)
+    row = price(offer(5, "Home +1.5", "1.10"))
+    row["game_id"] = row.pop("game")["id"]
+    provider.responses["odds", 97, 2026] = [row]
+    _, (card,) = run(provider)
+    assert len(card.markets) == 15
+    row["game_id"] = 123456
+    _, (card,) = run(provider)
+    assert len(card.markets) == 16
+
+
+def test_worker_requires_service_and_environment_key(monkeypatch, provider):
+    import api_budget
+    import config_loader
+    import volleyball_daily as daily
+
+    monkeypatch.setattr(daily, "_PATH", provider.path)
+    monkeypatch.setattr(api_budget, "DEFAULT_DB_PATH", provider.governor.db_path)
+    monkeypatch.setattr(requests, "get", provider.get)
+    monkeypatch.setattr(config_loader, "_load_env_config", lambda: ({"api_football_key": None}, []))
+    monkeypatch.delenv("INVOCATION_ID", raising=False)
+    assert daily._scheduled_worker()["status"] == "not_scheduled"
+    monkeypatch.setenv("INVOCATION_ID", "c"*32)
+    assert daily._scheduled_worker()["status"] == "missing_api_key"
+    assert not provider.calls
+    monkeypatch.setattr(config_loader, "_load_env_config", lambda: ({"api_football_key": "synthetic"}, []))
+    report = daily._scheduled_worker()
+    assert report["status"] == "completed"
+    assert provider.path.exists()
+    assert len(provider.calls) == 6
+    assert "synthetic" not in provider.path.read_text(encoding="utf-8") + json.dumps(report)
+
+
+@pytest.mark.parametrize("change", ["swap", "kickoff", "price", "counts", "p"])
+def test_revision_data_remains_bound_to_forecast(provider, change):
+    from volleyball_daily import read_volleyball
+
+    schedule(provider)
+    schedule(provider, 162)
+    provider.responses["odds", 97, 2026] = [price(offer(1, "Home +1.5", "1.05"))]
+    _, cards = run(provider)
+    assert len(cards) == 2
+    data = json.loads(provider.path.read_text(encoding="utf-8"))
+    row = next(item for item in data["cards"] if item["game"]["game_id"] == 9710)
+    if change == "swap":
+        row["game"].update(home_id=2, away_id=1)
+    elif change == "kickoff":
+        kickoff = START + timedelta(minutes=35)
+        row["game"].update(kickoff=kickoff.isoformat(), timestamp=int(kickoff.timestamp()))
+    elif change == "price":
+        row["blocked"] = []
+    elif change == "counts":
+        row["fit"]["home_games"] = 5
+    else:
+        row["fit"]["home_set_probability"] = 0.3
+    provider.path.write_text(json.dumps(data), encoding="utf-8")
+    actual = read_volleyball(path=provider.path, now=provider.now)
+    assert [card.game.game_id for card in actual] == [16210]
+
+
+def test_bad_league_or_empty_history_must_not_manufacture_evidence(provider):
+    schedule(provider)
+    schedule(provider, 162)
+    provider.responses["games", 97, 2025] = []
+    _, cards = run(provider)
+    assert [card.game.game_id for card in cards] == [16210]
+    assert ("odds", 97, 2026) not in provider.calls
+
+
+def test_exclusion_is_bound_to_side_and_line_not_market_position(monkeypatch, provider):
+    import volleyball_daily as daily
+
+    schedule(provider)
+    provider.responses["odds", 97, 2026] = [price(offer(1, "Home +1.5", "1.11"))]
+    run(provider)
+    original = daily.set_markets
+    monkeypatch.setattr(daily, "set_markets", lambda p: original(p)[::-1])
+    card, = daily.read_volleyball(path=provider.path, now=provider.now)
+    excluded = set(card.forecast.markets) - set(card.markets)
+    assert {(m.kind, m.side, m.line) for m in excluded} == {("set_handicap", "home", 1.5)}

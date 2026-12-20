@@ -4,22 +4,23 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 20.12.2026 – codex/sportcheck-20261220
+## Stand: 20.12.2026 – codex/volleyball-20261220
 
-Basis `9c96d37` (PR #224). Release-Zweig: `codex/sportcheck-20261220`.
-[Sportcheck und Nachweise](docs/audits/2026-12-20-sportcheck.md).
-Fußball ≥80 %: 111/143 im getrennten Archivzeitraum, keine Regeländerung.
-Handball: Angriff und Abwehr getrennt auf neuer Kartenbasis, identische
-Siegchancen im Rücktest. Kein Zusatzfilter. Tennis: private Ersatzquelle
-vorbereitet, noch kein echter Quellenlauf. ESPN-Altergebnisse bleiben offen.
-Fußball-Indexprüfung, Zugriffsprüfung für Tennis und veraltete Teamlogo-
-Zuordnung korrigiert. Testdatenbanken für API-Budgets je Test isoliert.
-Offline: 18.464 Tests inkl. Nachtests bestanden, 99 übersprungen. Alle
-18.563 Fälle namentlich abgeglichen. 115 Untertests. Ruff und Offline-
-Funktionsprüfung bestanden. Kein Sportscan oder Backup.
-Alle 56 roten Fälle des älteren Laufs bestanden im Einzelabgleich.
-Windows-Testreihenfolge repariert (`68e70ed`); Freigabe via CI und VPS-Prüfung.
-Privaten Tenniszugang separat einrichten; nur im regulären Lauf abnehmen.
+Stand vor Integration: GitHub main und VPS 1e97a6d (#225). Volleyball + Spielkontext bis ad641e0 lokal integriert, PR und Release erst nach Prüfung.
+[Prüfbericht](docs/audits/2026-12-20-volleyball.md) · [vorheriger Stand #225](docs/audits/2026-12-20-sportcheck.md).
+Volleyball: sechs Männerligen, heute/morgen Zürich. Sieg, Satz 1,
+Satzhandicaps und Satzsummen aus Satzresultaten mit Gegnerstärke und
+Heimterm. Marktpreise nur im nachträglichen Filter. Modellkarten ohne
+Geldfreigabe. Lokaler Vergleich: 2.007 Spiele, keine historischen Preise.
+Spielbedeutung: belegte Phase, Duelle, Ausfälle und weitere Termine nach
+Datenlage. Rechnerische Meisterschaft nur für die deutsche Fußball-Bundesliga
+(18er-Format, alle Verfolger). Keine spekulativen Motivationsabschläge.
+
+**Als Nächstes:** Nach dem ersten regulären Tageslauf um 03:35 Europe/Zurich
+Protokoll und `runtime_state/volleyball_latest.json` nur lesen. Zugang des
+vorhandenen API-SPORTS-Kontos, sechs Ligen, zeitlich gültige Prognosen und
+Satzlinien prüfen. Keine manuelle Abfrage. Tennis auf Wunsch zurückgestellt,
+ESPN-Altergebnisse weiter offen. Keine Backups oder Zusatzscans.
 
 ### Früherer Stand vom 11.12.2026
 

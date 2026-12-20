@@ -16,6 +16,7 @@ class FormResult:
     competition: str = ''
     venue: str = ''
     rank: int | None = None
+    opponent_id: int | str | None = None
 
 
 @dataclass(frozen=True)
@@ -28,7 +29,7 @@ class TeamForm:
 def football_forms(basis, home, away):
     """Only accept the optional projection already validated by the card loader."""
     raw = basis.get('customer_recent_results', {})
-    if not isinstance(raw, Mapping) or raw.get('schema') != 'football-recent-results-v1':
+    if not isinstance(raw, Mapping) or raw.get('schema') not in ('football-recent-results-v1', 'football-recent-results-v2'):
         return ()
     forms = []
     for side, team in (('home', home), ('away', away)):
@@ -39,6 +40,7 @@ def football_forms(basis, home, away):
             'S' if r['scored'] > r['conceded'] else 'N' if r['scored'] < r['conceded'] else 'U',
             f'{r["scored"]}:{r["conceded"]}', r['opponent'], r['played_at'],
             r['competition'], 'Heim' if r['venue'] == 'home' else 'Auswärts',
+            opponent_id=r['opponent_id'],
         ) for r in rows[:10])
         forms.append(TeamForm(team, 'Letzte Spiele · alle Spielorte', results))
     return tuple(forms)
@@ -127,6 +129,7 @@ def team_forms(signal, customer):
             '' if esports else str(row.get('score') or ''),
             '' if esports else display_name(str(row.get('opponent') or ''), row.get('opponent_id')),
             '' if esports else str(row.get('start') or ''),
+            opponent_id=row.get('opponent_id') if typed else None,
         ) for row, won in zip(rows, outcomes))
         scope = 'Serien · erfasste Reihenfolge' if esports else 'Endergebnisse inkl. Verlängerung'
         if sport in ('eishockey', 'icehockey'):
