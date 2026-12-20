@@ -4,7 +4,6 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
-import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -13,6 +12,8 @@ from threading import Barrier, Event
 import unittest
 from unittest.mock import patch
 import zipfile
+
+from pytest import MonkeyPatch
 
 from challenge_engine import (
     CHALLENGE_MODEL_CONTRACT_SIGNATURE,
@@ -1421,10 +1422,9 @@ class FinancialLedgerIntegrityTests(unittest.TestCase):
                 _downgrade_financial_chain_to_precheckpoint_v1(connection)
                 connection.commit()
 
-            with patch.dict(
-                os.environ,
-                {LEDGER_CHECKPOINT_MIGRATION_ENV: "1"},
-            ):
+            # Restoring all of os.environ drops unrelated empty variables on Windows.
+            with MonkeyPatch.context() as env:
+                env.setenv(LEDGER_CHECKPOINT_MIGRATION_ENV, "1")
                 with self.assertRaisesRegex(
                     RuntimeError,
                     "unsupported|checkpoint",
@@ -1462,10 +1462,8 @@ class FinancialLedgerIntegrityTests(unittest.TestCase):
                 )
                 connection.commit()
 
-            with patch.dict(
-                os.environ,
-                {LEDGER_CHECKPOINT_MIGRATION_ENV: "1"},
-            ):
+            with MonkeyPatch.context() as env:
+                env.setenv(LEDGER_CHECKPOINT_MIGRATION_ENV, "1")
                 with self.assertRaisesRegex(
                     RuntimeError,
                     "unsupported|checkpoint",
@@ -1475,9 +1473,9 @@ class FinancialLedgerIntegrityTests(unittest.TestCase):
     def test_production_mode_requires_preprovisioned_external_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "challenge.db"
-            with patch.dict(os.environ, {}, clear=False):
-                os.environ.pop(LEDGER_HMAC_KEY_FILE_ENV, None)
-                os.environ[LEDGER_HMAC_REQUIRED_ENV] = "1"
+            with MonkeyPatch.context() as env:
+                env.delenv(LEDGER_HMAC_KEY_FILE_ENV, raising=False)
+                env.setenv(LEDGER_HMAC_REQUIRED_ENV, "1")
                 with self.assertRaisesRegex(RuntimeError, "required in production"):
                     ChallengeLedger(db_path)
 
@@ -1501,10 +1499,8 @@ class FinancialLedgerIntegrityTests(unittest.TestCase):
 
             with self.assertRaisesRegex(RuntimeError, "missing.*checkpoint"):
                 ChallengeLedger(db_path)
-            with patch.dict(
-                os.environ,
-                {LEDGER_CHECKPOINT_MIGRATION_ENV: "1"},
-            ):
+            with MonkeyPatch.context() as env:
+                env.setenv(LEDGER_CHECKPOINT_MIGRATION_ENV, "1")
                 with self.assertRaisesRegex(RuntimeError, "missing.*checkpoint"):
                     ChallengeLedger(db_path)
 
@@ -1521,10 +1517,8 @@ class FinancialLedgerIntegrityTests(unittest.TestCase):
                 )
                 connection.commit()
 
-            with patch.dict(
-                os.environ,
-                {LEDGER_CHECKPOINT_MIGRATION_ENV: "1"},
-            ):
+            with MonkeyPatch.context() as env:
+                env.setenv(LEDGER_CHECKPOINT_MIGRATION_ENV, "1")
                 with self.assertRaisesRegex(RuntimeError, "checkpoint precheck"):
                     ChallengeLedger(db_path)
 
