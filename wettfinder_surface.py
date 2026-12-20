@@ -36,9 +36,11 @@ from forecast_price_checks import has_current_price_check
 from quote_publication import publication_quote
 from betting_math import MINIMUM_RECOMMENDED_DECIMAL_ODDS
 from market_consensus import (
+    FLOOR_BASIS_MODEL,
     MarketConsensus,
     ReferencePriceStatus,
     floor_only_pricing,
+    floor_price_status,
     quote_matches_candidate,
     quote_below_publication_floor,
     observed_consensus,
@@ -562,6 +564,17 @@ def build_wettfinder_card(
         current_quote = normalized_quote = admitted_quote
         status = wettfinder_reference_price_status(admitted_quote, signal.minimum_odds,
             candidate=wettfinder_quote_binding_candidate(signal), now=now)
+    # NHL forecasts may be shown without a price. Only the probability-based
+    # proxy is waived here, never a measured median below the floor.
+    nhl_projection = (
+        floor_only_pricing() and status.code == "BELOW_FLOOR"
+        and status.market_basis == FLOOR_BASIS_MODEL
+        and signal.source == "team_sport_research" and signal.evidence_stage == "RESEARCH"
+        and signal.fixture_source == "NHL" and signal.competition == "NHL"
+        and signal.market_key == "H2H"
+    )
+    if nhl_projection:
+        status = floor_price_status(None, now=now)
     released = signal.evidence_stage == "RELEASED"
     if floor_only_pricing():
         # Owner decision 23.10.2026: the model confirms the tip; price only
@@ -624,6 +637,8 @@ def build_wettfinder_card(
         confirmed_tip=confirmed_tip,
         reference_quote=current_quote,
         manual_quote_key=signal.key,
+        display_only=nhl_projection,
+        can_check_manual_quote=not nhl_projection,
         analysis_basis=analysis.basis,
         analysis_caution=analysis.caution,
         analysis_samples=analysis.samples,
@@ -658,8 +673,7 @@ def build_wettfinder_card(
         result_probabilities=compact_analysis.result_probabilities,
         highlight_comparison=(football_form_comparison(signal, now=now)
                               if not highlight_reason else None),
-        # Owner decision 23./25.10.2026: without an observed quote the forecast
-        # stays visible (UNPRICED); only a market quote below 1.20 excludes it.
+        # The legacy gate still requires an admitted quote.
         quote_floor_excluded=(status.code == "BELOW_FLOOR") if floor_only_pricing() else admitted_quote is None,
     )
 
