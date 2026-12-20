@@ -96,9 +96,10 @@ from multi_sport_recommendations import (
 )
 from wettfinder_surface import (
     WettfinderReleaseOverlay,
-    WETTFINDER_MARKET_FAMILIES,
+    wettfinder_market_families,
     best_wettfinder_by_market,
     build_handball_wettfinder_card,
+    build_volleyball_cards,
     build_wettfinder_card,
     compose_wettfinder_catalog,
     meets_min_probability,
@@ -203,7 +204,7 @@ FINDER_SINGLE_SPORT_OPTIONS = (
     "E-Sport",
 )
 FINDER_SPORT_OPTIONS = ("Alle", *FINDER_SINGLE_SPORT_OPTIONS)
-FINDER_AUTOMATIC_SPORT_OPTIONS = (*FINDER_SPORT_OPTIONS, "Handball")
+FINDER_AUTOMATIC_SPORT_OPTIONS = (*FINDER_SPORT_OPTIONS, "Handball", "Volleyball")
 FINDER_SPORT_CAPABILITIES = {
     "Fußball": "Pre-Match-Modell mit Markt- und Kontextprüfung.",
     "Tennis": "Pre-Match-Modell mit Belag- und Formdaten.",
@@ -4941,7 +4942,8 @@ def _render_wettfinder_game(group, row_by_key, featured_keys, *, compound_record
     with st.container(key=f'wettfinder_game_row_{suffix}'):
         render_market(first, event_lead=group.visible_lead is not None and first.key == group.visible_lead.key)
         if alternatives:
-            with st.expander(f'Weitere Tipps ({len(alternatives)})', expanded=False,
+            drawer = 'Modellalternativen' if first.sport == 'Volleyball' else 'Weitere Tipps'
+            with st.expander(f'{drawer} ({len(alternatives)})', expanded=False,
                              key=f'wettfinder_game_alternatives_{suffix}'):
                 for card in alternatives:
                     render_market(card)
@@ -5061,9 +5063,9 @@ def _render_wettfinder_games(catalog, row_by_key, *, sport_filter: str, sort_mod
 # Owner 30.11.2026: 70% stays as a separate view; it is not the overview's minimum.
 
 
-def _wettfinder_min_chance_control(*, market_view=False, handball=False, high_view=False) -> int:
-    """Keep the three view filters independent, including saved old 70% sessions."""
-    key = ('wettfinder_high_min_chance' if high_view else 'wettfinder_handball_min_chance' if handball
+def _wettfinder_min_chance_control(*, market_view=False, model_sport=None, high_view=False) -> int:
+    """Keep each model-only sport independent of the overview and the 70% view."""
+    key = ('wettfinder_high_min_chance' if high_view else f'wettfinder_{model_sport.lower()}_min_chance' if model_sport
            else 'wettfinder_market_min_chance' if market_view else 'wettfinder_overview_min_chance')
     default = WETTFINDER_MIN_CHANCE_DEFAULT if high_view else 0
     saved_key = '_' + key + '_saved'
@@ -5072,8 +5074,8 @@ def _wettfinder_min_chance_control(*, market_view=False, handball=False, high_vi
         value = st.slider(
             'Mindest-Modellchance (%)', default, 95, start, step=5, key=key,
             help=('Für diese Liste gilt mindestens 70 %. Die Übersicht hat einen eigenen Filter.' if high_view
-                  else 'Gilt nur für Handball. 0 % zeigt alle verfügbaren Modell-Auswahlen.'
-                  if handball else '0 %: keine zusätzliche Anzeigegrenze. Modell- und Preisprüfung bleiben unverändert.'
+                  else f'Gilt nur für {model_sport}. 0 % zeigt alle verfügbaren Modell-Auswahlen.'
+                  if model_sport else '0 %: keine zusätzliche Anzeigegrenze. Modell- und Preisprüfung bleiben unverändert.'
                   if market_view else
                   'Zeigt nur Auswahlen, die laut Modell mindestens so wahrscheinlich eintreffen. '
                   'Gilt für die Spiele und die Tennisbox; Doublebet hat eine eigene Regel.'),
@@ -5104,6 +5106,7 @@ def _schedule_wettfinder_cutoff(deadline, source_run_id, *, archive_refresh=True
 
 def _render_automated_daily_selection() -> None:
     from handball_publication import read_handball_model_selections
+    from volleyball_daily import read_volleyball
     from tip_display_order import _clock as event_start
     evaluation_now = datetime.now(timezone.utc)
     snapshot = automated_wettfinder_snapshot(now=evaluation_now)
@@ -5152,23 +5155,30 @@ def _render_automated_daily_selection() -> None:
                            confirmed_tip=False, can_check_manual_quote=False)
         rows.append((signal, card))
 
-    # Handball is a display-only projection, never a recommendation signal.
-    handball = []
+    # These projections are never recommendation signals. Only Handball
+    # keeps separate evidence of which games the user actually saw.
+    model_cards = []
     handball_by_key = {}
-    handball_tomorrow = False
+    model_tomorrow = False
     for selection in read_handball_model_selections(now=evaluation_now):
         if selection.starts_at <= evaluation_now:
             continue
         deadline = min(deadline, selection.starts_at)
         card = build_handball_wettfinder_card(selection)
-        handball.append(card)
+        model_cards.append(card)
         handball_by_key[card.key] = selection
-        handball_tomorrow |= selection.starts_at.astimezone(ZURICH_TIMEZONE).date() == local_tomorrow.date()
+        model_tomorrow |= selection.starts_at.astimezone(ZURICH_TIMEZONE).date() == local_tomorrow.date()
+    for selection in read_volleyball(now=evaluation_now):
+        alternatives = build_volleyball_cards(selection, now=evaluation_now)
+        if alternatives:
+            deadline = min(deadline, selection.game.kickoff)
+            model_cards.extend(alternatives)
+            model_tomorrow |= alternatives[0].next_day_preview
 
     target_label = _automatic_target_label(status.target_search_date) if status else 'Heute'
     # The tennis box keeps the match-day label even when the list includes previews.
     rail_label = target_label
-    if handball_tomorrow or any(listed_next_day_signal(signal, now=evaluation_now) for signal, _ in rows):
+    if model_tomorrow or any(listed_next_day_signal(signal, now=evaluation_now) for signal, _ in rows):
         target_label += ' und morgen'
     # Both columns exist even before the daily publication. No fictional
     # selection is added merely to fill the magazine layout.
@@ -5178,7 +5188,7 @@ def _render_automated_daily_selection() -> None:
     # Owner 11.11.2026: tomorrow's Doublebet only as a read-only preview, never recorded.
     preview_choices = doublebet_preview_choices(snapshot.forecasts, now=evaluation_now) if daily3_allowed else ()
     regular_cards = [card for _signal, card in rows]
-    cards = regular_cards + handball
+    cards = regular_cards + model_cards
     with st.container(key='editorial_auto_layout'):
         main_column, rail = st.columns([2.45, 1], gap='large')
         with main_column:
@@ -5194,24 +5204,25 @@ def _render_automated_daily_selection() -> None:
             partial_scope = dict(getattr(status, 'partial_team_sport_days', ())).get(sport_filter)
             if partial_scope:
                 st.caption(f'{partial_scope}: Spieldaten nur teilweise verfügbar.')
-            handball_view = sport_filter == 'Handball'
+            model_view = sport_filter in ('Handball', 'Volleyball')
             view = view_control()
             market_view = view == 'Bester je Wettart'
             high_view = view == 'Ab 70 %'
             market_family = None
             if market_view:
                 saved_family = st.session_state.get('_wettfinder_market_family_saved')
-                market_family = st.selectbox('Wettart', WETTFINDER_MARKET_FAMILIES,
-                                             index=(WETTFINDER_MARKET_FAMILIES.index(saved_family)
-                                                    if saved_family in WETTFINDER_MARKET_FAMILIES else 0),
+                families = wettfinder_market_families(sport_filter)
+                market_family = st.selectbox('Wettart', families,
+                                             index=(families.index(saved_family) if saved_family in families else 0),
                                              key='wettfinder_market_family')
                 st.session_state['_wettfinder_market_family_saved'] = market_family
-                if market_family in ('Alle Wettarten', 'Torbereiche') and not handball_view:
+                if market_family in ('Alle Wettarten', 'Torbereiche') and not model_view:
                     st.caption('Torbereiche: je Spiel nach Team und Breite getrennt verglichen.')
             min_chance = _wettfinder_min_chance_control(
-                market_view=market_view, handball=handball_view, high_view=high_view)
+                market_view=market_view, model_sport=sport_filter if model_view else None, high_view=high_view)
             if sport_filter == 'Alle' and high_view:
-                hidden_handball = sum(not meets_min_probability(card, min_chance / 100) for card in handball)
+                hidden_handball = sum(card.sport == 'Handball' and not meets_min_probability(card, min_chance / 100)
+                                      for card in model_cards)
                 if hidden_handball:
                     label = 'Auswahl' if hidden_handball == 1 else 'Auswahlen'
                     st.caption(f'Handball: {hidden_handball} {label} unter {min_chance} %. Im Sportfilter „Handball“ ansehen.')
@@ -5230,9 +5241,10 @@ def _render_automated_daily_selection() -> None:
             shown_leads = ()
             shown_card_keys = []
             if not catalog.featured and not catalog.additional:
-                message = ('Für Handball gibt es aktuell keine Modell-Auswahl.' if handball_view and not handball else
+                message = (f'Für {sport_filter} gibt es aktuell keine Modell-Auswahl.'
+                    if model_view and not full_catalog.additional else
                     'Aktuell ist noch kein automatisches Ergebnis verfügbar.'
-                    if status is None and (not handball or sport_filter not in ('Alle', 'Handball')) else
+                    if status is None and (not model_cards or not (model_view or sport_filter == 'Alle')) else
                     'Keine passende Auswahl für diese Wettart und den gewählten Filter.' if market_view else
                     f'Keine Auswahl ab {min_chance} % Modellchance. In der Übersicht findest du weitere Auswahlen.'
                     if high_view and (full_catalog.featured or full_catalog.additional) else
@@ -5243,7 +5255,7 @@ def _render_automated_daily_selection() -> None:
                 st.info(message)
             else:
                 row_by_key = {card.key: (signal, card) for signal, card in rows}
-                row_by_key.update((card.key, (None, card)) for card in handball)
+                row_by_key.update((card.key, (None, card)) for card in model_cards)
                 page_view = market_family if market_view else view if high_view else None
                 compound_records = {}
                 if status is not None and sport_filter in {'Alle', 'Fußball'}:
@@ -5264,7 +5276,7 @@ def _render_automated_daily_selection() -> None:
                 except (OSError, ValueError, sqlite3.Error) as exc:
                     logging.getLogger(__name__).warning(
                         'Handball display evidence skipped: %s', type(exc).__name__)
-            if status is not None and not clock_only and not market_view and not handball_view:
+            if status is not None and not clock_only and not market_view and not model_view:
                 from tip_publication import record_signal_catalog
                 selected_signals = {card.key: signal for signal, card in rows if not card.display_only}
                 selected_order = [card.key for card in (*full_catalog.featured, *full_catalog.additional)
@@ -5278,7 +5290,7 @@ def _render_automated_daily_selection() -> None:
                     featured_keys=(card.key for card in full_catalog.featured if card.key in selected_signals),
                     source_run_id=source_run_id)
             rail_min = (st.session_state.get('_wettfinder_overview_min_chance_saved', 0)
-                        if market_view or handball_view else min_chance)
+                        if market_view or model_view else min_chance)
             tennis_catalog = compose_wettfinder_catalog(
                 (card for card in regular_cards if not card.next_day_preview),
                 sport_filter='Tennis', min_probability=rail_min / 100)
@@ -5292,7 +5304,7 @@ def _render_automated_daily_selection() -> None:
             slip_deadline = _render_editorial_rail(choices, ordered_tennis, daily3_allowed=daily3_allowed, target_label=rail_label,
                 as_of=evaluation_now, source_run_id=None if clock_only else source_run_id,
                 preview_choices=preview_choices)
-    if status is not None or rows or handball or slip_deadline is not None:
+    if status is not None or rows or model_cards or slip_deadline is not None:
         _schedule_wettfinder_cutoff(min(deadline, slip_deadline) if slip_deadline is not None else deadline, source_run_id)
 
 

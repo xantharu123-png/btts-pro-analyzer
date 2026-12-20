@@ -32,7 +32,7 @@ from forecast_compact import CompactAnalysis, build_compact_analysis, football_d
 from forecast_selection import (double_chance_supports_lead, select_consumer_forecasts,
                                 select_event_leads, unvalidated_football_transfer, validated_selection_rank)
 from tip_display_order import START_TIME, ordered_event_rows
-from match_stakes import signal_stakes
+from match_stakes import signal_stakes, volleyball_stakes
 from forecast_price_checks import has_current_price_check
 from quote_publication import publication_quote
 from betting_math import MINIMUM_RECOMMENDED_DECIMAL_ODDS
@@ -66,9 +66,16 @@ _WETTFINDER_FAMILY_KINDS = {
     "Karten": ("yellow_total", "team_yellow"),
     "Kombimärkte": ("result_total", "mixed_or"),
 }
-WETTFINDER_MARKET_FAMILIES = (
+_STANDARD_MARKET_FAMILIES = (
     _ALL_WETTFINDER_FAMILIES, *_WETTFINDER_FAMILY_KINDS, _OTHER_WETTFINDER_FAMILIES,
 )
+_VOLLEYBALL_FAMILIES = {
+    "VOLLEYBALL_WINNER": "Sieger & Ergebnis",
+    "VOLLEYBALL_FIRST_SET": "Sieger 1. Satz",
+    "VOLLEYBALL_SET_HANDICAP": "Satzhandicap",
+    "VOLLEYBALL_TOTAL_SETS": "Sätze Über/Unter",
+}
+WETTFINDER_MARKET_FAMILIES = tuple(dict.fromkeys((*_STANDARD_MARKET_FAMILIES, *_VOLLEYBALL_FAMILIES.values())))
 _WETTFINDER_KIND_FAMILY = {
     kind: family for family, kinds in _WETTFINDER_FAMILY_KINDS.items() for kind in kinds
 }
@@ -523,6 +530,70 @@ def build_handball_wettfinder_card(selection) -> WettfinderCard:
     )
 
 
+def _volleyball_selection(game, market) -> str:
+    if market.kind == "total_sets":
+        direction = {"over": "Über", "under": "Unter"}[market.side]
+        line = f"{market.line:.1f}".replace(".", ",")
+        return f"{direction} {line} Sätze"
+    team = {"home": game.home_name, "away": game.away_name}[market.side]
+    if market.kind != "set_handicap":
+        return team
+    meaning = {1.5: "mindestens zwei Sätze", 2.5: "mindestens ein Satz",
+               -1.5: "Sieg mit 3:0 oder 3:1", -2.5: "Sieg mit 3:0"}[market.line]
+    signed_line = f"{market.line:+.1f}".replace(".", ",")
+    return f"{team} {signed_line} · {meaning}"
+
+
+def _volleyball_basis(game, fit, side: str) -> str:
+    # Totals have no selected team, so describe the home team's match-up.
+    if side == "away":
+        team, venue, own, other = game.away_name, "auswärts", fit.away_games, fit.home_games
+        chance, neutral = 1 - fit.home_set_probability, 1 - fit.neutral_home_set_probability
+    else:
+        team, venue, own, other = game.home_name, "zu Hause", fit.home_games, fit.away_games
+        chance, neutral = fit.home_set_probability, fit.neutral_home_set_probability
+    return (f"Satzchance für {team}: {format_probability(chance)} {venue}, "
+            f"{format_probability(neutral)} auf neutralem Feld. "
+            f"Mit Gegnerstärke aus {own} eigenen Ligaspielen und {other} des Gegners.")
+
+
+def build_volleyball_cards(selection, *, now: datetime) -> tuple[WettfinderCard, ...]:
+    """Read-only alternatives from one validated best-of-five publication."""
+    from volleyball_daily import LEAGUE_NAMES
+
+    game, fit = selection.game, selection.forecast
+    if now.utcoffset() is None or game.status != "NS" or not selection.observed_at <= now < game.kickoff:
+        return ()
+    today = now.astimezone(_ZURICH_TZ).date()
+    if selection.observed_at.astimezone(_ZURICH_TZ).date() != today or (game.day - today).days not in (0, 1):
+        return ()
+    start = game.kickoff.isoformat()
+    stakes = volleyball_stakes(selection)
+    cards = []
+    # The reader removed offers below the floor. Each line is binary: only
+    # the original model majority can survive, never its priced complement.
+    for market in selection.markets:
+        if not .5 < market.probability <= 1:
+            continue
+        market_key = f"VOLLEYBALL_{market.kind.upper()}"
+        key = f"volleyball:{game.game_id}:{market.kind}:{market.side}:{market.line}"
+        cards.append(WettfinderCard(
+            key=key, sport="Volleyball", competition=LEAGUE_NAMES[game.league_id],
+            scheduled_start_label=format_scheduled_start(start), scheduled_start=start,
+            event_label=f"{game.home_name} – {game.away_name}", home_team=game.home_name, away_team=game.away_name,
+            home_team_id=game.home_id, away_team_id=game.away_id,
+            fixture_source="API-Volleyball", provider_event_id=str(game.game_id),
+            market_key=market_key, market="Spielsieger" if market.kind == "winner" else _VOLLEYBALL_FAMILIES[market_key],
+            selection=_volleyball_selection(game, market), model_probability=market.probability,
+            cautious_probability=None, value_threshold=None, observed_odds=None, bookmaker=None, reference_quote=None,
+            price_code="", price_label="", price_tone="", evidence_label="Modell-Auswahl", evidence_tone="muted",
+            context_label="", detail="", analysis_basis=_volleyball_basis(game, fit, market.side), stakes=stakes,
+            confirmed_tip=False, manual_quote_key=key, can_check_manual_quote=False, display_only=True,
+            next_day_preview=game.day != today,
+        ))
+    return tuple(sorted(cards, key=lambda card: -card.model_probability))
+
+
 def build_wettfinder_card(
     signal: ModelSignal,
     quote: object = None,
@@ -779,6 +850,11 @@ def _group_additional(
     )
 
 
+def _volleyball_projection(card: WettfinderCard) -> bool:
+    return (card.display_only and card.sport == "Volleyball" and card.fixture_source == "API-Volleyball"
+            and card.market_key in _VOLLEYBALL_FAMILIES)
+
+
 def compose_wettfinder_catalog(
     cards: Iterable[WettfinderCard],
     *,
@@ -809,7 +885,12 @@ def compose_wettfinder_catalog(
         or not 0 <= min_probability <= 1
     ):
         raise ValueError("min_probability must be a fraction between 0 and 1")
-    coherent = select_consumer_forecasts(cards)
+    # Independent set alternatives are not a jointly playable scenario.
+    # Keep them out of recommendation coherence and published event leads.
+    ordinary, volleyball = [], []
+    for card in cards:
+        (volleyball if _volleyball_projection(card) else ordinary).append(card)
+    coherent = select_consumer_forecasts(ordinary)
     # Owner decision 23.10.2026: the lead of a game is its most probable shown
     # selection within one model revision; pools without a comparable
     # revision get no lead instead of an invented one.
@@ -818,7 +899,7 @@ def compose_wettfinder_catalog(
     lead_keys = {card.key for card in event_leads}
     comparison_events_without_anchor = {_fixture_identity(card) for card in coherent
         if card.unvalidated_league_transfer and _fixture_identity(card) not in ranked_events}
-    original = [card for card in coherent if not card.quote_floor_excluded]
+    original = [card for card in (*coherent, *volleyball) if not card.quote_floor_excluded]
     requested = _token(sport_filter)
     if requested in _ALL_SPORT_FILTERS:
         ordered = _round_robin_by_sport(original)
@@ -847,7 +928,15 @@ def meets_min_probability(card: WettfinderCard, min_probability: float) -> bool:
     return round(value * 100, 1) >= round(min_probability * 100, 1)
 
 
+def wettfinder_market_families(sport_filter: str) -> tuple[str, ...]:
+    if sport_filter == "Volleyball":
+        return (_ALL_WETTFINDER_FAMILIES, *_VOLLEYBALL_FAMILIES.values())
+    return WETTFINDER_MARKET_FAMILIES if sport_filter == "Alle" else _STANDARD_MARKET_FAMILIES
+
+
 def _wettfinder_market_family(card: WettfinderCard) -> str:
+    if _volleyball_projection(card):
+        return _VOLLEYBALL_FAMILIES[card.market_key]
     key = str(card.market_key or "").strip().upper()
     if key == "HANDBALL_1X2" and _token(card.sport) == "handball":
         return "Sieger & Ergebnis"
@@ -875,6 +964,7 @@ def best_wettfinder_by_market(
 
     cards = catalog.featured + catalog.additional
     candidates: dict[tuple, list[WettfinderCard]] = {}
+    volleyball: dict[tuple[str, str], WettfinderCard] = {}
     for card in cards:
         value = card.model_probability
         if (card.quote_floor_excluded or isinstance(value, bool) or not isinstance(value, (int, float))
@@ -882,6 +972,13 @@ def best_wettfinder_by_market(
             continue
         card_family = _wettfinder_market_family(card)
         if family == _ALL_WETTFINDER_FAMILIES or card_family == family:
+            if _volleyball_projection(card):
+                # Multiple lines of one family, bound to a single published
+                # forecast by the reader. Rank without creating a tip lead.
+                slot = (_fixture_identity(card), card_family)
+                if slot not in volleyball or value > volleyball[slot].model_probability:
+                    volleyball[slot] = card
+                continue
             comparison_group = (card_family,)
             if card_family == "Torbereiche":
                 spec = MARKET_BY_KEY[str(card.market_key).strip().upper()]
@@ -899,6 +996,7 @@ def best_wettfinder_by_market(
     # Display-only selections have already been chosen by the producer and
     # intentionally carry no comparable revision in the betting catalog.
     selected_ids.update(id(card) for pool in candidates.values() for card in pool if card.display_only)
+    selected_ids.update(id(card) for card in volleyball.values())
     groups = _group_additional(card for card in cards if id(card) in selected_ids)
     visible_events = {group.fixture_identity for group in groups}
     anchors = tuple(card for card in catalog.event_leads if _fixture_identity(card) in visible_events)
@@ -1414,7 +1512,9 @@ __all__ = [
     "WettfinderReleaseOverlay",
     "build_wettfinder_card",
     "build_handball_wettfinder_card",
+    "build_volleyball_cards",
     "compose_wettfinder_catalog",
+    "wettfinder_market_families",
     "wettfinder_overview",
     "group_wettfinder_games",
     "wettfinder_game_label",
