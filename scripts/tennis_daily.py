@@ -784,8 +784,11 @@ def auto_settle_completed(today: str | None = None) -> int:
         if fixture_source == sportstats.PROVIDER.casefold() and (
             sportstats.utc_start(match["scheduled_start_utc"]) != sportstats.utc_start(row.get("scheduled_start_utc"))
             or row.get("best_of") != 2 * match["winner_sets"] - 1
-            or {str(row[k]).strip().casefold() for k in ("player_a", "player_b")}
-            != {match[k].casefold() for k in ("player_a", "player_b")}
+            or not row.get("sportstats_players_v1")
+            or {(str(row[k]).strip().casefold(), pid) for k, pid in zip(
+                ("player_a", "player_b"), row["sportstats_players_v1"])}
+            != {(match[k].casefold(), pid) for k, pid in zip(
+                ("player_a", "player_b"), match["sportstats_players_v1"])}
         ):
             continue
         match_players = {
@@ -1134,6 +1137,8 @@ def refresh_pending_predictions(
                 prediction.context_evidence["surface_evidence"] = surface_evidence
             from tennis.customer_facts import attach_customer_statistics
             attach_customer_statistics(prediction, workload, tour=row["tour"])
+            if row.get("fixture_source") == sportstats.PROVIDER:
+                prediction.context_evidence["sportstats_players_v1"] = context["sportstats_players_v1"]
             # Do not append a pre-start prediction after the event has started
             # while a slow computation was running.
             finished_at = _refresh_now() if as_of is None else checked_at
@@ -1268,6 +1273,8 @@ def scan_fixtures(
                 pred.context_evidence["surface_evidence"] = surface_evidence
             from tennis.customer_facts import attach_customer_statistics
             attach_customer_statistics(pred, workload_history, tour=tour)
+            if fx.get("fixture_source") == sportstats.PROVIDER:
+                pred.context_evidence["sportstats_players_v1"] = fx["sportstats_players_v1"]
             store_options = dict(provider_event_id=fx.get("provider_event_id") or None,
                 scheduled_start_utc=fx.get("scheduled_start_utc"), fixture_source=fx.get("fixture_source"),
                 modeled_at=decision_at, append_observed_at=append_observed_at, db_path=db_path)

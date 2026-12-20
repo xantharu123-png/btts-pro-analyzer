@@ -1048,6 +1048,9 @@ def _valid_tennis_next_day_record(row, *, publication: datetime, day: date) -> b
     if not isinstance(row, dict):
         return False
     source, native_id = row.get('fixture_source'), row.get('provider_event_id')
+    from tennis.fixture_availability import source_visible
+    if not source_visible(row):
+        return False
     if (source not in ('ESPN', 'SofaScore', 'SportStatsAPI') or not isinstance(native_id, str)
             or not native_id.isascii() or not 1 <= len(native_id) <= 19):
         return False
@@ -2157,8 +2160,9 @@ def automated_wettfinder_forecasts(
     ]
     policies = _current_automated_policies()
     forecasts: List[ModelSignal] = []
+    from tennis.fixture_availability import source_visible
     for row in rows:
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or not source_visible(row):
             continue
         if row.get('source') == TEAM_RESEARCH_SOURCE:
             if valid_research_row(row, now=current):
@@ -2353,7 +2357,10 @@ def automated_wettfinder_signals(
 
     signals: List[ModelSignal] = []
     current_policies = _current_automated_policies()
+    from tennis.fixture_availability import source_visible
     for row in candidates:
+        if not source_visible(row):
+            continue
         row_sport = str(row.get("sport") or "").strip().casefold().replace("ß", "ss")
         row_is_football = (
             row.get("source") == "football_challenge" or row_sport == "fussball"

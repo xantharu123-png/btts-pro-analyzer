@@ -992,6 +992,22 @@ def already_stored(match_date: str, player_a: str, player_b: str) -> bool:
     return row is not None
 
 
+def _original_sportstats_pair(conn, prediction_id):
+    from .prediction_revisions import _decode_stored_revision, _revision_digest
+    from .sportstats import validated_players
+    first = conn.execute(
+        "SELECT revision_id,payload_json FROM prediction_revisions WHERE prediction_id=? "
+        "ORDER BY modeled_utc LIMIT 1", (prediction_id,),
+    ).fetchone()
+    if first is None or _revision_digest(prediction_id, first[1]) != first[0]:
+        return None
+    try:
+        original = _decode_stored_revision(first[1])
+        return validated_players(json.loads(original["context_json"])["sportstats_players_v1"])
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
 def store_prediction(
     match_date: str,
     tour: str,
@@ -1029,6 +1045,9 @@ def store_prediction(
         else getattr(prediction, "modeled_at", None) or time.time()
     )
     context = getattr(prediction, "context_evidence", {})
+    if fixture_source == "SportStatsAPI":
+        from .sportstats import validated_players
+        participant_ids = validated_players(context.get("sportstats_players_v1"))
     if "context_model" in context:
         raise ValueError("a previous context link cannot be inherited by a new prediction")
     if context_model is not None or context_original is not None or context_original_published_at is not None:
@@ -1133,6 +1152,8 @@ def store_prediction(
                 ),
             ).fetchone()
         if existing:
+            if fixture_source == "SportStatsAPI" and _original_sportstats_pair(conn, existing[0]) != participant_ids:
+                raise FixtureIdentityConflict("changed SportStatsAPI participants")
             if context_model is not None:
                 stored_tour = conn.execute("SELECT tour FROM predictions WHERE id=?", (existing[0],)).fetchone()[0]
                 if stored_tour != tour:
@@ -1317,7 +1338,11 @@ def pending_predictions() -> List[Dict]:
         rows = conn.execute(
             "SELECT * FROM predictions WHERE settled=0 ORDER BY match_date"
         ).fetchall()
-    return [row for r in rows if not prediction_is_retired(row := dict(r)) and row["id"] not in superseded]
+        pending = [row for r in rows if not prediction_is_retired(row := dict(r)) and row["id"] not in superseded]
+        for row in pending:
+            if row.get("fixture_source") == "SportStatsAPI":
+                row["sportstats_players_v1"] = _original_sportstats_pair(conn, row["id"])
+        return pending
 
 
 def _result_observation_iso(value: datetime | str | None) -> str:

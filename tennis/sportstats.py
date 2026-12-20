@@ -1,6 +1,8 @@
 """Private, opt-in daily singles scoreboards. Never query odds or alias ESPN IDs."""
 from datetime import date, datetime, timedelta, timezone
+import json
 import re
+import time
 from zoneinfo import ZoneInfo
 
 import requests
@@ -43,6 +45,14 @@ def _player(row):
     return _identifier(row, "id", "p"), name
 
 
+def validated_players(value):
+    if (type(value) is not list or len(value) != 2 or value[0] == value[1]
+            or any(type(item) is not str or not re.fullmatch(r"p[a-z0-9]{1,18}|[1-9][0-9]{0,18}", item)
+                   for item in value)):
+        raise ValueError("invalid SportStatsAPI player identity")
+    return value
+
+
 def utc_start(value):
     if isinstance(value, str) and len(value) <= 40:
         try:
@@ -63,6 +73,9 @@ def _parse(rows, day, tour, *, results, surface_parser, received):
                 or str(row.get("discipline")).lower() != "singles"):
             raise Unavailable("unexpected competition")
         status = str(row.get("status")).casefold()
+        if status not in {"ns", "set 1", "set 2", "set 3", "set 4", "set 5",
+                          "finished", "retired", "cancelled"}:
+            raise Unavailable("unknown match status")
         if status != ("finished" if results else "ns"):
             continue
         if row.get("status_code") not in (None, "final" if results else "scheduled"):
@@ -81,6 +94,7 @@ def _parse(rows, day, tour, *, results, surface_parser, received):
             raise Unavailable("ambiguous match")
         seen.add(match_id)
         match = dict(player_a=name_a, player_b=name_b, provider_event_id=match_id,
+                     sportstats_players_v1=[str(aid), str(bid)],
                      scheduled_start_utc=start.isoformat(timespec="seconds").replace("+00:00", "Z"),
                      tour=tour, fixture_source=PROVIDER, match_date=day.isoformat())
         if results:
@@ -108,6 +122,7 @@ class Scoreboards:
     def __init__(self, key):
         self._key = key
         self._remaining = 12
+        self._requests = []
 
     def read(self, day, tour, *, results, surface_parser, clock):
         if self._remaining <= 0:
@@ -116,16 +131,26 @@ class Scoreboards:
         params = {"tour": tour.lower(), "discipline": "singles", "limit": 100,
                   "date_from": (target - timedelta(days=1)).isoformat(), "date_to": day,
                   "status": "Finished" if results else "NS"}
+        if len(self._requests) >= 5:
+            pause = self._requests[-5] + 61 - time.monotonic()
+            if pause > 0:
+                time.sleep(pause)
+        self._requests.append(time.monotonic())
         self._remaining -= 1
         try:
-            response = requests.get(_URL, headers={"Authorization": "Bearer " + self._key},
-                                    params=params, timeout=15, allow_redirects=False)
-            if response.status_code != 200:
-                if response.status_code in (401, 403, 429):
-                    self._remaining = 0
-                raise Unavailable(f"HTTP {response.status_code}")
-            payload = response.json()
-        except (requests.RequestException, ValueError):
+            with requests.get(_URL, headers={"Authorization": "Bearer " + self._key},
+                              params=params, stream=True, timeout=15, allow_redirects=False) as response:
+                if response.status_code != 200:
+                    if response.status_code in (401, 403, 429):
+                        self._remaining = 0
+                    raise Unavailable(f"HTTP {response.status_code}")
+                data = bytearray()
+                for chunk in response.iter_content(16384):
+                    if len(data) + len(chunk) > 1024 * 1024:
+                        raise Unavailable("response too large")
+                    data.extend(chunk)
+                payload = json.loads(data)
+        except (requests.RequestException, ValueError, RecursionError):
             raise Unavailable("unreadable response") from None
         if (not isinstance(payload, dict) or payload.get("success") is not True
                 or not isinstance(meta := payload.get("meta"), dict) or meta.get("warnings")

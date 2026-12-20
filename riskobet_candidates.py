@@ -1185,6 +1185,10 @@ def adapt_tennis_shadow(
     rows = current_native_forecasts(rows, as_of=now)
     outputs: list[RiskAdapterResult] = []
     for row in rows:
+        # This export only persists a hashed event key, so a private feed
+        # could not be withdrawn or attributed on a later access-mode change.
+        if str(row.get("fixture_source") or "").strip().casefold() == "sportstatsapi":
+            continue
         prediction_id = row["id"]
         if (
             not isinstance(prediction_id, int)

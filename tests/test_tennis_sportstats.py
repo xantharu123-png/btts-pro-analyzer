@@ -29,6 +29,7 @@ def regular(monkeypatch, matches, *, enabled=True, failure=None, more=False):
     def get(url, **options):
         response = requests.Response()
         response.status_code = 403
+        response._content_consumed = True
         if url.startswith("https://api.sportstatsapi.com/"):
             assert enabled
             assert options["allow_redirects"] is False
@@ -66,6 +67,7 @@ def test_three_denials_use_only_dated_singles_in_zurich_and_native_identity(monk
     assert (fx["provider_event_id"], fx["fixture_source"]) == ("789", "SportStatsAPI")
     assert (fx["surface"], fx["indoor"], fx["tour"]) == ("Hard", True, "ATP")
     assert fx["match_date"] == DAY
+    assert fx["sportstats_players_v1"] == ["10", "20"]
     assert _signal_event_identity("Tennis", "key", "Player Alpha", "Player Beta", NOW,
         fixture_source="SportStatsAPI", provider_event_id="789") == stable_event_key("tennis", "sportstatsapi", "789")
 
@@ -73,7 +75,7 @@ def test_three_denials_use_only_dated_singles_in_zurich_and_native_identity(monk
 @pytest.mark.parametrize("change", [
     {"start_at": None}, {"start_at": "2026-12-19T12:00:00"},
     {"match_id": True}, {"tour": "itf men"}, {"discipline": "doubles"},
-    {"stage": None}, {"surface": "unknown"},
+    {"stage": None}, {"surface": "unknown"}, {"status": None}, {"status": "mystery"},
     {"competitor2": {"id": 10, "name": "Player Alpha"}},
 ])
 def test_bad_scheduled_match_is_not_a_successful_empty_day(monkeypatch, change):
@@ -92,6 +94,28 @@ def test_unavailable_or_incomplete_replacement_does_not_hide_the_original_failur
     assert "offline" not in str(failure.value)
 
 
+def test_large_response_is_rejected_before_json_decode(monkeypatch):
+    with regular(monkeypatch, [event(ignored="x" * (1024 * 1024))]):
+        with pytest.raises(daily.ProviderFetchError, match="too large"):
+            daily.fetch_fixtures(DAY)
+
+
+def test_private_scoreboards_obey_minute_and_run_limits(monkeypatch):
+    import time
+    tick = [0.]
+    with regular(monkeypatch, []):
+        monkeypatch.setattr(time, "monotonic", lambda: tick[0])
+        monkeypatch.setattr(time, "sleep", lambda delta: tick.__setitem__(0, tick[0] + delta))
+        run = daily._DAILY_SOURCES.get()
+        times = []
+        for _ in range(12):
+            assert daily._private_matches(run, DAY, "ATP", results=True) == []
+            times.append(tick[0])
+        assert all(times[i + 5] - t >= 60 for i, t in enumerate(times[:-5]))
+        with pytest.raises(daily.ProviderFetchError, match="deferred"):
+            daily._private_matches(run, DAY, "ATP", results=True)
+
+
 def test_failure_of_one_tour_keeps_other_observed_tour_with_incomplete_status(monkeypatch):
     observed = []
     data = {"atp": [event(surface=None)], "wta": [event(tour="wta", match_id=800)]}
@@ -106,10 +130,12 @@ def test_only_same_tour_players_time_and_completed_score_may_settle(monkeypatch)
     finished["competitor1"].update(sets_won=2, winner=True)
     finished["competitor2"].update(sets_won=1, winner=False)
     row = dict(id=1, match_date=DAY, scheduled_start_utc=START, player_a="Player Beta", player_b="Player Alpha",
-               fixture_source="SportStatsAPI", provider_event_id="789", tour="ATP", best_of=3)
+               fixture_source="SportStatsAPI", provider_event_id="789", tour="ATP", best_of=3,
+               sportstats_players_v1=["20", "10"])
     pending = [row, dict(row, id=2, scheduled_start_utc="2026-12-19T05:00:00Z"),
                dict(row, id=3, player_b="Player Gamma"), dict(row, id=4, tour="WTA"),
-               dict(row, id=5, player_b="Patrick Alpha")]
+               dict(row, id=5, player_b="Patrick Alpha"), dict(row, id=6, sportstats_players_v1=["20", "50"]),
+               dict(row, id=7, sportstats_players_v1=["10", "20"]), dict(row, id=8, sportstats_players_v1=None)]
     settled = []
     monkeypatch.setattr(daily.shadow, "recover_open_side_settlements", lambda: 0)
     monkeypatch.setattr(daily.shadow, "pending_predictions", lambda: pending)
@@ -120,6 +146,23 @@ def test_only_same_tour_players_time_and_completed_score_may_settle(monkeypatch)
     assert settled == [(1, "Player Alpha", 1, 2)]
     with regular(monkeypatch, [dict(finished, status="Retired", status_code="retired")]):
         assert daily.auto_settle_completed("2026-12-20") == 0
+
+
+def test_native_ids_are_frozen_with_initial_revision_and_cannot_change(tmp_path, monkeypatch):
+    from tests.test_tennis_prediction_revisions import prediction, NOW as at, START as starts
+    from datetime import timedelta
+    monkeypatch.setattr(daily.shadow, "DB_PATH", tmp_path / "tennis.db")
+    pred = prediction()
+    pred.context_evidence["sportstats_players_v1"] = ["p10", "p20"]
+    def store(when):
+        return daily.shadow.store_prediction("2030-01-02", "ATP", "Test Open", pred,
+            provider_event_id="m123", fixture_source="SportStatsAPI",
+            scheduled_start_utc=starts.isoformat(), modeled_at=when)
+    assert store(at) > 0
+    assert daily.shadow.pending_predictions()[0]["sportstats_players_v1"] == ["p10", "p20"]
+    pred.context_evidence["sportstats_players_v1"] = ["p10", "p30"]
+    with pytest.raises(daily.shadow.FixtureIdentityConflict):
+        store(at + timedelta(minutes=20))
 
 
 def test_source_survives_publication_and_never_takes_an_espn_result(tmp_path, monkeypatch):
@@ -154,6 +197,8 @@ def test_only_private_use_with_visible_attribution(monkeypatch):
 
 
 def test_valid_next_day_event_does_not_drop_its_source(tmp_path, monkeypatch):
+    monkeypatch.setenv("BETBOY_CUSTOMER_ACCESS_REQUIRED", "0")
+    monkeypatch.setenv("SPORTSTATSAPI_KEY", "offline")
     from tests.test_wettfinder_tennis_next_day import _run, _saved_prediction
     saved = dict(_saved_prediction(17), fixture_source="SportStatsAPI")
     _, doc, *_ = _run(tmp_path, monkeypatch, [saved])
@@ -170,10 +215,55 @@ def test_provider_codes_instead_of_numeric_ids_are_preserved_without_relabelling
 
 
 def test_code_only_next_day_record_is_accepted_for_sportstats_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("BETBOY_CUSTOMER_ACCESS_REQUIRED", "0")
+    monkeypatch.setenv("SPORTSTATSAPI_KEY", "offline")
     from tests.test_wettfinder_tennis_next_day import _run, _saved_prediction
     saved = dict(_saved_prediction(18, provider_event_id="mza0u"), fixture_source="SportStatsAPI")
     _, doc, *_ = _run(tmp_path, monkeypatch, [saved])
     assert doc["tennis_next_day"]["candidates"][0]["provider_event_id"] == "mza0u"
+
+
+@pytest.mark.parametrize("switch", ["customer", "no_key"])
+def test_private_source_is_not_visible_after_access_change(tmp_path, monkeypatch, switch):
+    from tests.test_wettfinder_tennis_next_day import _run, _saved_prediction, TODAY, NOW as now
+    from tennis.fixture_availability import current_native_forecasts
+    from ev_signal_sources import automated_wettfinder_snapshot
+    monkeypatch.setenv("BETBOY_CUSTOMER_ACCESS_REQUIRED", "0")
+    monkeypatch.setenv("SPORTSTATSAPI_KEY", "offline")
+    rows = [dict(_saved_prediction(17, day=TODAY, probability=.61), fixture_source="SportStatsAPI"),
+            dict(_saved_prediction(18), fixture_source="SportStatsAPI"), _saved_prediction(19)]
+    path, doc, *_ = _run(tmp_path, monkeypatch, rows)
+    snapshot = automated_wettfinder_snapshot(path, now=now)
+    assert len(snapshot.tennis_previews) == 2
+    assert any(s.fixture_source == "SportStatsAPI" for s in snapshot.forecasts)
+    if switch == "customer":
+        monkeypatch.setenv("BETBOY_CUSTOMER_ACCESS_REQUIRED", "1")
+    else:
+        monkeypatch.delenv("SPORTSTATSAPI_KEY")
+    snapshot = automated_wettfinder_snapshot(path, now=now)
+    assert [s.fixture_source for s in snapshot.tennis_previews] == ["ESPN"]
+    assert not any(s.fixture_source == "SportStatsAPI" for s in (*snapshot.forecasts, *snapshot.signals))
+    assert current_native_forecasts(rows, as_of=now) == [rows[2]]
+
+
+def test_private_provider_rows_not_in_anonymous_risk_export_or_public_history(tmp_path, monkeypatch):
+    import tennis_tab
+    from riskobet_candidates import adapt_tennis_shadow
+    from tests.test_tennis_prediction_revisions import prediction, NOW as at, START as starts
+    path = tmp_path / "tennis.db"
+    monkeypatch.setattr(daily.shadow, "DB_PATH", path)
+    monkeypatch.setattr(tennis_tab, "DB_PATH", path)
+    monkeypatch.setenv("BETBOY_CUSTOMER_ACCESS_REQUIRED", "0")
+    monkeypatch.setenv("SPORTSTATSAPI_KEY", "offline")
+    pred = prediction()
+    pred.context_evidence["sportstats_players_v1"] = ["p10", "p20"]
+    daily.shadow.store_prediction("2030-01-02", "ATP", "Test Open", pred,
+        provider_event_id="m123", fixture_source="SportStatsAPI",
+        scheduled_start_utc=starts.isoformat(), modeled_at=at)
+    assert len(tennis_tab._load_predictions()) == 1
+    assert adapt_tennis_shadow(path, as_of=at) == ()
+    monkeypatch.setenv("BETBOY_CUSTOMER_ACCESS_REQUIRED", "1")
+    assert not tennis_tab._load_predictions()
 
 
 def test_verified_set_score_recovery_recognizes_its_own_native_source():
