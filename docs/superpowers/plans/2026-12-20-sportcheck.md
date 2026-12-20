@@ -36,4 +36,5 @@ Keine Extrascans, Backups, gekauften Zugänge, Preismerkmale oder neuen Auswahlg
 ### Task 3: Nachprüfung
 
 - [x] `consumer_tip_performance.build_consumer_tip_performance_report`: 20.11.–12.12., erste Hauptkarte, eindeutige Spiele, getrennte Tage, Tagesbootstrap.
-- [ ] Bericht in `docs/audits/2026-12-20-sportcheck.md`, `python -m pytest tests -q`, `git diff --check`, `STATUS.md`. Keine ungefragte Veröffentlichung.
+- [x] Bericht in `docs/audits/2026-12-20-sportcheck.md`, `python -m pytest tests -q`, `git diff --check`, `STATUS.md`. Keine ungefragte Veröffentlichung.
+  Nachweis: Gruppenlauf mit einzeln abgeglichenen Nachtests (siehe Bericht); Freigabe zum Push und Deploy durch den Nutzer.

@@ -6,18 +6,20 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 20.12.2026 – codex/sportcheck-20261220
 
-Basis `9c96d37` (PR #224), Änderungen nur lokal. Kein neuer Scan oder Backup.
+Basis `9c96d37` (PR #224). Release-Zweig: `codex/sportcheck-20261220`.
 [Sportcheck und Nachweise](docs/audits/2026-12-20-sportcheck.md).
 Fußball ≥80 %: 111/143 im getrennten Archivzeitraum, keine Regeländerung.
 Handball: Angriff und Abwehr getrennt auf neuer Kartenbasis, identische
 Siegchancen im Rücktest. Kein Zusatzfilter. Tennis: private Ersatzquelle
 vorbereitet, noch kein echter Quellenlauf. ESPN-Altergebnisse bleiben offen.
-787 gezielte Tests je Preisregel bestanden, darunter 28 Tennis-Adaptertests.
-Fußball-Indexprüfung lokal korrigiert (`20ce4fe`). Der vor den Korrekturen gestartete
-Gesamtlauf meldete Fehler; keine Aussage über eine vollständig grüne Suite.
-Tennis-Identitäten und Lesezugriff nach Review korrigiert (`9e991a3`).
-Offen: Vollsuite auf korrigiertem Stand, privater Tenniszugang, technischer
-Abnahmelauf zur regulären Zeit und Entscheidung über Veröffentlichung.
+Fußball-Indexprüfung, Zugriffsprüfung für Tennis und veraltete Teamlogo-
+Zuordnung korrigiert. Testdatenbanken für API-Budgets je Test isoliert.
+Offline: 18.464 Tests inkl. Nachtests bestanden, 99 übersprungen. Alle
+18.563 Fälle namentlich abgeglichen. 115 Untertests. Ruff und Offline-
+Funktionsprüfung bestanden. Kein Sportscan oder Backup.
+Alle 56 roten Fälle des älteren Laufs bestanden im Einzelabgleich.
+Windows-Testreihenfolge repariert (`68e70ed`); Freigabe via CI und VPS-Prüfung.
+Privaten Tenniszugang separat einrichten; nur im regulären Lauf abnehmen.
 
 ### Früherer Stand vom 11.12.2026
 

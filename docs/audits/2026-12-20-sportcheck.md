@@ -175,3 +175,75 @@ Offline: 787 Tests je Preisregel (darunter 28 Adaptertests). 160 weitere
 Tests der Kontextprüfung, drei plattformbezogene Überspringungen, drei durch
 Sandbox-Pfade oder Hardlinks blockierte Tests separat außerhalb der Sandbox
 bestanden. Der Gesamtlauf begann vor den Korrekturen, daher kein Vollnachweis.
+
+## Nachprüfung vor dem Release
+
+- Der erste Gesamtlauf begann vor der Indexkorrektur. Für den zweiten
+  Durchgang wurden sämtliche Testdateien in fünf disjunkte Gruppen aufgeteilt.
+  Abgleich: Testmodul, Klasse, parametrischer Testname und Vorkommen gegen
+  `python -m pytest tests --collect-only -q`. Ein erfolgreicher Nachtest ersetzt
+  nur das gleichnamige Ergebnis, ohne Nenner oder Zahl der Tests zu erhöhen.
+- Unter Windows sank der freie Speicher während mehrerer Tests unter die
+  vorgeschriebene Reserve von 4 GiB. Kein Grenzwert wurde verändert.
+  Die drei vollständigen Tennis-Speicherdateien (225 Tests), die drei
+  Belegdateien (159 Tests) und die betroffenen Diagnosetests wurden auf
+  einem Laufwerk mit freier Reserve wiederholt. Alle Eingaben synthetisch.
+- `test_idle_or_healthy_worker_never_probes_provider[True-headers1]`:
+  bei `tmp_path_retention_policy=failed` konnte pytest den Pfad eines
+  gelöschten Ledgers erneut vergeben. Die Test-Fixture räumt den pro Pfad
+  gespeicherten Governor nun nach jeder Variante ab. Produktives API-Limit
+  und Behandlung verschwundener Datenbanken unverändert.
+- `test_cricket_country_can_match_only_unique_reviewed_provider_identity`:
+  zwei Logo-Manifeste mit identischer Änderungszeit lieferten die alte ID
+  aus dem Cache. Jetzt ist der Inhalt (höchstens 128 KiB gültige lokale
+  Metadaten, Cachegröße 1) der Schlüssel. Der Regressionstest erzwingt
+  dabei auch eine andere Zuordnung bei gleicher Dateigröße.
+  Keine Bild-Downloads. Beide Korrekturen: `0df166e`.
+
+### Testabgleich (Windows, Python 3.12)
+
+| Gruppe | Fälle | Direkt bestanden | Übersprungen | Im Nachtest geklärt |
+|---|---:|---:|---:|---:|
+| 1 | 3.720 | 3.651 | 22 | 47 |
+| 2 | 4.193 | 4.147 | 37 | 9 |
+| 3 | 3.520 | 3.475 | 12 | 33 |
+| 4 | 3.086 | 3.066 | 14 | 6 |
+| 5 | 4.044 | 4.030 | 14 | 0 |
+| Gesamt | 18.563 | 18.369 | 99 | 95 |
+
+Abgleich mit der aktuellen Testliste: 18.563 eindeutige Fälle aus 558 Dateien,
+0 fehlend, 0 überzählig; nach den Nachtests **18.464 bestanden**, 99
+übersprungen, 0 offen. Zusätzlich 115 bestandene Untertests, nicht als
+separate Fälle gezählt. Das ist ein vollständiger Abgleich mit Nachtests,
+kein durchgehend grüner Einzelprozess. Übersprungene Prüfungen (z. B.
+Linux-Dateirechte) sind keine Erfolge; es gab keinen Test am Sportanbieter.
+
+Unabhängige Gegenprobe nach Rückkehr der freien Reserve auf C: alle 95
+ursprünglich roten Fälle des Gruppenlaufs auf dem ursprünglichen Laufwerk
+erneut bestanden (inklusive der zwei Korrekturen). Identische Test-IDs und
+Parameter per JUnit abgeglichen. Keine zusätzlichen Fälle im Nenner.
+
+### Erster, vor den Änderungen gestarteter Gesamtlauf
+
+Der ältere Einzelprozess lief bis zum Ende (2:14:26, 18.393 bestanden,
+40 fehlgeschlagen, 16 Fehler bei der Einrichtung, 99 übersprungen).
+Er hatte 15 Fälle weniger eingesammelt als der spätere vollständige Lauf.
+Abgleich aller 56 roten Test-IDs mit den späteren Protokollen: 56 bestanden,
+keine ungeklärte ID.
+
+- 28 Fälle aus vier Fußball-/Kontextmodulen: vor der Änderung importierter
+  Schema-Prüfer, siehe Indexkorrektur oben.
+- 8 Fälle der nativen Diagnose beim Unterschreiten der Speicherreserve;
+  auch auf C: mit freier Reserve wieder bestanden.
+- 19 Fälle mit Git-Zugriff (16 E-Sport, 2 Multigoal, 1 Produktprüfung).
+  Reproduzierbar allein mit dem Challenge-Test zur externen Schlüsselpflicht
+  vor dem Multigoal-Test der unveränderten Altmärkte: Windows verlor bei der
+  vollständigen Wiederherstellung von `os.environ` leere geerbte Variablen,
+  Git meldete einen fehlenden Konfigurationswert. Nur die ausdrücklich
+  benötigten Variablen der Ledger-Tests ändern und zurücksetzen (`68e70ed`).
+  Dieselbe Reihenfolge danach 2/2, gemeinsam sechs Testmodule mit 206/206
+  sowie 53 Untertests bestanden. Keine Änderung an der Anwendung oder Git.
+- 1 Test zum Kleinstaatenfilter: Der laufende Prozess las per
+  `inspect.getsource` die Nachbarfunktion aus der zwischenzeitlich
+  geänderten Datei. In einem frischen Prozess mit konsistentem Quellstand
+  mehrfach bestanden. Weder Filter noch Test gelockert.
