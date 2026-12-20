@@ -72,6 +72,28 @@ def test_title_checks_all_rivals_including_games_in_hand_and_reachable_ties():
     assert "Meister" not in _lines(_football(sparse))
 
 
+def test_title_rejects_simultaneous_games_for_other_teams_even_across_venues():
+    games = _season()
+    fixtures = {(g["teams"]["home"]["id"], g["teams"]["away"]["id"]): g["fixture"] for g in games}
+    fixtures[23, 19]["date"] = fixtures[19, 21]["date"]
+    text = _lines(_football(games))
+    assert "34. Spieltag" in text and "Meister" not in text
+
+
+def test_title_rejects_reversed_result_contradicting_the_recorded_challenger_form():
+    def flip_challenger_win(recent):
+        assert any(r["opponent_id"] == 23 and r["venue"] == "home" and r["scored"] > r["conceded"]
+                   for r in recent["away"])
+        table = recent["stakes"]["table"]
+        home, away = table["teams"].index(12), table["teams"].index(23)
+        row = table["results"][home]
+        assert row[away] == "H"
+        table["results"][home] = row[:away] + "A" + row[away+1:]
+
+    text = _lines(_football(_season(losses=1), mutate=flip_challenger_win))
+    assert "34. Spieltag" in text and "Meister" not in text
+
+
 @pytest.mark.parametrize("stage,league", [("Play-offs", 78), ("Final", 78), ("Regular Season - 34", 79)])
 def test_format_phase_is_not_a_title(stage, league):
     text = _lines(_football(_season(), stage=stage, league=league))
@@ -147,6 +169,13 @@ def test_football_h2h_requires_opponent_id_and_current_absences_use_only_observe
     assert "7:2" not in text and "5:0" not in text
     assert "Ausfälle" in text and "8" in text and "2" in text and "NEVER" not in text
     assert "Ausfälle" not in _lines(signal, now=NOW + timedelta(hours=2))
+
+
+def test_conflicting_absences_do_not_reach_the_short_card_even_when_fresh():
+    signal = _football([])
+    signal.analysis_evidence["context"]["conflicting"] = True
+    text = _lines(signal)
+    assert "34. Spieltag" in text and "Ausfälle" not in text
 
 
 @pytest.mark.parametrize("sport,score", [("basketball", "127:100"), ("ice_hockey", "4:2")])

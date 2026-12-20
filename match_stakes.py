@@ -39,7 +39,7 @@ def _bundesliga(history, season, recent):
     from challenge_15k import _history_team_identity
 
     cutoff = _clock(recent["as_of"])
-    seen, results, teams = set(), {}, set()
+    seen, results, teams, appearances = set(), {}, set(), set()
     latest = None
     for row in history:
         raw = _mapping(row)
@@ -66,8 +66,10 @@ def _bundesliga(history, season, recent):
                 or not (status == "FT" or csv and key < 0 and status is None)
                 or "round" in league and not _regular(league["round"])
                 or home == away or (home, away) in results
+                or (home, at) in appearances or (away, at) in appearances
                 or any(type(n) is not int or not 0 <= n <= 30 for n in (h, a))):
             return None
+        appearances.update(((home, at), (away, at)))
         latest = at if latest is None else max(at, latest)
         teams.update((home, away))
         results[home, away] = "H" if h > a else "A" if a > h else "D"
@@ -119,8 +121,29 @@ def valid_football_stakes(recent):
             and grid[teams.index(recent["home_id"])][teams.index(recent["away_id"])] == "-")
 
 
-def _title(table, signal):
+def _title(recent, signal):
+    """Check the compact grid against both independently readable form lists first."""
+    context = recent["stakes"]
+    table = context["table"]
     grid = table["results"]
+    index = {team: i for i, team in enumerate(table["teams"])}
+    latest = _clock(table["latest"])
+    for side in ("home", "away"):
+        team = recent[side + "_id"]
+        for result in recent[side]:
+            at = _clock(result["played_at"])
+            if _season(at) != context["season"]:
+                continue
+            opponent = result["opponent_id"]
+            if at > latest or opponent not in index:
+                return None
+            home, away = team, opponent
+            h, a = result["scored"], result["conceded"]
+            if result["venue"] == "away":
+                home, away, h, a = opponent, team, a, h
+            expected = "H" if h > a else "A" if a > h else "D"
+            if grid[index[home]][index[away]] != expected:
+                return None
     points, ceiling = {}, {}
     for i, team in enumerate(table["teams"]):
         home, away = grid[i], "".join(row[i] for row in grid)
@@ -190,12 +213,13 @@ def signal_stakes(signal, compact, *, now, supported):
         context = recent.get("stakes")
         if context and signal.competition and signal.competition == row_competition(context):
             facts.append(_phase(context["round"]))
-            if context["table"] and (title := _title(context["table"], signal)):
+            if context["table"] and (title := _title(recent, signal)):
                 facts.append(title)
         ids = signal.home_team_id, signal.away_team_id
-        for fact in compact.facts:
-            if fact.label == "Ausfälle" and not fact.warning:
-                facts.append(f"Gemeldete Ausfälle: {fact.value}")
+        if evidence and not evidence["context"].get("conflicting"):
+            for fact in compact.facts:
+                if fact.label == "Ausfälle" and not fact.warning:
+                    facts.append(f"Gemeldete Ausfälle: {fact.value}")
     elif not supported:
         return ()
     elif signal.sport in ("E-Sport", "esports"):
