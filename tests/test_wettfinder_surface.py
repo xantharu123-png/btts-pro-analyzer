@@ -194,6 +194,71 @@ def _overlay(
     )
 
 
+def _hockey_signals(*, european=False):
+    from types import SimpleNamespace
+
+    from team_sport_forecasts import team_sport_forecast_rows
+    from test_team_sport_forecasts import NOW as clock, _snapshot
+
+    if european:
+        from test_api_hockey_integration import adapt_ice_hockey_research, api_event, api_history
+        snapshot = adapt_ice_hockey_research(api_event(), api_history(), modeled_at=clock).snapshot
+    else:
+        snapshot = _snapshot("ice_hockey")
+    rows = team_sport_forecast_rows(SimpleNamespace(snapshots=(snapshot,)), now=clock, target_date=clock.date())
+    signals = [
+        ModelSignal(event_label=row["event"], **{
+            k: v for k, v in row.items() if k in ModelSignal.__dataclass_fields__
+        })
+        for row in rows
+    ]
+    return clock, signals
+
+
+@pytest.mark.price_policy("floor")
+@pytest.mark.parametrize("price, expected", [(None, "UNPRICED"), ("1.19", "BELOW_FLOOR"), ("1.20", "PLAYABLE")])
+def test_nhl_favourite_display_distinguishes_missing_and_low_price(price, expected):
+    from test_team_sport_prices import game, odds, prices
+
+    clock, signals = _hockey_signals()
+    favourite, opponent = signals
+    assert favourite.probability > .70
+    quote = None
+    if price is not None:
+        native = game("ice_hockey")
+        binding = surface.wettfinder_quote_binding_candidate(favourite)
+        offers = odds(native, home=price)
+        # One better offer cannot override a median below the floor.
+        offers[0]["bookmakers"][0]["bets"][0]["values"][0]["odd"] = "1.35"
+        quote = prices.parse_game_quotes(offers, [binding], native, fetched_at=clock)[favourite.candidate_id]
+    card = surface.build_wettfinder_card(favourite, quote=quote, now=clock)
+    cards = [surface.build_wettfinder_card(opponent, now=clock), card]
+    for sport in ("Alle", "Eishockey"):
+        catalog = surface.compose_wettfinder_catalog(cards, sport_filter=sport)
+        view = surface.wettfinder_overview(catalog)
+        assert view.featured + view.additional == (() if price == "1.19" else (card,))
+        by_market = surface.best_wettfinder_by_market(catalog)
+        assert by_market.featured + by_market.additional == view.featured + view.additional
+    assert card.price_code == expected
+    assert card.model_probability == favourite.probability and not card.confirmed_tip
+    if price is None:
+        assert card.display_only and not card.can_check_manual_quote and not card.highlight_eligible
+        assert card.reference_quote is None and card.observed_odds is None
+
+
+@pytest.mark.price_policy("floor")
+def test_no_unpriced_nhl_exception_for_european_hockey():
+    clock, (favourite, _) = _hockey_signals(european=True)
+    assert favourite.probability > .70
+    assert surface.build_wettfinder_card(favourite, now=clock).quote_floor_excluded
+
+
+@pytest.mark.price_policy("gate")
+def test_unpriced_nhl_exception_does_not_relax_execution_gate():
+    clock, (favourite, _) = _hockey_signals()
+    assert surface.build_wettfinder_card(favourite, now=clock).quote_floor_excluded
+
+
 @pytest.mark.price_policy("gate")
 def test_card_maps_model_and_exact_consensus_without_changing_probabilities():
     signal = _signal()
