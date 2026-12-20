@@ -32,6 +32,7 @@ from forecast_compact import CompactAnalysis, build_compact_analysis, football_d
 from forecast_selection import (double_chance_supports_lead, select_consumer_forecasts,
                                 select_event_leads, unvalidated_football_transfer, validated_selection_rank)
 from tip_display_order import START_TIME, ordered_event_rows
+from match_stakes import signal_stakes
 from forecast_price_checks import has_current_price_check
 from quote_publication import publication_quote
 from betting_math import MINIMUM_RECOMMENDED_DECIMAL_ODDS
@@ -154,6 +155,7 @@ class WettfinderCard:
     display_only: bool = False
     next_day_preview: bool = False
     result_probabilities: tuple[float, float, float] | None = None
+    stakes: tuple[str, ...] = ()
 
     def __post_init__(self):
         object.__setattr__(self, 'selection_rank', validated_selection_rank(self.selection_rank))
@@ -478,6 +480,7 @@ def build_handball_wettfinder_card(selection) -> WettfinderCard:
     from handball_pilot_model import goal_margin_from_1x2
 
     key = f"handball:{selection.event_id}"
+    fixture = getattr(selection, "fixture", None)
     side = {"home": selection.home, "draw": "Unentschieden", "away": selection.away}[selection.side]
     probabilities = selection.outcome_probabilities
     margin = goal_margin_from_1x2(probabilities)
@@ -509,6 +512,8 @@ def build_handball_wettfinder_card(selection) -> WettfinderCard:
         scheduled_start=selection.starts_at.isoformat(),
         event_label=f"{selection.home} – {selection.away}", home_team=selection.home, away_team=selection.away,
         fixture_source="API-Handball", provider_event_id=selection.event_id,
+        stakes=getattr(selection, "stakes", ()),
+        home_team_id=fixture[2] if fixture else None, away_team_id=fixture[3] if fixture else None,
         market="1X2", market_key="HANDBALL_1X2", selection=side,
         model_probability=selection.probability, cautious_probability=None, value_threshold=None,
         observed_odds=None, bookmaker=None, reference_quote=None, price_code="", price_label="", price_tone="",
@@ -678,6 +683,7 @@ def build_wettfinder_card(
         highlight_reason=highlight_reason,
         analysis_data_age=analysis.data_age,
         compact_analysis=compact_analysis,
+        stakes=signal_stakes(signal, compact_analysis, now=now, supported=analysis.supported),
         display_home_name=display_home_name,
         display_away_name=display_away_name,
         display_selection=display_selection,

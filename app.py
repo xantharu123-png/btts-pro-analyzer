@@ -4519,6 +4519,11 @@ def render_multi_sport(
             ),
         }
         st.caption(upcoming_copy[sport])
+        if sport == "Cricket":
+            from match_stakes import cricket_stakes
+            for line in cricket_stakes(selected_item, snapshot_items,
+                                       now=datetime.now(timezone.utc), scanned_at=snapshot.get("scanned_at")):
+                st.caption(plain_markdown(line), unsafe_allow_html=False)
     snapshot_token = str(snapshot.get("scanned_at") or "snapshot").replace(":", "_")
     line_value = None
     if sport in {"Basketball", "Eishockey"} and not is_upcoming:
@@ -4948,10 +4953,12 @@ def _render_wettfinder_game(group, row_by_key, featured_keys, *, compound_record
             packet = compound_records.get(compound_fixture_identity(vars(display_lead)))
             if packet is not None and packet['model_version'] == display_lead.model_version:
                 compound_html = render_football_compound_html(packet)
-        _render_wettfinder_game_details(first, suffix, compound_html=compound_html)
+        from match_stakes import schedule_stakes
+        schedule = schedule_stakes(first, (card for _, card in row_by_key.values()))
+        _render_wettfinder_game_details(first, suffix, compound_html=compound_html, schedule=schedule)
 
 
-def _render_wettfinder_game_details(card, suffix: str, *, compound_html: str = '') -> None:
+def _render_wettfinder_game_details(card, suffix: str, *, compound_html: str = '', schedule=()) -> None:
     """One closed analysis surface for match evidence and the model-only compound table."""
     from forecast_compact import compact_analysis_alerts, compact_analysis_lines, compact_form_lines
     from sports_form import render_goal_history_html
@@ -4963,6 +4970,8 @@ def _render_wettfinder_game_details(card, suffix: str, *, compound_html: str = '
     alerts = compact_analysis_alerts(compact) if compact is not None else ()
     lines = compact_analysis_lines(compact) if compact is not None else ()
     context = card.context_label if card.context_label != 'ausstehend' else ''
+    for line in (*card.stakes, *schedule):
+        st.caption(plain_markdown(line), unsafe_allow_html=False)
     if not any((history_html, form_lines, alerts, lines, context, compound_html)):
         return
     with st.container(key=f'wettfinder_game_details_{suffix}'):

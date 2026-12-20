@@ -1,6 +1,6 @@
 """Read-only Wettfinder bridge for exact, current handball model selections."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 import json
 from math import isclose, isfinite
@@ -32,6 +32,7 @@ class HandballSelection:
     decided_at: datetime | None = None
     outcome_probabilities: tuple[float, float, float] | None = None
     strength_split: StrengthSplit | None = None
+    stakes: tuple[str, ...] = ()
 
 
 def validated_split(record, probabilities):
@@ -295,6 +296,8 @@ def read_handball_model_selections(*, now, directory=None) -> tuple[HandballSele
     if os.getenv('BETBOY_HANDBALL_PILOT') != '1' or now.utcoffset() is None:
         return ()
     from handball_pilot import _path, _season
+    from handball_model_study import parse_season_results
+    from match_stakes import handball_stakes
 
     season, picks = _season(now), []
     for profile in HANDBALL_LEAGUES:
@@ -315,6 +318,7 @@ def read_handball_model_selections(*, now, directory=None) -> tuple[HandballSele
                 validate_handball_model_publication(publication, forecasts)
             except ValueError:
                 continue
+        results = parse_season_results(data.get('study_input'), as_of=now, season=season, league_clock=profile.clock)
         for key, receipt in rows.items():
             pick = _model_pick(profile, league_id, season, key, forecasts.get(key), receipt, now)
             if pick is not None and legacy:
@@ -325,5 +329,7 @@ def read_handball_model_selections(*, now, directory=None) -> tuple[HandballSele
                         or not _price_after_revision(forecasts[key], source, pick.decided_at)):
                     continue
             if pick is not None:
+                if not legacy and results and results[0] == _time(receipt['observed_at']):
+                    pick = replace(pick, stakes=handball_stakes(pick, results[1]))
                 picks.append(pick)
     return tuple(sorted(picks, key=lambda pick: (pick.starts_at, pick.event_id)))

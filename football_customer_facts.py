@@ -93,17 +93,28 @@ def build_football_recent_results(fixture, history, *, as_of, model_scope):
             if key in buckets[team] and buckets[team][key] != result:
                 conflicts[team].add(key)
             buckets[team][key] = result
-    return {'schema': 'football-recent-results-v1', 'fixture_id': fixture_id,
+    recent = {'schema': 'football-recent-results-v1', 'fixture_id': fixture_id,
             'home_id': ids[0], 'away_id': ids[1], 'scheduled_start': start.isoformat(),
             'model_scope': model_scope, 'as_of': cutoff.isoformat(),
             **{side: sorted((r for key, r in buckets[team].items() if key not in conflicts[team] | ambiguous),
                            key=lambda r: (r['played_at'], r['fixture_id']), reverse=True)[:10]
                for side, team in zip(('home', 'away'), ids)}}
+    from match_stakes import football_stakes_projection
+    if stakes := football_stakes_projection(fixture, history, recent):
+        recent.update(schema='football-recent-results-v2', stakes=stakes)
+    return recent
 
 
 def validated_football_recent_results(raw, *, identity):
     """Strict optional display data; never accept a wrong card or later history."""
-    if type(raw) is not dict or set(raw) != _RECENT_FIELDS or raw['schema'] != 'football-recent-results-v1':
+    if type(raw) is not dict:
+        return None
+    extended = raw.get('schema') == 'football-recent-results-v2'
+    if extended:
+        from match_stakes import valid_football_stakes
+        if set(raw) != _RECENT_FIELDS | {'stakes'} or not valid_football_stakes(raw):
+            return None
+    elif set(raw) != _RECENT_FIELDS or raw['schema'] != 'football-recent-results-v1':
         return None
     for key in ('fixture_id', 'home_id', 'away_id'):
         if (type(raw[key]) is not int or type(identity.get(key)) is not int
