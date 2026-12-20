@@ -220,16 +220,19 @@ def forecast(game: Game, history: Iterable[Game], *, observed_at: datetime | Non
                                     or observed_at.utcoffset() is None or observed_at >= game.kickoff):
         return None
     eligible = []
+    ids = Counter()
+    pairs = Counter()
     for row in history:
         if not isinstance(row, Game) or row.league_id != game.league_id:
             continue
         if row.game_id == game.game_id or row.pairing == game.pairing:
             return None  # Unresolved duplicate or rescheduled target.
+        # A revision can invalidate a result even when not itself usable for training.
+        ids[row.game_id] += 1
+        pairs[row.pairing] += 1
         if (row.status == "FT" and 1 <= (game.day - row.day).days <= _WINDOW_DAYS
                 and (observed_at is None or row.kickoff < observed_at)):
             eligible.append(row)
-    ids = Counter(g.game_id for g in eligible)
-    pairs = Counter(g.pairing for g in eligible)
     prior = [g for g in eligible if ids[g.game_id] == pairs[g.pairing] == 1]
     prior.sort(key=lambda g: (g.day, g.game_id))
     counts = Counter(t for g in prior for t in (g.home_id, g.away_id))

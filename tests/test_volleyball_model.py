@@ -99,6 +99,22 @@ def test_cutoff():
     assert forecast(game, past, observed_at=START - timedelta(minutes=1)) is not None
 
 
+@pytest.mark.parametrize("revision", [
+    pytest.param({"periods": ()}, id="ns-same-id"),
+    pytest.param({"periods": (), "game_id": 23}, id="ns-same-pair-only"),
+    pytest.param({"kickoff": START - timedelta(days=366)}, id="ft-before-window"),
+    pytest.param({"kickoff": START - timedelta(hours=21)}, id="ft-after-observation"),
+])
+def test_conflicting_revision_invalidates_eighth_game_before_cutoff(revision):
+    game, past = parse_game(raw()), history()
+    conflict = replace(past[-1], **revision)
+    observed = START - timedelta(hours=22)
+    assert forecast(game, [*past, conflict], observed_at=observed) is None
+    # A different league's identity namespace must not affect these eight games.
+    other = replace(conflict, league_id=66)
+    assert forecast(game, [other, *past], observed_at=observed) is not None
+
+
 def test_conflicting_fixture_or_disconnected_teams():
     game, past = parse_game(raw()), history()
     assert forecast(game, [*past, replace(past[-1], game_id=game.game_id)]) is None
