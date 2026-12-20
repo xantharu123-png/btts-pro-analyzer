@@ -76,6 +76,13 @@ _SCHEMA = {
 }
 _CORE = {"artifacts", "manifests", "active_manifest"}
 _OBSERVATIONS = {"context_contents", "context_observations", "context_event_receipts"}
+# Optional index created only after an appearance/availability write. Keep
+# string literals case-sensitive: the partial-index predicate is part of its identity.
+_FOOTBALL_PLAYER_INDEX = (
+    "CREATE INDEX context_football_player_games "
+    "ON context_observations(subject_id, observed_at, event_key) "
+    "WHERE source='api-football' AND kind='appearance'"
+)
 # Only owning routes present/reviewed at this packet's exact base revision.
 # New versions retain transport-only status until separately integrated.
 _WORKER_REPLAY_CAPABILITIES = frozenset({
@@ -247,6 +254,12 @@ def verify_context_schema_objects(connection) -> set[str]:
     has_tennis_index = check_index_schema(connection)
     seen = set()
     for kind, name, table, sql in connection.execute("SELECT type,name,tbl_name,sql FROM sqlite_master"):
+        if name == "context_football_player_games":
+            if (kind != "index" or table != "context_observations" or name in seen
+                    or not isinstance(sql, str) or " ".join(sql.split()) != _FOOTBALL_PLAYER_INDEX):
+                raise ArtifactIntegrityError("unexpected football player index")
+            seen.add(name)
+            continue
         if has_tennis_index and name in INDEX_SCHEMA:
             seen.add(name)
             continue

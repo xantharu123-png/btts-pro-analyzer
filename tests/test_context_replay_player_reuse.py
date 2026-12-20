@@ -132,6 +132,29 @@ def test_full_training_case_reuses_projected_players_after_summary_without_medic
     assert assembled['excluded'] == ()
 
 
+@pytest.mark.parametrize("change", ["wrong_order", "wrong_condition", "wrong_case", "wrong_type"])
+def test_only_exact_optional_football_player_index_is_accepted(tmp_path, change):
+    import sqlite3
+    from context_runtime import verify_context_schema_objects
+    from model_artifacts import ArtifactIntegrityError
+    football_inventory(tmp_path, count=1)
+    with sqlite3.connect(tmp_path / "synthetic-football-9000.db") as db:
+        db.row_factory = None
+        name = "context_football_player_games"
+        sql, = db.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()
+        assert name in verify_context_schema_objects(db)
+        db.execute("DROP INDEX context_football_player_games")
+        assert name not in verify_context_schema_objects(db)
+        db.execute({
+            "wrong_order": sql.replace("subject_id, observed_at", "observed_at, subject_id"),
+            "wrong_condition": sql.replace("appearance", "availability"),
+            "wrong_case": sql.replace("api-football", "API-FOOTBALL"),
+            "wrong_type": "CREATE TABLE context_football_player_games(id TEXT)",
+        }[change])
+        with pytest.raises(ArtifactIntegrityError):
+            verify_context_schema_objects(db)
+
+
 @pytest.mark.parametrize('context', ['valid', 'missing', 'late'])
 def test_d4_checks_schema_two_context_receipts_as_real_references(tmp_path, context):
     import sqlite3
