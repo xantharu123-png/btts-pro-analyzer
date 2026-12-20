@@ -462,13 +462,21 @@ def test_display_name_does_not_guess_foreign_or_unverified_euroleague_labels(nam
 def test_cricket_country_can_match_only_unique_reviewed_provider_identity(no_real_network, monkeypatch, tmp_path):
     row = {"sport": "cricket", "provider": "cricbuzz", "team_id": "2", "names": ["India", "IND"],
            "url": CRICKET_LOGO, "source": "https://www.cricbuzz.com/cricket-team/india/2"}
-    team_manifest(monkeypatch, tmp_path, [row])
+    path, _ = team_manifest(monkeypatch, tmp_path, [row])
+    stamp = path.stat()
     assert media.participant_image("cricket", "India", team_id="2", fixture_source="Cricbuzz").image_url == CRICKET_LOGO
     assert media.participant_image("cricket", "India", team_id="4", fixture_source="Cricbuzz") is None
     assert media.participant_image("cricket", "India", fixture_source="Cricbuzz") is None
+    team_manifest(monkeypatch, tmp_path, [{**row, "team_id": "3"}])
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert path.stat().st_size == stamp.st_size
+    assert media.participant_image("cricket", "India", team_id="2", fixture_source="Cricbuzz") is None
     row.update(provider="cricketdata", team_id="")
     team_manifest(monkeypatch, tmp_path, [row])
+    # Two writes within the same filesystem clock tick must not reuse the old provider.
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     assert media.participant_image("cricket", "India", fixture_source="CricketData").image_url == CRICKET_LOGO
+    assert media.participant_image("cricket", "India", team_id="2", fixture_source="Cricbuzz") is None
     assert media.participant_image("cricket", "India A", fixture_source="CricketData") is None
     assert media.participant_image("cricket", "India", team_id=2, fixture_source="CricketData") is None
 
