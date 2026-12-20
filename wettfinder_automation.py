@@ -6518,6 +6518,19 @@ def main(argv: Optional[list[str]] = None) -> int:
             except Exception as exc:
                 handball = {'status': 'unavailable', 'error_type': type(exc).__name__}
     reports = _scheduled_nhl_reports(args, process_started) if argv is None else None
+    volleyball = None
+    # Only the unmodified daily service command, after the existing jobs.
+    if (argv is None and os.getenv("INVOCATION_ID") and not args.force_football
+            and _same_artifact_path(args.state_path, ROOT / "runtime_state" / "wettfinder_latest.json")):
+        if monotonic() - process_started > 55 * 60:
+            volleyball = {"status": "skipped_service_deadline"}
+        else:
+            try:
+                from volleyball_daily import scheduled_volleyball
+
+                volleyball = scheduled_volleyball()
+            except Exception as exc:
+                volleyball = {"status": "unavailable", "error_type": type(exc).__name__}
     print(
         json.dumps(
             {
@@ -6537,6 +6550,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 "nhl_comparison": (document.get("nhl_context_capture") or {}).get("comparison", {}),
                 **({"nhl_personnel": reports} if reports is not None else {}),
                 **({"handball_pilot": handball} if handball is not None else {}),
+                **({"volleyball": volleyball} if volleyball is not None else {}),
             },
             ensure_ascii=True,
         )
