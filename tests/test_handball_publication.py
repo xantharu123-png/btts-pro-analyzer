@@ -45,6 +45,43 @@ class Feed:
         return {100: HandballMarket(self.price_time, {'Book': self.price})}
 
 
+def test_attack_and_defence_are_frozen_before_prices_and_bound_to_original(tmp_path, monkeypatch):
+    from handball_publication import read_handball_model_selections
+    from wettfinder_surface import build_handball_wettfinder_card
+
+    class Season(Feed):
+        change = 1
+
+        def league_games(self, profile, season):
+            match = super().league_games(profile, season)[-1]
+            pairs = [(h, a) for h in range(1, 5) for a in range(1, 5) if h != a] * 4
+            return [replace(match, game_id=i+1, starts_at=NOW-timedelta(days=60-i),
+                            home_id=h, away_id=a, status='FT',
+                            home_score=33+self.change*(h == 1 or a == 1)*6,
+                            away_score=30+self.change*(h == 1 or a == 1)*6)
+                    for i, (h, a) in enumerate(pairs)] + [match]
+
+    feed = Season()
+    feed.fail_odds = True
+    monkeypatch.setenv('BETBOY_HANDBALL_PILOT', '1')
+    run_europe(feed, directory=tmp_path, clock=lambda: NOW)
+    original = read_handball_model_selections(now=NOW, directory=tmp_path)
+    assert len(original) == 5
+    for pick in original:
+        basis = build_handball_wettfinder_card(pick).analysis_basis
+        assert f'Angriff: {pick.home}' in basis
+        assert f'Abwehr: {pick.away}' in basis
+    feed.change = -1
+    run_europe(feed, directory=tmp_path, clock=lambda: NOW + timedelta(hours=1))
+    later = read_handball_model_selections(now=NOW + timedelta(hours=1), directory=tmp_path)
+    assert later == original
+    path = tmp_path / 'handball_pilot_2026.json'
+    data = json.loads(path.read_text(encoding='utf-8'))
+    data['forecasts']['100']['strength_split']['attack'] = 42.
+    path.write_text(json.dumps(data), encoding='utf-8')
+    assert len(read_handball_model_selections(now=NOW, directory=tmp_path)) == 4
+
+
 class RetryFeed(Feed):
     def __init__(self):
         super().__init__()

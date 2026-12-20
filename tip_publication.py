@@ -53,7 +53,7 @@ def compact_signal_row(row, *, featured_role="catalogue"):
     elif sport in {"tennis", "e-sport", "esports"}:
         provider = str(data.get("fixture_source", "")).strip().casefold()
         native_id = str(data.get("provider_event_id", "")).strip()
-        allowed = {"tennis": {"espn", "sofascore"}, "e-sport": {"pandascore"}, "esports": {"pandascore"}}
+        allowed = {"tennis": {"espn", "sofascore", "sportstatsapi"}, "e-sport": {"pandascore"}, "esports": {"pandascore"}}
         if native_id and provider in allowed[sport]:
             from riskobet_domain import stable_event_key
             data["event_key"] = stable_event_key("tennis" if sport == "tennis" else "esports", provider, native_id)

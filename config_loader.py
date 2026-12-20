@@ -54,6 +54,14 @@ def load_puckapi_key() -> Optional[str]:
     return _clean(os.environ.get("PUCKAPI_KEY"))
 
 
+def load_sportstatsapi_key() -> Optional[str]:
+    """Private, explicitly opted-in schedule feed only; never reuse a sports key."""
+    from customer_access import access_mode
+    if access_mode() == "enforced":
+        return None
+    return _clean(os.environ.get("SPORTSTATSAPI_KEY"))
+
+
 def load_handball_api_key() -> Optional[str]:
     """The opt-in pilot never reads a football key or a legacy secrets file."""
     return _clean(os.environ.get('API_HANDBALL_KEY'))

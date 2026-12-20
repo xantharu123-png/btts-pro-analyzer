@@ -124,13 +124,17 @@ def test_price_only_capture_cannot_backfill_or_cross_identity(db, monkeypatch, d
     assert evidence.record_current_closing_quotes(document([row]), db_path=db, model_version='model-v1')['recorded'] == 0
 
 
-def test_market_closing_does_not_require_old_ev_entry_gate(db, monkeypatch):
+@pytest.mark.parametrize("policy,executable,closing,entry", [
+    ("gate", 0, 6, 2.0), ("floor", 1, 3, 1.5),
+])
+def test_market_closing_does_not_require_old_ev_entry_gate(db, monkeypatch, policy, executable, closing, entry):
+    monkeypatch.setenv("BETBOY_PRICE_POLICY", policy)
     first = candidate()
     first['minimum_odds'] = 3.0
     first['reference_quote'] = quote(first, 1.5).to_dict()
     initial = evidence.record_forecast_run(document([first]), db, 'model-v1')
     with sqlite3.connect(db) as conn:
-        assert conn.execute('SELECT SUM(executable) FROM forecast_quotes').fetchone()[0] == 0
+        assert conn.execute('SELECT SUM(executable) FROM forecast_quotes').fetchone()[0] == executable
     later = NOW+timedelta(minutes=15)
     monkeypatch.setattr(evidence, '_now', lambda: later)
     second = candidate()
@@ -139,12 +143,13 @@ def test_market_closing_does_not_require_old_ev_entry_gate(db, monkeypatch):
     current = START-timedelta(minutes=5)
     monkeypatch.setattr(evidence, '_now', lambda: current)
     second['reference_quote'] = quote(second, 1.8, current).to_dict()
-    assert evidence.record_current_closing_quotes(document([second], later), db_path=db, model_version='model-v1')['recorded'] == 6
+    assert evidence.record_current_closing_quotes(document([second], later), db_path=db, model_version='model-v1')['recorded'] == closing
+    expected = initial['forecast_ids'] + (next_run['forecast_ids'] if policy == "gate" else [])
     with sqlite3.connect(db) as conn:
-        assert {r[0] for r in conn.execute("SELECT forecast_id FROM forecast_quotes WHERE kind='closing'")} == set(initial['forecast_ids']+next_run['forecast_ids'])
+        assert {r[0] for r in conn.execute("SELECT forecast_id FROM forecast_quotes WHERE kind='closing'")} == set(expected)
     report = evidence.build_quality_report(db, as_of=current)['groups'][0]
     assert report['same_book_raw_clv_samples'] == 1
-    assert report['same_book_raw_clv'] == pytest.approx(2/1.8-1)
+    assert report['same_book_raw_clv'] == pytest.approx(entry/1.8-1)
 
 
 def test_first_causal_forecast_without_entry_can_receive_closing_only(db, monkeypatch):

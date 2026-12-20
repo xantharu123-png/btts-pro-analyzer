@@ -1,0 +1,113 @@
+# BetBoy – Sportcheck vom 20.12.2026
+
+Basis: Produktionsstand `9c96d37`. Ausschließlich regulär gespeicherte Daten.
+Kein Anbieterabruf, kein Preisvergleich, kein neuer Scan. Prozentwerte der Bilanz
+sind Treffer, keine Rendite. Die Intervalle der Trefferanteile sind Wilson-95-%-Intervalle;
+mehrere Spiele eines Teams oder Tages können voneinander abhängen.
+
+## Fußball: erste grüne Hauptkarte ab 80 %
+
+Die Frage entstand anhand des 13.–19.12. (34/42, 81,0 %). Diese Woche ist
+nicht Bestandteil des nachfolgenden Archivvergleichs. Vor der Abfrage festgelegt:
+20.11.–12.12.2026, Zeit Europe/Zurich, ursprüngliche Wahrscheinlichkeit >= 0,80
+gegen 0,60 bis < 0,80, nicht die gerundete Anzeige.
+
+`consumer_tip_performance.build_consumer_tip_performance_report` über
+`consumer_tips.db` und `forecast_evidence.db`, Oberfläche
+`wettfinder_default_inventory`, `matchday.first_main_card.rows` mit
+`sport == "football"` und nichtleerer Tipp-ID. Aus vier begrenzten Fenstern
+(20.–26.11., 27.11.–03.12., 04.–10.12., 11.–12.12.) 611 verschiedene
+Ereignisse, gleiche Modellversion `challenge-engine:legacy-form-strength-joint-calibration-v1`.
+231 ohne protokollierte sichtbare Hauptkarte und 44 ohne archivierte Hauptkartenrolle
+nicht rekonstruiert. Drei offene Fälle ausschließlich in der mittleren Gruppe.
+22 Tage mit belegten Karten ab 21.11.; kein Treffer aus einem fehlenden Beleg abgeleitet.
+
+| Modellgruppe | Treffer/entschieden | Treffer | Ø Modell | 95 % |
+|---|---:|---:|---:|---:|
+| Alle | 453/608 | 74,5 % | 75,1 % | 70,9–77,8 % |
+| <60 % | 12/24 | 50,0 % | 44,7 % | 31,4–68,6 % |
+| 60 bis <80 % | 330/441 | 74,8 % | 74,3 % | 70,6–78,7 % |
+| ≥80 % | 111/143 | 77,6 % | 82,9 % | 70,1–83,7 % |
+
+Gruppenunterschied +2,8 Prozentpunkte (95 % −5,8 bis +10,5); Treffer minus Modell
+innerhalb der 80er-Gruppe −5,2 Punkte (−13,2 bis +1,3). Tagesbootstrap, 10.000 Ziehungen
+mit Zurücklegen der 22 Spieltage, gekoppelter Vergleich, NumPy-Seed 20261220.
+Auffälligkeiten ≥80 %: Gast trifft mindestens einmal 5/10 bei 8,25 erwarteten
+Treffern; X2 2/6 bei 4,85; Heimteam unter 2,5 28/36 bei 29,74.
+Explorative Untergruppen, kein eigenständiger Nachweis. Der Archivzeitraum wurde bereits
+für andere Fragen genutzt: zeitlich getrennt, nicht blind prospektiv. Keine Modell- oder Filteränderung.
+
+## Handball: fünf Ligen, getrennter Angriff und Abwehr
+
+596 Endstände aus den fünf regulären `handball_pilot*_2026.json` (20.12.,
+04:11 Uhr MEZ, `study_input` v1), validiert mit `handball_model_study._parse_archive`.
+Je Liga chronologisch nach lokalem Spieltag sortiert und gruppiert. Jeder Vergleich
+verwendet ausschließlich frühere Spieltage. Nach Abschluss eines Tages dessen Spiele
+der Historie hinzufügen. Es handelt sich um spätere Archivstände, nicht um die
+damaligen Empfangszeiten oder nachträglich als angezeigt gezählte Karten.
+278 eindeutige Spitzenprognosen nach den bestehenden Mindestvoraussetzungen.
+Für jedes geprüfte Spiel Produktions-`predict_1x2` und lokale `predict_with_breakdown`
+auf derselben Historie verglichen: identische Wahrscheinlichkeiten bzw. identische Enthaltung.
+
+| Liga | Endstände | Alle | Ab 60 % | Ab 60 % und beides besser |
+|---|---:|---:|---:|---:|
+| Deutschland | 147 | 56/72 | 41/47 | 28/31 |
+| Dänemark | 133 | 56/77 | 34/44 | 24/32 |
+| Frankreich | 112 | 33/48 | 22/26 | 19/21 |
+| Spanien | 112 | 31/48 | 13/18 | 11/14 |
+| Ungarn | 92 | 27/33 | 22/25 | 17/19 |
+| Gesamt | 596 | 203/278 | 132/160 | 99/117 |
+
+Der bisherige Torabstand liefert den Heimterm und den Stärkeunterschied S.
+Eine zweite lineare Anpassung auf die Gesamtzahl der Tore mit denselben
+Gegnern und derselben Schrumpfung (6) liefert den Tempounterschied T.
+Angriff = (S + T)/2, Abwehr = (S − T)/2, positive Werte zugunsten des
+Heimteams. Die Summe mit dem Heimterm ist der ursprüngliche Torabstand.
+Keine Aufteilung bei nicht identifizierbarem Spielplan. Neue Fälle speichern den
+optionalen, versionierten Beleg vor dem Preisabruf. Keine Umschreibung alter Fälle.
+
+Treffer: alle 73,0 % (67,5–77,9), ab 60 % 82,5 % (75,9–87,6), davon beide
+Stärken strikt für dieselbe ausgewählte Seite 84,6 % (77,0–90,0), übrige
+33/43 = 76,7 % (62,3–86,8). Die Doppelstärke-Gruppe hatte schon 75,8 %
+durchschnittliche Modellchance, die übrigen 69,3 %. Nach Abzug dieser
+Erwartungsdifferenz verbleiben +1,3 Prozentpunkte (95 % −12,8 bis +15,2,
+Tagesbootstrap wie oben mit 35 Tagen). Kein belastbarer Zusatzvorteil.
+Kein Zugriff auf die spätere Form-/Remis-Testperiode.
+
+Heutige Stichprobe: vier von fünf deutschen Paarungen mit passendem
+Quellenstand und reproduziertem 1X2-Vektor. Hannover-Burgdorf – SC Magdeburg:
+Angriff 3,05 und Abwehr 1,73 Tore zugunsten des Gasts, Heimterm 0,95 für
+Hannover; Wahrscheinlichkeit Magdeburg unverändert 79,7 %. Für eine früher
+entschiedene Partie keine nachträgliche Rekonstruktion aus neueren Informationen.
+
+## Tennis
+
+13.–20.12.: acht aufeinanderfolgende reguläre Serverjournale mit HTTP 403
+für SofaScore und beide ESPN-Spielpläne. Pro Tag blieben Abfragen für
+28 ATP- und 41 WTA-Ergebnisgruppen zurückgestellt, nicht 69 nachgewiesene Spiele.
+Das ist kein Beleg für einen leeren Turnierkalender.
+
+[API-SPORTS](https://api-sports.io/) führt kein Tennis. Die [Ereignisliste von
+The Odds API](https://the-odds-api.com/liveapi/guides/v4/) hat keine vollständige
+Satz-/Abbruchhistorie. [SportStatsAPI Spielplan](https://sportstatsapi.com/docs/api/tennis-matches/),
+[Beispiel für Codes und Endstatus](https://sportstatsapi.com/tennis-api/),
+[private Nutzung mit Quellenlink](https://sportstatsapi.com/faq/).
+
+Der Adapter ist nur mit privatem Zugang und `SPORTSTATSAPI_KEY` in der gemeinsamen
+Serverumgebung vorgesehen, ohne Schlüssel inaktiv. Kein Rückgriff auf andere Konten.
+Nur im Tageslauf, wenn beide bisherigen Spielplanquellen scheitern und keine Teilpaarungen
+vorliegen. Maximal zwölf HTTP-Anfragen für den Ersatzdienst pro Lauf einschließlich
+Ergebnisabfragen. Eigene Identität, Tour, Spieler, Startzeit und bestätigtes Satzergebnis
+sind für die reguläre Abrechnung erforderlich. Kein automatischer Fremdabgleich für
+offene ESPN-Ereignisse, keine Auswertung von Aufgaben als regulärer Sieg.
+Alte ESPN-Fehler bleiben als Dienstfehler sichtbar, auch bei einer erfolgreichen Ersatzliste.
+Der erste echte Lauf mit privatem Zugang und die Deckung durch den Anbieter sind offen.
+
+## Technische Nachweise
+
+Zwei fehlerhafte Testannahmen bei `floor` auch auf Basis `9c96d37` reproduziert.
+Schlusskurs und Ausführbarkeit prüfen jetzt beide Preisregeln explizit;
+die produktive Preislogik ist unverändert. Zusätzlich offline geprüft: Eine
+ausgefallene Tour meldet Teilfehler ohne die andere Tour zu verlieren.
+Eine abweichende Spielerbezeichnung trotz identischer Initialen und Nachnamen
+verhindert die automatische Abrechnung. Vollsuite getrennt von den gezielten Tests.

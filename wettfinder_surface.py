@@ -487,6 +487,17 @@ def build_handball_wettfinder_card(selection) -> WettfinderCard:
         unit = "Tor" if difference == "1" else "Tore"
         basis = (f"{side} liegt im Modell rund {difference} {unit} vorn. "
                  "Basis: Ligaergebnisse mit Gegnerstärke und Heimvorteil.")
+        if (split := getattr(selection, "strength_split", None)) is not None:
+            parts = []
+            for label, value in (("Angriff", split.attack), ("Abwehr", split.defence),
+                                 ("Heimfaktor", split.home_edge)):
+                if abs(value) < .05:
+                    continue
+                team = selection.home if value > 0 else selection.away
+                goals = f"{abs(value):.1f}".replace(".", ",")
+                parts.append(f"{label}: {team} (+{goals})")
+            if parts:
+                basis = f"{side} liegt im Modell rund {difference} {unit} vorn. " + " · ".join(parts)
     elif probabilities is not None:
         basis = "Reguläre Spielzeit: " + " · ".join(
             f"{label} {format_probability(p)}"

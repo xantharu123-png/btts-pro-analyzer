@@ -4,7 +4,19 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 11.12.2026
+## Stand: 20.12.2026 – codex/sportcheck-20261220
+
+Basis `9c96d37` (PR #224), Änderungen nur lokal. Kein neuer Scan oder Backup.
+[Sportcheck und Nachweise](docs/audits/2026-12-20-sportcheck.md).
+Fußball ≥80 %: 111/143 im getrennten Archivzeitraum, keine Regeländerung.
+Handball: Angriff und Abwehr getrennt auf neuer Kartenbasis, identische
+Siegchancen im Rücktest. Kein Zusatzfilter. Tennis: private Ersatzquelle
+vorbereitet, noch kein echter Quellenlauf. ESPN-Altergebnisse bleiben offen.
+686 gezielte Tests je Preisregel bestanden, darunter 20 Tennis-Adaptertests.
+Vollsuite gestartet. Offen: Zugang, technischer
+Abnahmelauf zur regulären Zeit und Entscheidung über Veröffentlichung.
+
+### Früherer Stand vom 11.12.2026
 
 **EuroLeague:** Wettfinder-Karten schreiben geprüfte Clubnamen im Titel,
 in der Auswahl und in den Begründungen aus. Kennungen für Modell,

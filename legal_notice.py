@@ -98,7 +98,10 @@ def footer_html(links: Mapping[str, str], access_mode: str) -> str:
     """Reines HTML ohne Streamlit, damit der Inhalt testbar bleibt."""
     blocks = [_STYLE, '<div class="bb-legal">']
     if access_mode != "enforced":
+        from config_loader import load_sportstatsapi_key
         blocks.append(f'<p><span class="bb-legal-mode">{html.escape(PERSONAL_MODE)}</span></p>')
+        if load_sportstatsapi_key():
+            blocks.append(_link("https://sportstatsapi.com/", "Data: SportStatsAPI"))
     blocks.append(f"<p>{html.escape(AGE_RISK)}</p>")
     blocks.append(f"<p>{_help_line()}</p>")
     if links:

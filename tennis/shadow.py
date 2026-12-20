@@ -470,7 +470,7 @@ def _write_side_settlement(conn, bet_id, market, odds, result):
 def _read_set_result_from_parent(row, *, as_of):
     """Repair only a genuinely joined and time-bound terminal observation."""
     source, native_id = row['fixture_source'], row['provider_event_id']
-    if (not isinstance(source, str) or source.strip().lower() not in {'espn', 'sofascore'}
+    if (not isinstance(source, str) or source.strip().lower() not in {'espn', 'sofascore', 'sportstatsapi'}
             or not isinstance(native_id, str) or not native_id.strip() or row['best_of'] != 3
             or not row['scheduled_start_utc'] or not row['result_observed_at']
             or not row['player_a'] or not row['player_b'] or row['player_a'] == row['player_b']):

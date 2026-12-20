@@ -8,6 +8,7 @@ import os
 from statistics import median
 
 from betting_math import BettingMathError, MINIMUM_RECOMMENDED_DECIMAL_ODDS, validate_decimal_odds
+from handball_pilot_model import StrengthSplit, goal_margin_from_1x2
 from scanners.api_handball import HANDBALL_LEAGUES, MAX_PRICE_AGE
 
 
@@ -30,6 +31,20 @@ class HandballSelection:
     fixture: tuple[int, int, int, int, str] | None = None
     decided_at: datetime | None = None
     outcome_probabilities: tuple[float, float, float] | None = None
+    strength_split: StrengthSplit | None = None
+
+
+def validated_split(record, probabilities):
+    """Optional versioned explanation; its sum must reproduce this frozen margin."""
+    if (not isinstance(record, dict) or record.keys() != {'version', 'attack', 'defence', 'home_edge'}
+            or type(record['version']) is not int or record['version'] != 1):
+        raise ValueError('invalid_handball_strength_split')
+    values = tuple(record[key] for key in ('attack', 'defence', 'home_edge'))
+    margin = goal_margin_from_1x2(tuple(probabilities[key] for key in _OUTCOMES))
+    if (margin is None or any(type(v) is not float or not isfinite(v) for v in values)
+            or not isclose(sum(values), margin, rel_tol=0., abs_tol=1e-6)):
+        raise ValueError('invalid_handball_strength_split')
+    return StrengthSplit(*values)
 
 
 def _time(value):
@@ -93,9 +108,12 @@ def _model_pick(profile, league_id, season, key, forecast, receipt, now=None):
     side = _modal_side(probabilities)
     if side is None:
         return None
+    split = (validated_split(forecast['strength_split'], probabilities)
+             if 'strength_split' in forecast else None)
     return HandballSelection(f'{profile.code}:{league_id}:{season}:{game_id}', profile.name, home, away,
                              start, side, probabilities[side], start, tuple(fixture), decided,
-                             outcome_probabilities=(probabilities['home'], probabilities['draw'], probabilities['away']))
+                             outcome_probabilities=(probabilities['home'], probabilities['draw'], probabilities['away']),
+                             strength_split=split)
 
 
 def build_handball_model_publication(league, *, season, games, forecasts, observed_at):

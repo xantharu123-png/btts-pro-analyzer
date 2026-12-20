@@ -30,7 +30,7 @@ from market_consensus import (
 _TABLES = {"forecast_runs", "forecast_rows", "forecast_quotes", "forecast_results"}
 _MAX_ROWS = 100_000
 _SPORT_PROVIDERS = {
-    "football": {"api-football"}, "tennis": {"espn", "sofascore"},
+    "football": {"api-football"}, "tennis": {"espn", "sofascore", "sportstatsapi"},
     "esports": {"pandascore"}, "basketball": {"euroleague", "espn", "nba-slate"},
     "ice_hockey": {"nhl", "api-hockey"}, "cricket": {"cricbuzz", "cricketdata"},
 }

@@ -1048,9 +1048,12 @@ def _valid_tennis_next_day_record(row, *, publication: datetime, day: date) -> b
     if not isinstance(row, dict):
         return False
     source, native_id = row.get('fixture_source'), row.get('provider_event_id')
-    if (source not in ('ESPN', 'SofaScore') or not isinstance(native_id, str)
-            or not native_id.isascii() or not native_id.isdecimal() or len(native_id) > 19
-            or native_id.startswith('0')):
+    if (source not in ('ESPN', 'SofaScore', 'SportStatsAPI') or not isinstance(native_id, str)
+            or not native_id.isascii() or not 1 <= len(native_id) <= 19):
+        return False
+    native_code = (source == 'SportStatsAPI' and native_id.startswith('m')
+                   and native_id[1:].isalnum() and native_id == native_id.lower())
+    if not native_code and (not native_id.isdecimal() or native_id.startswith('0')):
         return False
     from riskobet_domain import stable_event_key
     start, modeled, cutoff = (_parse_iso(row.get(name)) for name in (
