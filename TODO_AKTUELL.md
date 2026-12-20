@@ -1,5 +1,60 @@
 # BetBoy – aktuelle To-dos und Account-Übergabe
 
+## 20.12.2026 – Übergabe nach Volleyball-Release #226
+
+**Produktionsstand:** [PR #226](https://github.com/xantharu123-png/btts-pro-analyzer/pull/226) ist gemergt.
+GitHub `main` und VPS: `fb123c9`. App und Wettfinder-Timer aktiv, beide Healthchecks um 15:43 Uhr MEZ ok.
+Diese Übergabe ist ein eigener Doku-Commit auf `codex/volleyball-20261220`, kein neues Release.
+[Arbeitskopie und Einstieg](PC_WECHSEL_UEBERGABE.md) · [Status](STATUS.md).
+
+### P0 – Montag, 21.12.2026: erster regulärer Volleyball-Lauf
+
+- [ ] **03:35 Europe/Zurich** ist der Start des Wettfinders. **04:45** ist die einmalige,
+  lokal eingerichtete Nachprüfung im bisherigen Chat. Bei Kontowechsel zuerst prüfen, ob
+  ein Bericht vorliegt; sonst denselben Lauf nur lesend auswerten. Kein zweiter Tageslauf,
+  keine Anbieter- oder Quotenabfrage, kein Live-Tab, keine Backups.
+- [ ] Auf `betboy-vps` das Journal von `betboy-wettfinder.service` vom 21.12., den
+  Teilbericht `volleyball`, gespeicherte Abrufbelege und `runtime_state/volleyball_latest.json`
+  gemeinsam prüfen. Laufende Verarbeitung abwarten. Datum und Erzeugungszeit prüfen;
+  ein grüner Gesamtdienst allein beweist keine aktualisierten Ligen.
+- [ ] Je Liga den belegten Abrufstatus melden: DE Bundesliga 66, IT SuperLega 97,
+  PL PlusLiga 113, TR Efeler Ligi 172, FR Ligue A 63, CH NLA 162. Kein Spiel im
+  Zeitfenster, fehlende Historie, Konto-/Tarifproblem, Ratenlimit und fehlende Nachweise
+  getrennt ausweisen. Bei `skipped_service_deadline` war die Laufzeit vor diesem Schritt
+  bereits länger als 55 Minuten. Keine Fehlermeldung allein ist kein Abrufnachweis.
+- [ ] Für 21. und 22.12. getrennt je Liga und gesamt **berechnete, veröffentlichte und
+  sichtbare Spiele** nach eindeutiger Spiel-ID zählen. `cards` zählt veröffentlichte
+  Karten, nicht alle Berechnungen. Nicht rekonstruierbare Werte als unbekannt ausweisen.
+  Nur den Lesepfad `read_volleyball` → `build_volleyball_cards` und die tatsächlichen
+  Anzeigefilter verwenden. Pro Partie Paarung, Zürcher Beginn, Team, Satzlinie
+  (±1,5 / ±2,5) und Modellchance nennen. Hauptkarte und aufklappbare Alternativen
+  auseinanderhalten. Keine Punkthandicaps oder Modellkarten als gebuchte Wetten zählen.
+
+### P1 – Prüfungen fortsetzen
+
+- [ ] Fünf lange Windows-Testgruppen auf E: liefen um 15:45 Uhr noch. Erst nach
+  Abschluss die fünf JUnit-Berichte prüfen; Pfade in der [Übergabe](PC_WECHSEL_UEBERGABE.md).
+  Nichts löschen oder neu starten. Die vollständige Nachprüfung von #225 ist kein
+  Gesamtergebnis für #226.
+- [ ] Spielbedeutung: Vorabdaten für Spielphase, Duelle, Ausfälle und Folgetermine
+  je Sport unterschiedlich verfügbar. Rechnerischer Titel bisher nur für das geprüfte
+  18er-Format der deutschen Fußball-Bundesliga. Ein Titel belegt keine Rotation.
+  Weitergehende Effekte erst an späteren Spieltagen testen; keine pauschalen Abschläge.
+- [ ] Tennis auf Nutzerwunsch zurückgestellt. Zugang und erster regulärer Lauf der
+  Ersatzquelle nicht bestätigt, alte ESPN-Ergebnisse bleiben offen. Keine fremde
+  Zuordnung nur nach Namen. [Sportcheck #225](docs/audits/2026-12-20-sportcheck.md).
+
+### Abgeschlossen
+
+- [x] Sechs Männerligen in Übersicht und Sportfilter, heute und morgen. Sieg, erster
+  Satz, Satzhandicaps und Satzsummen. Modell aus Satzresultaten mit Gegnerstärke,
+  Heimterm und Zeitgewichtung. Preise ändern keine Wahrscheinlichkeit oder Rangfolge.
+  Bekannte passende Preise unter 1,20 entfernen die betroffene Seite, nie automatisch
+  zur Gegenseite wechseln. Keine automatische Aufnahme in Doublebet, 15K oder Kombis.
+- [x] [Archivtest und Modellgrenzen](docs/audits/2026-12-20-volleyball.md): 2.007
+  historische Prognosen aus sechs Ligen. 31 Archivspiele in der UI-Simulation sind
+  **keine** Bestätigung für aktuelle Anbieterabdeckung oder Rendite.
+
 ## 26.11.2026 – Live ohne Vorabprognose
 
 - Automatischer Live-Ticker vergleicht die vorhandenen offenen Tormärkte aus

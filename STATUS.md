@@ -6,7 +6,13 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 20.12.2026 – codex/volleyball-20261220
 
-Stand vor Integration: GitHub main und VPS 1e97a6d (#225). Volleyball + Spielkontext bis ad641e0 lokal integriert, PR und Release erst nach Prüfung.
+**Kontowechsel:** [Einstieg und Arbeitskopie](PC_WECHSEL_UEBERGABE.md) ·
+[To-do und Auswertung](TODO_AKTUELL.md). Der Übergabe-Commit auf diesem Zweig
+ist reine Dokumentation. Er ändert den Produktionsstand nicht.
+
+**Live:** [PR #226](https://github.com/xantharu123-png/btts-pro-analyzer/pull/226), Zweig 5c19b93, GitHub main und VPS fb123c9 (gleicher Inhalt). Sechs PR-/Push-Prüfungen und drei automatische Prüfungen auf main grün. 762 Tests + 26 Untertests je Preisregel und 727 angrenzende Tests auf dem letzten Commit bestanden. Fünf lange lokale Testgruppen in E:/Projekt/BetBoy/QA-volleyball-20261220-1303 noch nicht abgeschlossen: nicht als grüne Vollsuite werten.
+Nur App neu gestartet; beide Healthchecks ok, sieben aktive Timer und unveränderte Veröffentlichungen. Kein zusätzlicher Sportlauf und kein Backup. Lokale Abnahme: C:/Projekt/BetBoy/output/volleyball-20261220/QA-Release-226.md.
+
 [Prüfbericht](docs/audits/2026-12-20-volleyball.md) · [vorheriger Stand #225](docs/audits/2026-12-20-sportcheck.md).
 Volleyball: sechs Männerligen, heute/morgen Zürich. Sieg, Satz 1,
 Satzhandicaps und Satzsummen aus Satzresultaten mit Gegnerstärke und
@@ -16,10 +22,11 @@ Spielbedeutung: belegte Phase, Duelle, Ausfälle und weitere Termine nach
 Datenlage. Rechnerische Meisterschaft nur für die deutsche Fußball-Bundesliga
 (18er-Format, alle Verfolger). Keine spekulativen Motivationsabschläge.
 
-**Als Nächstes:** Nach dem ersten regulären Tageslauf um 03:35 Europe/Zurich
-Protokoll und `runtime_state/volleyball_latest.json` nur lesen. Zugang des
-vorhandenen API-SPORTS-Kontos, sechs Ligen, zeitlich gültige Prognosen und
-Satzlinien prüfen. Keine manuelle Abfrage. Tennis auf Wunsch zurückgestellt,
+**Als Nächstes:** Am **21.12.2026** nach dem regulären Tageslauf um **03:35**
+Europe/Zurich Protokoll und `runtime_state/volleyball_latest.json` nur lesen.
+Einmalige lokale Nachprüfung für **04:45** im bisherigen Chat eingerichtet.
+Sechs Ligen, eindeutige Spiele und sichtbare Satzhandicaps getrennt prüfen.
+Aktuelle Anbieterabdeckung erst dann beurteilbar. Tennis auf Wunsch zurückgestellt,
 ESPN-Altergebnisse weiter offen. Keine Backups oder Zusatzscans.
 
 ### Früherer Stand vom 11.12.2026

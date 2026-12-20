@@ -1,5 +1,64 @@
 # BetBoy - Übergabe auf einen neuen PC
 
+## 20.12.2026 – Konto wechseln: hier beginnen
+
+**Erster Auftrag:** Nach dem regulären Lauf am **21.12. um 03:35 Uhr Schweizer Zeit**
+die sechs Volleyballligen, Spielzahlen und sichtbaren Satzhandicaps prüfen.
+[Prüfliste und offene Punkte](TODO_AKTUELL.md) · [Status](STATUS.md).
+
+### Arbeitskopie und Stand
+
+- Richtiger Worktree: `C:\Projekt\BetBoy\betboy-app\.worktrees\sportcheck-20261220`.
+  Doku-Zweig: `codex/volleyball-20261220`, Remote `origin` im Repository
+  `xantharu123-png/btts-pro-analyzer`. Zuerst `git status -sb` und `git log -2 --oneline`.
+  Nicht im November-Worktree des Chatstarts oder im alten Hauptcheckout weiterarbeiten.
+  Andere lokale Änderungen, Worktrees und alte Nachweise unangetastet lassen.
+- Letzter Code des Zweigs: `5c19b93`. [PR #226](https://github.com/xantharu123-png/btts-pro-analyzer/pull/226)
+  ist als `fb123c9` auf GitHub `main` und dem BetBoy-VPS live (identischer Dateibaum).
+  Die Übergabe danach ändert nur diese Datei, `TODO_AKTUELL.md` und `STATUS.md`.
+  Sie liegt auf dem Doku-Zweig, nicht in der produktiven Version. Kein Deployment
+  der Übergabe nötig. Für neue Änderungen zuerst den aktuellen Stand von `main` abgleichen.
+- Kein Sport- oder Quoten-Extrascan, kein Backup und keine Produktionsdatenbank-Kopie.
+  Keine Schlüssel ausgeben oder einchecken. Keine kostenpflichtige Buchung.
+  Keine Quote als Modelleingang. Fehlende Belege niemals als Null oder als Treffer zählen.
+
+### So liest der nächste Account den Nachtlauf
+
+1. „BetBoy: Volleyball-Nachtlauf prüfen“ ist für den 21.12. einmalig um **04:45 Europe/Zurich**
+   auf diesem Gerät im bisherigen Chat eingerichtet. Rechner und Codex müssen laufen.
+   Ausführung und Sichtbarkeit nach dem Kontowechsel sind nicht garantiert.
+   Keine zweite Automatisierung erstellen, wenn die Aufgabe schon vorliegt.
+2. Auf dem Server per SSH-Alias `betboy-vps` nur lesend den richtigen Dienstlauf anhand
+   der Uhrzeit im Journal identifizieren. Pfad: `/opt/betboy/app`, Daten:
+   `runtime_state/volleyball_latest.json`. Wenn der Dienst noch läuft, nicht mit
+   der Datei vom Vortag bilanzieren. Keine CLI für einen Tages- oder Quotenlauf aufrufen.
+3. `wettfinder_automation.py` startet Volleyball im regulären Dienst.
+   `volleyball_daily.py` enthält Liga-IDs, Tagesbericht, Zeitprüfung und Leser;
+   `volleyball_model.py` die Satzberechnung; `wettfinder_surface.py` und `app.py`
+   die Anzeige. Kein gesonderter Volleyball-Timer. Die Anbindung nutzt das vorhandene
+   API-SPORTS-Konto; aktuelle Berechtigung ist erst anhand echter Laufdaten belegbar.
+   Fehlende Preise sind keine bestätigten Angebote.
+4. Nach [P0 in der To-do-Liste](TODO_AKTUELL.md) kurz auf Deutsch berichten. Falls
+   der Zugriff fehlt, konkret benennen, was nicht belegt ist. Nicht eigenmächtig
+   einen Scan anstoßen, ein Modell neu berechnen oder Produktionsdaten ändern.
+
+### Tests und Nachweise
+
+- Bei der Veröffentlichung: sechs automatische PR-/Push-Prüfungen und drei auf
+  `main` grün. Je Preisregel 762 Tests + 26 Untertests sowie 727 weitere Tests.
+  JUnit: `C:\Projekt\BetBoy\output\volleyball-20261220\`, je `junit.xml` unter
+  `qa-end-gate`, `qa-end-floor` und `qa-adjacent`. Dort auch `QA-Release-226.md`
+  und die Screenshots. Überlappende Läufe nicht zusammenzählen.
+- Auf E: laufen separat fünf Gruppen (409 Testdateien), bei Übergabe ohne
+  Abschlussberichte. Laufwerk angeschlossen und PC eingeschaltet lassen.
+  `E:\Projekt\BetBoy\QA-volleyball-20261220-1303\p1\junit.xml` bis
+  `p5\junit.xml` prüfen. Bei fehlendem Bericht zuerst den Prozessstatus klären;
+  nicht doppelt starten. Die Läufe begannen vor dem letzten Fix, kein Beleg für
+  eine durchgehende Vollsuite auf dem veröffentlichten Commit.
+- [Volleyball-Audit](docs/audits/2026-12-20-volleyball.md) und
+  [Sportcheck zu Fußball, Handball und Tennis](docs/audits/2026-12-20-sportcheck.md).
+  Ältere Einträge unten sind Historie, keine aktuellen Release-Anweisungen.
+
 ## 11.11.2026 10:00 – Übergabe an Codex: Stand 09.–11.11. (Releases 20261110-1 bis 20261111-2)
 
 - **Ausführlich:** `docs/handoffs/2026-11-11-claude-uebergabe-codex.md`. Dort stehen Release-Verfahren, Termine,
