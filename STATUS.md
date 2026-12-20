@@ -12,8 +12,11 @@ Fußball ≥80 %: 111/143 im getrennten Archivzeitraum, keine Regeländerung.
 Handball: Angriff und Abwehr getrennt auf neuer Kartenbasis, identische
 Siegchancen im Rücktest. Kein Zusatzfilter. Tennis: private Ersatzquelle
 vorbereitet, noch kein echter Quellenlauf. ESPN-Altergebnisse bleiben offen.
-686 gezielte Tests je Preisregel bestanden, darunter 20 Tennis-Adaptertests.
-Vollsuite gestartet. Offen: Zugang, technischer
+787 gezielte Tests je Preisregel bestanden, darunter 28 Tennis-Adaptertests.
+Fußball-Indexprüfung lokal korrigiert (`20ce4fe`). Der vor den Korrekturen gestartete
+Gesamtlauf meldete Fehler; keine Aussage über eine vollständig grüne Suite.
+Tennis-Identitäten und Lesezugriff nach Review korrigiert (`9e991a3`).
+Offen: Vollsuite auf korrigiertem Stand, privater Tenniszugang, technischer
 Abnahmelauf zur regulären Zeit und Entscheidung über Veröffentlichung.
 
 ### Früherer Stand vom 11.12.2026

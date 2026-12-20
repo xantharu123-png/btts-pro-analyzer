@@ -37,6 +37,48 @@ Treffern; X2 2/6 bei 4,85; Heimteam unter 2,5 28/36 bei 29,74.
 Explorative Untergruppen, kein eigenständiger Nachweis. Der Archivzeitraum wurde bereits
 für andere Fragen genutzt: zeitlich getrennt, nicht blind prospektiv. Keine Modell- oder Filteränderung.
 
+<details><summary>Tageswerte zum Nachrechnen</summary>
+
+Je Datum: Treffer, entschiedene Spiele, Summe der Modellchancen (auf drei Stellen gerundet),
+erst ≥80 %, dann 60 bis <80 %. Ohne offene Fälle.
+
+```text
+Tag        W  n  sum(p)  W  n  sum(p)
+2026-11-21 12 15 12.255 29 34 25.438
+2026-11-22 3 5 4.116 6 11 8.375
+2026-11-23 4 4 3.269 10 11 8.417
+2026-11-24 3 3 2.535 12 18 13.454
+2026-11-25 1 1 0.834 6 10 7.43
+2026-11-26 4 5 4.149 9 10 7.409
+2026-11-27 7 8 6.651 11 15 11.389
+2026-11-28 9 11 8.998 32 40 30.242
+2026-11-29 13 17 13.997 20 33 24.941
+2026-11-30 2 2 1.652 14 15 11.376
+2026-12-01 2 2 1.722 15 18 12.958
+2026-12-02 3 3 2.508 11 16 11.588
+2026-12-03 0 1 0.802 7 9 6.726
+2026-12-04 6 6 5.051 14 20 14.628
+2026-12-05 2 5 4.183 30 37 27.214
+2026-12-06 12 14 11.568 29 35 25.56
+2026-12-07 2 7 5.729 15 19 14.427
+2026-12-08 6 7 5.826 11 15 10.817
+2026-12-09 5 7 5.904 6 13 9.191
+2026-12-10 4 7 5.946 7 11 8.021
+2026-12-11 6 7 5.756 9 15 10.961
+2026-12-12 5 6 5.038 27 36 26.912
+```
+
+Mit NumPy die sechs numerischen Spalten in Tabelle `s` einlesen:
+
+```python
+rng = np.random.default_rng(20261220)
+v = s[rng.integers(len(s), size=(10000, len(s)))].sum(axis=1)
+print(np.percentile(v[:, 0]/v[:, 1] - v[:, 3]/v[:, 4], [2.5, 97.5]))
+print(np.percentile((v[:, 0] - v[:, 2])/v[:, 1], [2.5, 97.5]))
+```
+
+</details>
+
 ## Handball: fünf Ligen, getrennter Angriff und Abwehr
 
 596 Endstände aus den fünf regulären `handball_pilot*_2026.json` (20.12.,
@@ -97,7 +139,9 @@ Der Adapter ist nur mit privatem Zugang und `SPORTSTATSAPI_KEY` in der gemeinsam
 Serverumgebung vorgesehen, ohne Schlüssel inaktiv. Kein Rückgriff auf andere Konten.
 Nur im Tageslauf, wenn beide bisherigen Spielplanquellen scheitern und keine Teilpaarungen
 vorliegen. Maximal zwölf HTTP-Anfragen für den Ersatzdienst pro Lauf einschließlich
-Ergebnisabfragen. Eigene Identität, Tour, Spieler, Startzeit und bestätigtes Satzergebnis
+Ergebnisabfragen. Maximal fünf Aufrufe je 61 Sekunden im selben Worker und 1 MiB
+pro Antwort. Der Anbieter begrenzt das gesamte Konto, nicht nur diesen Prozess.
+Eigene Identität, Tour, Spieler, Startzeit und bestätigtes Satzergebnis
 sind für die reguläre Abrechnung erforderlich. Kein automatischer Fremdabgleich für
 offene ESPN-Ereignisse, keine Auswertung von Aufgaben als regulärer Sieg.
 Alte ESPN-Fehler bleiben als Dienstfehler sichtbar, auch bei einer erfolgreichen Ersatzliste.
@@ -111,3 +155,23 @@ die produktive Preislogik ist unverändert. Zusätzlich offline geprüft: Eine
 ausgefallene Tour meldet Teilfehler ohne die andere Tour zu verlieren.
 Eine abweichende Spielerbezeichnung trotz identischer Initialen und Nachnamen
 verhindert die automatische Abrechnung. Vollsuite getrennt von den gezielten Tests.
+
+Bei der Überprüfung der ersten Version nachgezogen: unbekannter Status ist ein
+Fehler, Name und native Spieler-ID bilden ein Paar. Die erste unveränderliche
+Modellrevision trägt `sportstats_players_v1` (zwei verschiedene IDs in A/B-Reihenfolge).
+Fehlende, vertauscht gebundene oder veränderte IDs sperren die Ergebniszuordnung.
+Die aktuelle Anzeige einschließlich morgen und die Tennis-Historie prüfen den Zugriff
+auch beim Lesen. Die private Quelle geht nicht in den anonymisierten RisikoBet-Export:
+der spätere Leser kann die Datenquelle dort nicht mehr erkennen und sperren.
+
+Fußball: Auf `9c96d37` schlägt die Verifikation von Spielerbelegen in drei
+Testfällen reproduzierbar fehl. Seit `7b53f60` erzeugt der Schreiber optional
+`context_football_player_games`, die geschlossene Leseliste kannte den Index nicht.
+Ab `20ce4fe` wird ausschließlich die erwartete Definition zusätzlich akzeptiert.
+Vertauschte Spalten, andere Bedingung, andere Großschreibung des Filterwerts
+und fremder Objekttyp bleiben gesperrt. Keine Migration oder Änderung der Daten.
+
+Offline: 787 Tests je Preisregel (darunter 28 Adaptertests). 160 weitere
+Tests der Kontextprüfung, drei plattformbezogene Überspringungen, drei durch
+Sandbox-Pfade oder Hardlinks blockierte Tests separat außerhalb der Sandbox
+bestanden. Der Gesamtlauf begann vor den Korrekturen, daher kein Vollnachweis.
