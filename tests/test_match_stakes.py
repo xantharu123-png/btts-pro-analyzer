@@ -178,6 +178,20 @@ def test_conflicting_absences_do_not_reach_the_short_card_even_when_fresh():
     assert "34. Spieltag" in text and "Ausfälle" not in text
 
 
+@pytest.mark.parametrize("home,away,show_summary", [(0, 0, False), (1, 0, True), (0, 1, True)])
+def test_absence_summary_requires_a_reported_absence_but_details_keep_zero_counts(home, away, show_summary):
+    signal = _football([])
+    signal.analysis_evidence["context"]["injuries"].update(home_missing=home, away_missing=away)
+    card = build_wettfinder_card(signal, now=NOW)
+
+    counts = f"{home} Heim · {away} Gast"
+    fact = next(f for f in card.compact_analysis.facts if f.label == "Ausfälle")
+    assert not fact.warning and fact.value == counts
+    assert "34. Spieltag" in card.stakes
+    summaries = [line for line in card.stakes if "Ausfälle" in line]
+    assert summaries == ([f"Gemeldete Ausfälle: {counts}"] if show_summary else [])
+
+
 @pytest.mark.parametrize("sport,score", [("basketball", "127:100"), ("ice_hockey", "4:2")])
 def test_sports_native_final_scores_with_identity_and_date(sport, score):
     from test_team_sport_forecasts import NOW as clock, _signal_and_input

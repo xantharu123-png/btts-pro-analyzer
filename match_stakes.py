@@ -216,7 +216,9 @@ def signal_stakes(signal, compact, *, now, supported):
             if context["table"] and (title := _title(recent, signal)):
                 facts.append(title)
         ids = signal.home_team_id, signal.away_team_id
-        if evidence and not evidence["context"].get("conflicting"):
+        checks = evidence["context"] if evidence else {}
+        injuries = checks.get("injuries", {})
+        if not checks.get("conflicting") and (injuries.get("home_missing") or injuries.get("away_missing")):
             for fact in compact.facts:
                 if fact.label == "Ausfälle" and not fact.warning:
                     facts.append(f"Gemeldete Ausfälle: {fact.value}")
