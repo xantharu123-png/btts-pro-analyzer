@@ -17,7 +17,12 @@ def job(tmp_path, monkeypatch):
     monkeypatch.setattr(run_football_shadow_due.shadow, "should_fire", lambda _: True)
     monkeypatch.setattr(run_football_shadow_due.shadow, "run",
                         lambda _: {"artifact": {"status": "ok", "errors": []}})
-    return api_budget.get_api_budget_governor()
+    # Pytest may recycle an already removed tmp_path between parametrized cases.
+    # A path-cached governor must never outlive the test ledger it initialized.
+    try:
+        yield api_budget.get_api_budget_governor()
+    finally:
+        api_budget.reset_api_budget_governor_cache()
 
 
 def _sample(governor, reported_remaining):

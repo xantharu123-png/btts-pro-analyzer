@@ -234,11 +234,9 @@ def _team_key(value: object, provider: str, sport: str) -> str | None:
 
 
 @lru_cache(maxsize=1)
-def _read_team_manifest(path: str, modified_ns: int, bucket: int) -> tuple[_TeamLogo, ...]:
+def _read_team_manifest(data: bytes) -> tuple[_TeamLogo, ...]:
     """Bounded reviewed logo metadata only, never image bytes or network I/O."""
-    del modified_ns, bucket
     try:
-        data = Path(path).read_bytes()
         if len(data) > _MAX_TEAM_MANIFEST_BYTES:
             return ()
         manifest = json.loads(data)
@@ -275,11 +273,10 @@ def _read_team_manifest(path: str, modified_ns: int, bucket: int) -> tuple[_Team
 
 def _team_logos() -> tuple[_TeamLogo, ...]:
     try:
-        stat = _TEAM_MANIFEST_PATH.stat()
-        if stat.st_size > _MAX_TEAM_MANIFEST_BYTES:
-            return ()
-        return _read_team_manifest(str(_TEAM_MANIFEST_PATH), stat.st_mtime_ns,
-                                   int(time.time() // _MANIFEST_REFRESH_SECONDS))
+        # Key the parsed metadata by its bounded contents: a replacement can
+        # have both the same timestamp and the same size as the previous file.
+        with _TEAM_MANIFEST_PATH.open("rb") as stream:
+            return _read_team_manifest(stream.read(_MAX_TEAM_MANIFEST_BYTES + 1))
     except OSError:
         return ()
 

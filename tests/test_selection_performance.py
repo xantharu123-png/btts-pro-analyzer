@@ -319,10 +319,11 @@ def test_correlated_markets_have_one_unique_event(db, monkeypatch):
     assert summary["unique_events"] == summary["events_with_multiple_selections"] == 1
 
 
-def test_sports_and_providers_with_same_numeric_id_do_not_overlap(db, monkeypatch):
+@pytest.mark.parametrize("provider", ["ESPN", "SportStatsAPI"])
+def test_sports_and_providers_with_same_numeric_id_do_not_overlap(db, monkeypatch, provider):
     tennis = candidate()
     tennis.update(sport="Tennis", source="tennis_shadow", event_identity="event_opaque_native_hash",
-        fixture_id=None, provider_event_id="1", fixture_source="ESPN", market_key="H2H",
+        fixture_id=None, provider_event_id="1", fixture_source=provider, market_key="H2H",
         candidate_id="tennis:1:A", selection="Alice", competitor_a="Alice", competitor_b="Bob", selected_competitor="Alice")
     record(db, [candidate(), tennis])
     result(db, monkeypatch)
@@ -378,12 +379,14 @@ def test_schedule_only_revision_with_same_roles_retains_first_causal_decision(db
     assert data["selections"][0]["decision_at"] == NOW.isoformat()
 
 
-def test_real_price_above_floor_ignores_old_value_gate(db, monkeypatch):
+@pytest.mark.parametrize("policy,executable", [("gate", 0), ("floor", 1)])
+def test_real_price_above_floor_ignores_old_value_gate(db, monkeypatch, policy, executable):
+    monkeypatch.setenv("BETBOY_PRICE_POLICY", policy)
     row = candidate()
     row["reference_quote"] = quote(row, 1.3)
     record(db, [row])
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT sum(executable) FROM forecast_quotes").fetchone()[0] == 0
+        assert conn.execute("SELECT sum(executable) FROM forecast_quotes").fetchone()[0] == executable
     result(db, monkeypatch)
     summary = report(db, unit_stake=10)["summary"]
     assert summary["hypothetical_resolved_quote_samples"] == 1

@@ -16,10 +16,10 @@ from zoneinfo import ZoneInfo
 
 from config_loader import load_handball_api_key
 from handball_market_review import review_handball_market
-from handball_pilot_model import predict_1x2
+from handball_pilot_model import goal_margin_from_1x2, predict_with_breakdown
 from handball_publication import (
     _display_row, _modal_side, _passes_floor, build_handball_model_publication, build_handball_publication,
-    handball_1x2_median, validate_handball_model_publication,
+    handball_1x2_median, validate_handball_model_publication, validated_split,
 )
 from runtime_paths import PROJECT_ROOT, RUNTIME_STATE_DIR, atomic_write_text, prepare_trusted_runtime_database_path
 from scanners.api_handball import APIHandballClient, HANDBALL_LEAGUES, MAX_PRICE_AGE, HandballSourceError
@@ -98,6 +98,8 @@ def _load(path):
                 or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in p.values())
                 or not isclose(sum(p.values()), 1., rel_tol=0., abs_tol=1e-6)):
             raise ValueError('invalid_handball_forecast')
+        if 'strength_split' in row:
+            validated_split(row['strength_split'], p)
         decided = _aware_clock(row.get('decided_at'))
         if decided >= _aware_clock(fixture[4]):
             raise ValueError('invalid_handball_decision_clock')
@@ -318,13 +320,20 @@ def run_pilot(client, *, path=None, clock=_utcnow, league=None, started=None):
     for game in upcoming:
         key = str(game.game_id)
         if key not in forecasts:
-            probability = predict_1x2(history, home_id=game.home_id, away_id=game.away_id)
-            if probability is None:
+            fit = predict_with_breakdown(history, home_id=game.home_id, away_id=game.away_id)
+            if fit is None:
                 continue
+            probability, split = fit
             decided = clock()
             if not now <= decided < game.starts_at:
                 continue
             forecasts[key] = {'fixture': _identity(game), 'p': probability, 'decided_at': decided.isoformat()}
+            if split is not None:
+                margin = goal_margin_from_1x2(tuple(probability[k] for k in ('home', 'draw', 'away')))
+                if margin is not None and isclose(margin, split.attack + split.defence + split.home_edge,
+                                                  rel_tol=0., abs_tol=1e-6):
+                    forecasts[key]['strength_split'] = {'version': 1, 'attack': split.attack,
+                                                        'defence': split.defence, 'home_edge': split.home_edge}
             changed = data.get('fixture_revisions', {}).get('schedule', {}).get(key, {})
             if changed.get('fixture') == _identity(game):
                 forecasts[key]['revision_confirmed_at'] = changed['confirmed_at']

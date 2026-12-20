@@ -98,10 +98,11 @@ def _load_predictions(
     with sqlite3.connect(DB_PATH) as conn:
         conn.row_factory = sqlite3.Row
         from tennis.fixture_successions import superseded_prediction_ids
+        from tennis.fixture_availability import source_visible
         superseded = (superseded_prediction_ids(conn, as_of=datetime.now(timezone.utc))
                       if unsettled_only else set())
-        rows = [dict(r) for r in conn.execute(query, tuple(params)).fetchall()
-                if r["id"] not in superseded]
+        rows = [row for row in map(dict, conn.execute(query, tuple(params)))
+                if row["id"] not in superseded and source_visible(row)]
     if native_current_only:
         from tennis.fixture_availability import current_native_forecasts
         current = datetime.now(timezone.utc)

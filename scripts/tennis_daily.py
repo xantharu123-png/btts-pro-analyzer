@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tennis.data_loader import DEFAULT_CACHE_DIR, cached_training_file, normalize_player_name  # noqa: E402
 from tennis.predict import predict_match  # noqa: E402
 from tennis import shadow  # noqa: E402
+from tennis import sportstats  # noqa: E402
 from tennis.prediction_revisions import utc_epoch  # noqa: E402
 from tennis.tour_state import load_tour_state  # noqa: E402
 
@@ -144,12 +145,27 @@ class _DailySources:
     """One worker run only. The two ESPN tours have separate scoreboards."""
 
     def __init__(self):
+        from config_loader import load_sportstatsapi_key
+        key = load_sportstatsapi_key()
+        self.alternative = sportstats.Scoreboards(key) if key else None
         self.phase = "fixtures"
         self.blocked: set[str] = set()
         self.counts: Counter[str] = Counter()
 
 
 _DAILY_SOURCES: ContextVar[_DailySources | None] = ContextVar("daily_sources", default=None)
+
+
+def _private_matches(run, day, tour, *, results):
+    prefix = f"{run.phase}:{sportstats.PROVIDER} {tour.lower()}"
+    try:
+        rows = run.alternative.read(day, tour, results=results,
+                                    surface_parser=provider_surface, clock=_refresh_now)
+    except sportstats.Unavailable as exc:
+        run.counts[f"{prefix}:{exc}"] += 1
+        raise ProviderFetchError([f"{sportstats.PROVIDER} {tour.lower()}: {exc}"]) from None
+    run.counts[f"{prefix}:json"] += 1
+    return rows
 
 
 def _scoreboard_json(source: str, url: str):
@@ -718,6 +734,13 @@ def auto_settle_completed(today: str | None = None) -> int:
             source = "SofaScore"
         elif fixture_source == "espn" and str(row["tour"]).upper() in {"ATP", "WTA"}:
             source = f"ESPN {str(row['tour']).lower()}"
+        elif fixture_source == sportstats.PROVIDER.casefold() and row.get("tour") in {"ATP", "WTA"}:
+            if run is None or run.alternative is None:
+                continue
+            if row["match_date"] < (date.fromisoformat(local_today) - timedelta(days=3)).isoformat():
+                run.counts["results:SportStatsAPI:outside_window"] += 1
+                continue
+            source = f"{sportstats.PROVIDER} {row['tour'].lower()}"
         else:
             continue
         cache_key = (source, row["match_date"])
@@ -731,11 +754,13 @@ def auto_settle_completed(today: str | None = None) -> int:
                 result_cache[cache_key] = []
                 continue
             try:
-                result_cache[cache_key] = (
-                    fetch_results_sofascore(row["match_date"])
-                    if fixture_source == "sofascore"
-                    else fetch_results_espn(row["match_date"], str(row["tour"]).upper())
-                )
+                if fixture_source == sportstats.PROVIDER.casefold():
+                    results = _private_matches(run, row["match_date"], row["tour"], results=True)
+                elif fixture_source == "sofascore":
+                    results = fetch_results_sofascore(row["match_date"])
+                else:
+                    results = fetch_results_espn(row["match_date"], str(row["tour"]).upper())
+                result_cache[cache_key] = results
             except ProviderFetchError as exc:
                 result_cache[cache_key] = []
                 errors.append({"reason": "result_source_failed", "issues": exc.issues})
@@ -755,6 +780,16 @@ def auto_settle_completed(today: str | None = None) -> int:
             None,
         )
         if match is None:
+            continue
+        if fixture_source == sportstats.PROVIDER.casefold() and (
+            sportstats.utc_start(match["scheduled_start_utc"]) != sportstats.utc_start(row.get("scheduled_start_utc"))
+            or row.get("best_of") != 2 * match["winner_sets"] - 1
+            or not row.get("sportstats_players_v1")
+            or {(str(row[k]).strip().casefold(), pid) for k, pid in zip(
+                ("player_a", "player_b"), row["sportstats_players_v1"])}
+            != {(match[k].casefold(), pid) for k, pid in zip(
+                ("player_a", "player_b"), match["sportstats_players_v1"])}
+        ):
             continue
         match_players = {
             normalize_player_name(str(match.get("player_a") or "")),
@@ -859,7 +894,27 @@ def fetch_fixtures(date: str, *, observe_status=None) -> list:
     try:
         return fetch_fixtures_espn(date, observe_status=observe_status)
     except ProviderFetchError as exc:
-        raise ProviderFetchError(primary_issues + exc.issues, fixtures=exc.fixtures) from None
+        issues = primary_issues + exc.issues
+        run = _DAILY_SOURCES.get()
+        if run is None or run.alternative is None or exc.fixtures:
+            raise ProviderFetchError(issues, fixtures=exc.fixtures) from None
+    fixtures = []
+    private_issues = []
+    for tour in ("ATP", "WTA"):
+        try:
+            fixtures.extend(_private_matches(run, date, tour, results=False))
+        except ProviderFetchError as exc:
+            private_issues.extend(exc.issues)
+    if len({fx["provider_event_id"] for fx in fixtures}) != len(fixtures):
+        raise ProviderFetchError(issues + ["SportStatsAPI: ambiguous match"]) from None
+    if observe_status is not None:
+        received = _refresh_now()
+        for fx in fixtures:
+            observe_status(fixture_source=fx["fixture_source"], provider_event_id=fx["provider_event_id"],
+                           status="scheduled", observed_at=received)
+    if private_issues:
+        raise ProviderFetchError(issues + private_issues, fixtures=fixtures)
+    return fixtures
 
 
 def _refresh_now() -> datetime:
@@ -1082,6 +1137,8 @@ def refresh_pending_predictions(
                 prediction.context_evidence["surface_evidence"] = surface_evidence
             from tennis.customer_facts import attach_customer_statistics
             attach_customer_statistics(prediction, workload, tour=row["tour"])
+            if row.get("fixture_source") == sportstats.PROVIDER:
+                prediction.context_evidence["sportstats_players_v1"] = context["sportstats_players_v1"]
             # Do not append a pre-start prediction after the event has started
             # while a slow computation was running.
             finished_at = _refresh_now() if as_of is None else checked_at
@@ -1216,6 +1273,8 @@ def scan_fixtures(
                 pred.context_evidence["surface_evidence"] = surface_evidence
             from tennis.customer_facts import attach_customer_statistics
             attach_customer_statistics(pred, workload_history, tour=tour)
+            if fx.get("fixture_source") == sportstats.PROVIDER:
+                pred.context_evidence["sportstats_players_v1"] = fx["sportstats_players_v1"]
             store_options = dict(provider_event_id=fx.get("provider_event_id") or None,
                 scheduled_start_utc=fx.get("scheduled_start_utc"), fixture_source=fx.get("fixture_source"),
                 modeled_at=decision_at, append_observed_at=append_observed_at, db_path=db_path)

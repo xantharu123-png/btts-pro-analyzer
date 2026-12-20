@@ -13,6 +13,14 @@ from context_sources.tennis_status import STATUS_SCHEMA, _select_tennis_row
 from tennis.context_consumer import _object
 
 
+def source_visible(row):
+    """A persisted private feed still requires private use and visible credit."""
+    if str(row.get("fixture_source") or "").strip().casefold() != "sportstatsapi":
+        return True
+    from config_loader import load_sportstatsapi_key
+    return bool(load_sportstatsapi_key())
+
+
 def current_native_forecasts(rows, *, as_of, path=None):
     decision = canonical_timestamp(as_of)
     rows = list(rows)
@@ -20,6 +28,8 @@ def current_native_forecasts(rows, *, as_of, path=None):
     allowed = set()
     malformed = 0
     for index, row in enumerate(rows):
+        if not source_visible(row):
+            continue
         try:
             context = _object(row.get("context_json"))
             if "context_model" not in context:

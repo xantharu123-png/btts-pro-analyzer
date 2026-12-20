@@ -254,7 +254,7 @@ def _signal_event_identity(
     native_sport = {"tennis": "tennis", "e sport": "esports", "esports": "esports"}.get(normalized_sport)
     provider = str(fixture_source or "").strip().casefold()
     native_id = str(provider_event_id or "").strip()
-    allowed = {"tennis": {"espn", "sofascore"}, "esports": {"pandascore"}}
+    allowed = {"tennis": {"espn", "sofascore", "sportstatsapi"}, "esports": {"pandascore"}}
     if native_id and provider in allowed.get(native_sport, set()):
         return stable_event_key(native_sport, provider, native_id)
     participants = sorted(

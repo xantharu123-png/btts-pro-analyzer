@@ -10,6 +10,37 @@ def _balanced_history(margin: int = 0) -> list[tuple[int, int, int, int]]:
             for away in range(1, 5) if home != away]
 
 
+def test_score_split_distinguishes_opposite_strengths_without_changing_probabilities():
+    import handball_pilot_model as model
+
+    # Same +3 home margin throughout, but every match with 1 has six
+    # more goals, and every match with 2 has six fewer. Higher tempo
+    # means both more scored and more conceded, not a win advantage.
+    delta = {1: 3, 2: -3, 3: 0, 4: 0}
+    rows = [(h, a, x + delta[h] + delta[a], y + delta[h] + delta[a])
+            for h, a, x, y in _balanced_history(3)]
+    p, split = model.predict_with_breakdown(iter(rows), home_id=1, away_id=2)
+    assert p == model.predict_1x2(rows, home_id=1, away_id=2)
+    assert split.home_edge == pytest.approx(3.)
+    # 16 independent opponent contrasts, penalty 6, half the 12-goal gap.
+    assert split.attack == pytest.approx(6 * 16 / 22)
+    assert split.defence == pytest.approx(-6 * 16 / 22)
+    _, reverse = model.predict_with_breakdown(rows, home_id=2, away_id=1)
+    assert reverse.attack == pytest.approx(-split.attack)
+    assert reverse.defence == pytest.approx(-split.defence)
+    assert reverse.home_edge == pytest.approx(3.)
+
+
+def test_unidentifiable_split_is_absent_even_when_margin_can_be_fitted():
+    import handball_pilot_model as model
+
+    assert model.predict_with_breakdown([], home_id=1, away_id=2) is None
+    rows = [(1, 2, 30, 28), (2, 1, 29, 26)] * 25
+    p, split = model.predict_with_breakdown(rows, home_id=1, away_id=2)
+    assert split is None
+    assert p == model.predict_1x2(rows, home_id=1, away_id=2)
+
+
 def test_equal_teams_include_the_rounded_normal_draw_mass():
     from handball_pilot_model import predict_1x2
 

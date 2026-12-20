@@ -480,7 +480,7 @@ def append_result(event_key: str, market_key: str, selection: str, outcome: str 
     if observed > _now():
         raise ValueError("result observation cannot be in the future")
     proof = {k: _text(provenance.get(k), k) for k in ("provider", "provider_event_id", "source_record_id", "payload_sha256", "settlement_rule")}
-    if proof["provider"].casefold() not in {"api-football", "api-hockey", "espn", "sofascore", "pandascore", "nhl", "euroleague", "nba-slate", "cricbuzz", "cricketdata"} or not re.fullmatch(r"[0-9a-f]{64}", proof["payload_sha256"]):
+    if proof["provider"].casefold() not in {"api-football", "api-hockey", "espn", "sofascore", "sportstatsapi", "pandascore", "nhl", "euroleague", "nba-slate", "cricbuzz", "cricketdata"} or not re.fullmatch(r"[0-9a-f]{64}", proof["payload_sha256"]):
         raise ValueError("result requires a recognized provider and canonical record hash")
     if any(token in proof["settlement_rule"].casefold() for token in ("manual", "synthetic", "guess")):
         raise ValueError("manual or inferred results are not evidence")

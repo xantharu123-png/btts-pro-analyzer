@@ -66,7 +66,7 @@ def _native_identity(row: Mapping) -> tuple | None:
     if provider_id is None or isinstance(provider_id, bool):
         return None
     provider_id = str(provider_id).strip()
-    allowed = {"football": {"api-football"}, "tennis": {"espn", "sofascore"}, "esports": {"pandascore"},
+    allowed = {"football": {"api-football"}, "tennis": {"espn", "sofascore", "sportstatsapi"}, "esports": {"pandascore"},
                "basketball": {"espn", "euroleague", "nba-slate"}, "ice_hockey": {"nhl", "api-hockey"}}
     if provider not in allowed.get(sport, set()) or not provider_id:
         return None

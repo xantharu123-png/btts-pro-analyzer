@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass
 from math import erfc, isclose, isfinite, sqrt
 from statistics import NormalDist
 
@@ -32,10 +33,29 @@ def goal_margin_from_1x2(probabilities: tuple[float, float, float]) -> float | N
     return (z_home - z_away) / (2. * inverse_sd)
 
 
+@dataclass(frozen=True)
+class StrengthSplit:
+    """Home minus away contrasts, measured in goals. Positive defence saves goals."""
+    attack: float
+    defence: float
+    home_edge: float
+
+
 def predict_1x2(
     history: Iterable[tuple[int, int, int, int]], *, home_id: int, away_id: int,
     weights: Iterable[float] | None = None,
 ) -> dict[str, float] | None:
+    fit = _fit(history, home_id=home_id, away_id=away_id, weights=weights, explain=False)
+    return fit[0] if fit is not None else None
+
+
+def predict_with_breakdown(
+    history: Iterable[tuple[int, int, int, int]], *, home_id: int, away_id: int,
+) -> tuple[dict[str, float], StrengthSplit | None] | None:
+    return _fit(history, home_id=home_id, away_id=away_id, weights=None, explain=True)
+
+
+def _fit(history, *, home_id, away_id, weights, explain):
     """Use completed, earlier regulation-time scores in a single league.
 
     Rows are (home ID, away ID, home goals, away goals). The caller owns
@@ -117,4 +137,19 @@ def predict_1x2(
     draw = 0.5 * erfc((abs(mean) - 0.5) / root_two_sd) - smaller_win
     larger_win = 1.0 - (draw + smaller_win)
     home_win, away_win = (larger_win, smaller_win) if mean >= 0 else (smaller_win, larger_win)
-    return {"home": home_win, "draw": draw, "away": away_win}
+    p = {"home": home_win, "draw": draw, "away": away_win}
+    if not explain:
+        return p, None
+
+    # For a score model, strength = attack + defence and tempo = attack
+    # - defence. The margin identifies the former; total goals identify
+    # the latter. Fit the same opponents and shrinkage, with a separate
+    # intercept. A bipartite schedule cannot identify both groups' tempo.
+    both = np.abs(design)
+    if np.linalg.matrix_rank(both[:, 1:]) < len(columns):
+        return p, None
+    totals = np.array([h + a for _, _, h, a in games], dtype=float)
+    pace = np.linalg.solve(both.T @ both + penalty, both.T @ totals)
+    gap = float(pace[columns[home_id]] - pace[columns[away_id]])
+    edge = float(coefficients[0])
+    return p, StrengthSplit((mean - edge + gap) / 2, (mean - edge - gap) / 2, edge)
