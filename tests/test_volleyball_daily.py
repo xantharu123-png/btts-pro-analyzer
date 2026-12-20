@@ -339,6 +339,33 @@ def test_new_fixture_evidence_withdraws_revision(provider, fault):
     assert not cards
 
 
+@pytest.mark.parametrize("opponent", [2, 3], ids=["with_fit", "no_fit"])
+@pytest.mark.parametrize("fault", ["postponed", "swap", "changed_start", "duplicate"])
+def test_following_game_revision(provider, opponent, fault):
+    games = schedule(provider)
+    next_day = START + timedelta(days=1)
+    second = fixture(9711, next_day, away=opponent)
+    games.extend([second, fixture(9712, START + timedelta(days=4), away=4)])
+    _, before = run(provider)
+    assert before[0].next_home.game_id == 9711
+    assert [card.game.game_id for card in before] == ([9710, 9711] if opponent == 2 else [9710])
+
+    changed = second.copy()
+    if fault == "postponed":
+        changed["status"] = {"short": "PST"}
+    elif fault == "swap":
+        changed = fixture(9711, next_day, home=opponent, away=1)
+    elif fault == "changed_start":
+        changed = fixture(9711, next_day + timedelta(hours=2), away=opponent)
+    row = {**price(), "game": changed}
+    provider.responses["odds", 97, 2026] = [row] * (2 if fault == "duplicate" else 1)
+    _, (card,) = run(provider)
+    assert card.game.game_id == 9710
+    assert card.forecast == before[0].forecast
+    assert card.next_home.game_id == 9712
+    assert card.next_away is None
+
+
 def test_actual_empty_envelope_shape(provider):
     from volleyball_daily import SourceError
 

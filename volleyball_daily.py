@@ -218,6 +218,21 @@ def _matches(row, game):
     return True
 
 
+def _confirmed_schedule(games, prices):
+    # Validate every future fixture, even when it has no model of its own.
+    # A missing price is not a schedule revision.
+    schedule = {}
+    for game in games:
+        if game.status != "NS":
+            continue
+        matches = [row for row in prices if game.game_id in _price_ids(row)]
+        if not matches:
+            schedule[game] = None
+        elif len(matches) == 1 and _matches(matches[0], game):
+            schedule[game] = matches[0]
+    return schedule
+
+
 def _label(market):
     # No inference from a generic handicap/total, an unsigned line, or opposite odds.
     side = market.side.title()
@@ -306,7 +321,7 @@ def publish(source: VolleyballSource, *, path: Path) -> dict:
             if _target(game, observed):
                 fit = forecast(game, prior + [g for g in games if g is not game], observed_at=observed)
                 if fit is not None:
-                    predictions.setdefault(league, []).append((game, fit, _snapshot(game, fit, games, observed)))
+                    predictions.setdefault(league, []).append((game, fit, observed))
 
     cards = []
     for league, candidates in predictions.items():
@@ -316,13 +331,14 @@ def publish(source: VolleyballSource, *, path: Path) -> dict:
             failures[league] = str(exc)
             prices = []
         received = source.clock()
-        for game, fit, snapshot in candidates:
-            matches = [row for row in prices if game.game_id in _price_ids(row)]
-            if len(matches) > 1 or (matches and not _matches(matches[0], game)):
+        schedule = _confirmed_schedule(current[league], prices)
+        for game, fit, observed in candidates:
+            if game not in schedule or not _target(game, received):
                 continue
-            if matches:
-                snapshot["blocked"] = _below_floor(matches[0], fit.markets, received)
-            if _target(game, received) and len(snapshot["blocked"]) < len(fit.markets):
+            snapshot = _snapshot(game, fit, schedule, observed)
+            if schedule[game] is not None:
+                snapshot["blocked"] = _below_floor(schedule[game], fit.markets, received)
+            if len(snapshot["blocked"]) < len(fit.markets):
                 cards.append(snapshot)
     generated = source.clock()
     if day != generated.astimezone(_ZURICH).date():
