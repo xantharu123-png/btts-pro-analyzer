@@ -102,6 +102,8 @@ def test_cutoff():
 @pytest.mark.parametrize("revision", [
     pytest.param({"periods": ()}, id="ns-same-id"),
     pytest.param({"periods": (), "game_id": 23}, id="ns-same-pair-only"),
+    pytest.param({"game_id": 23, "home_id": 3, "away_id": 1}, id="ft-simultaneous-team"),
+    pytest.param({"game_id": 23, "home_id": 2, "away_id": 3, "periods": ()}, id="ns-simultaneous-team"),
     pytest.param({"kickoff": START - timedelta(days=366)}, id="ft-before-window"),
     pytest.param({"kickoff": START - timedelta(hours=21)}, id="ft-after-observation"),
 ])
@@ -113,6 +115,13 @@ def test_conflicting_revision_invalidates_eighth_game_before_cutoff(revision):
     # A different league's identity namespace must not affect these eight games.
     other = replace(conflict, league_id=66)
     assert forecast(game, [other, *past], observed_at=observed) is not None
+
+
+def test_simultaneous_target_against_another_opponent_is_ambiguous_in_its_league_only():
+    game, past = parse_game(raw()), history()
+    other = parse_game(raw(home=2, away=3, game_id=11))
+    assert forecast(game, [other, *past]) is None
+    assert forecast(game, [replace(other, league_id=66), *past]) == forecast(game, past)
 
 
 def test_conflicting_fixture_or_disconnected_teams():

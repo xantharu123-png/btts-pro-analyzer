@@ -146,6 +146,35 @@ def test_nested_missing_provider_fields_do_not_break_a_completed_model():
     assert len(recent['home']) == 1
 
 
+@pytest.mark.parametrize('damage', ['native_id', 'no_source', 'other_source', 'pending', 'broken_status',
+                                    'pseudo_team', 'invalid_score', 'reopened', 'unmarked_revision'])
+def test_only_mapped_results_only_csv_can_omit_the_ft_status(damage):
+    row = game(-20, away=12)
+    row['challenge_source'] = 'football-data-results-only'
+    del row['fixture']['status']
+    history = [row]
+    if damage == 'native_id':
+        row['fixture']['id'] = 20
+    elif damage == 'no_source':
+        del row['challenge_source']
+    elif damage == 'other_source':
+        row['challenge_source'] = 'api-football-ft-tail'
+    elif damage == 'pending':
+        row['fixture']['status'] = {'short': 'NS'}
+    elif damage == 'broken_status':
+        row['fixture']['status'] = {}
+    elif damage == 'pseudo_team':
+        row['teams']['away']['id'] = -12
+    elif damage == 'invalid_score':
+        row['goals']['home'] = True
+    elif damage == 'reopened':
+        history.append({**row, 'fixture': {**row['fixture'], 'status': {'short': 'NS'}}})
+    elif damage == 'unmarked_revision':
+        history.append({**row, 'challenge_source': None})
+    recent = builder(history)
+    assert not recent['home'] and not recent['away']
+
+
 def test_a_reopened_or_conflicting_native_match_is_not_still_reported_as_completed():
     played = game(20)
     reopened = deepcopy(played)

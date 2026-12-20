@@ -1,7 +1,7 @@
 """Isolated daily volleyball forecasts. The application only reads the publication."""
 
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
@@ -20,7 +20,9 @@ import requests
 from api_budget import APIBudgetError, APIBudgetPriority
 from betting_math import MINIMUM_RECOMMENDED_DECIMAL_ODDS, validate_decimal_odds
 from runtime_paths import PROJECT_ROOT, RUNTIME_STATE_DIR, atomic_write_text
-from volleyball_model import LEAGUE_IDS, Forecast, Game, Market, forecast, parse_game, scorelines, set_markets
+from volleyball_model import (
+    LEAGUE_IDS, Forecast, Game, Market, forecast, parse_game, scorelines, set_markets, unambiguous_games,
+)
 
 
 LEAGUE_NAMES = {
@@ -135,8 +137,7 @@ def _games(rows, league, season):
     ids = Counter(row["id"] for row in rows if type(row.get("id")) is int)
     parsed = [g for row in rows if (g := parse_game(row)) is not None
               and (g.league_id, g.season) == (league, season) and _season(g.day) == season]
-    pairs = Counter(g.pairing for g in parsed)
-    return [g for g in parsed if ids[g.game_id] == pairs[g.pairing] == 1]
+    return unambiguous_games(parsed, ids=ids)
 
 
 def _target(game, now):
@@ -430,10 +431,14 @@ def read_volleyball(*, now: datetime | None = None, path: Path | None = None) ->
                 continue
     except (OSError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
         return ()
-    ids = Counter(c.game.game_id for c in cards)
-    pairs = Counter((c.game.league_id, c.game.pairing) for c in cards)
-    return tuple(c for c in sorted(cards, key=lambda c: (c.game.kickoff, c.game.game_id))
-                 if c.game.kickoff > now and ids[c.game.game_id] == pairs[c.game.league_id, c.game.pairing] == 1)
+    # Repeated references to the same follow-up are expected; duplicate cards are not.
+    targets = [c.game for c in cards]
+    following = {g for c in cards for g in (c.next_home, c.next_away) if g is not None}
+    valid = set(unambiguous_games([*targets, *following.difference(targets)]))
+    return tuple(replace(c, next_home=c.next_home if c.next_home in valid else None,
+                         next_away=c.next_away if c.next_away in valid else None)
+                 for c in sorted(cards, key=lambda c: (c.game.kickoff, c.game.game_id))
+                 if c.game.kickoff > now and c.game in valid)
 
 
 def scheduled_volleyball() -> dict:

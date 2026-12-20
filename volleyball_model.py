@@ -3,7 +3,7 @@
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -73,6 +73,21 @@ class Game:
             away += period[0] < period[1]
         if self.periods and max(home, away) != 3:
             raise ValueError("Unfinished volleyball match")
+
+
+def unambiguous_games(games: list[Game], *, ids: Counter[int] | None = None) -> list[Game]:
+    """Reject every conflicting fixture before filtering by status or model eligibility."""
+    if ids is None:
+        ids = Counter(g.game_id for g in games)
+    pairs = Counter((g.league_id, g.pairing) for g in games)
+
+    def appearances(g):
+        at = g.kickoff.astimezone(UTC)
+        return (g.league_id, at, g.home_id), (g.league_id, at, g.away_id)
+
+    slots = Counter(slot for g in games for slot in appearances(g))
+    return [g for g in games if ids[g.game_id] == pairs[g.league_id, g.pairing] == 1
+            and all(slots[slot] == 1 for slot in appearances(g))]
 
 
 def _text(value) -> str:
@@ -219,21 +234,13 @@ def forecast(game: Game, history: Iterable[Game], *, observed_at: datetime | Non
     if observed_at is not None and (not isinstance(observed_at, datetime)
                                     or observed_at.utcoffset() is None or observed_at >= game.kickoff):
         return None
-    eligible = []
-    ids = Counter()
-    pairs = Counter()
-    for row in history:
-        if not isinstance(row, Game) or row.league_id != game.league_id:
-            continue
-        if row.game_id == game.game_id or row.pairing == game.pairing:
-            return None  # Unresolved duplicate or rescheduled target.
-        # A revision can invalidate a result even when not itself usable for training.
-        ids[row.game_id] += 1
-        pairs[row.pairing] += 1
-        if (row.status == "FT" and 1 <= (game.day - row.day).days <= _WINDOW_DAYS
-                and (observed_at is None or row.kickoff < observed_at)):
-            eligible.append(row)
-    prior = [g for g in eligible if ids[g.game_id] == pairs[g.pairing] == 1]
+    fixtures = [game]
+    fixtures.extend(g for g in history if isinstance(g, Game) and g.league_id == game.league_id)
+    valid = unambiguous_games(fixtures)
+    if game not in valid:
+        return None
+    prior = [g for g in valid if g.status == "FT" and 1 <= (game.day - g.day).days <= _WINDOW_DAYS
+             and (observed_at is None or g.kickoff < observed_at)]
     prior.sort(key=lambda g: (g.day, g.game_id))
     counts = Counter(t for g in prior for t in (g.home_id, g.away_id))
     if not _eligible(game, prior, counts):

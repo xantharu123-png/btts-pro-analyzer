@@ -59,17 +59,21 @@ def build_football_recent_results(fixture, history, *, as_of, model_scope):
         home, away = _mapping(pair.get('home')), _mapping(pair.get('away'))
         score = [goals.get(side) for side in ('home', 'away')]
         status = _mapping(meta.get('status')).get('short')
+        # parse_history_csv emits negative fixture IDs and no status field.
+        # Native matches still need FT; both teams must have mapped positive IDs.
+        csv_result = (type(key) is int and key < 0 and 'status' not in meta
+                      and raw.get('challenge_source') == 'football-data-results-only')
         # Inspect every loaded revision before the time-window filter. A later
         # reschedule outside that window must invalidate its old FT revision.
         if type(key) is int and key != 0:
-            version = (played, home.get('id'), away.get('id'), status,
+            version = (played, home.get('id'), away.get('id'), status, csv_result,
                        tuple((type(n).__name__, str(n)) for n in score),
                        raw.get('challenge_senior_national_team'))
             if key in versions and version != versions[key]:
                 ambiguous.add(key)
             versions[key] = version
         if (type(key) is not int or key == 0 or key == fixture_id or played is None
-                or not minimum <= played < cutoff or status != 'FT'
+                or not minimum <= played < cutoff or (status != 'FT' and not csv_result)
                 or any(type(n) is not int or not 0 <= n <= 30 for n in score)
                 or any(type(side.get('id')) is not int or side['id'] <= 0 for side in (home, away))
                 or home['id'] == away['id']):

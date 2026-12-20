@@ -213,7 +213,19 @@ def test_two_zurich_days_boundaries_and_following_games(provider):
                                              + [("games", 97, 2025), ("odds", 97, 2026)])
 
 
-@pytest.mark.parametrize("fault", ["revision", "duplicate_pair", "cancelled", "foreign", "timeout", "paging"])
+def test_preview_expires_at_zurich_midnight_before_its_kickoff(provider):
+    from volleyball_daily import read_volleyball
+
+    midnight = datetime(2026, 12, 20, 23, tzinfo=UTC)
+    schedule(provider).append(fixture(9711, midnight + timedelta(hours=1)))
+    run(provider)
+    preview = read_volleyball(path=provider.path, now=midnight - timedelta(minutes=1))
+    assert [c.game.game_id for c in preview] == [9711]
+    assert not read_volleyball(path=provider.path, now=midnight)
+
+
+@pytest.mark.parametrize("fault", ["revision", "duplicate_pair", "simultaneous_team", "cancelled", "foreign",
+                                   "timeout", "paging"])
 def test_revision(provider, fault):
     games = schedule(provider)
     schedule(provider, 162)
@@ -221,6 +233,8 @@ def test_revision(provider, fault):
         games.append(fixture(9710, START + timedelta(days=2)))
     elif fault == "duplicate_pair":
         games.append(fixture(9711, START + timedelta(minutes=1), home=2, away=1))
+    elif fault == "simultaneous_team":
+        games.append(fixture(9711, START, home=3, away=1))  # team 3 has no history of its own
     elif fault == "cancelled":
         games.append({**games[-1], "status": {"short": "PST"}})
     elif fault == "foreign":
@@ -234,6 +248,36 @@ def test_revision(provider, fault):
     assert [card.game.game_id for card in cards] == [16210]
     assert "private detail" not in json.dumps(report)
     assert ("odds", 97, 2026) not in provider.calls
+
+
+def test_simultaneous_followups_are_both_skipped_even_without_a_forecast(provider):
+    games = schedule(provider)
+    later = START + timedelta(days=3)
+    games.extend([fixture(9711, later, away=3), fixture(9712, later, home=4, away=1),
+                  fixture(9713, later + timedelta(days=1), away=5)])
+    _, (card,) = run(provider)
+    assert card.next_home.game_id == 9713
+    assert card.next_away is None
+
+
+def test_reader_rejects_simultaneous_cards_and_their_followup_references(provider):
+    from volleyball_daily import _checksum, read_volleyball
+
+    schedule(provider).append(fixture(9711, START + timedelta(days=1)))
+    schedule(provider, 162)
+    _, cards = run(provider)
+    assert [c.game.game_id for c in cards] == [9710, 16210, 9711]
+    data = json.loads(provider.path.read_text(encoding="utf-8"))
+    # Simulate two independently checksummed revisions of tomorrow's schedule.
+    other = next(row.copy() for row in data["cards"] if row["game"]["game_id"] == 9711)
+    other.pop("checksum")
+    other["game"] = dict(other["game"], game_id=9712, home_id=3, home_name="Team 3")
+    other["checksum"] = _checksum(other, datetime.fromisoformat(data["generated_at"]))
+    data["cards"].append(other)
+    provider.path.write_text(json.dumps(data), encoding="utf-8")
+    actual = read_volleyball(path=provider.path, now=provider.now)
+    assert [c.game.game_id for c in actual] == [9710, 16210]
+    assert actual[0].next_home is actual[0].next_away is None
 
 
 @pytest.mark.parametrize("denied", [401, 403, 429, {"errors": {"plan": "forbidden season"}},

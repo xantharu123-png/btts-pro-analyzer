@@ -171,6 +171,17 @@ def test_football_h2h_requires_opponent_id_and_current_absences_use_only_observe
     assert "Ausfälle" not in _lines(signal, now=NOW + timedelta(hours=2))
 
 
+def test_mapped_statusless_csv_duel_keeps_its_negative_id_and_home_orientation():
+    previous = game(-92, home=12, away=11, score=(1, 3))
+    del previous["fixture"]["status"]
+    previous["challenge_source"] = "football-data-results-only"
+    previous["league"] = {"id": 78, "season": 2029, "name": "Football-Data 78"}
+    signal = _football([previous])
+    assert "Alpha 3:1 Beta" in _lines(signal)
+    recent = signal.analysis_evidence["basis"]["customer_recent_results"]
+    assert recent["home"][0]["fixture_id"] == recent["away"][0]["fixture_id"] == -92
+
+
 def test_conflicting_absences_do_not_reach_the_short_card_even_when_fresh():
     signal = _football([])
     signal.analysis_evidence["context"]["conflicting"] = True
