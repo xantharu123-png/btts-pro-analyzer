@@ -467,10 +467,13 @@ def test_cricket_country_can_match_only_unique_reviewed_provider_identity(no_rea
     assert media.participant_image("cricket", "India", team_id="2", fixture_source="Cricbuzz").image_url == CRICKET_LOGO
     assert media.participant_image("cricket", "India", team_id="4", fixture_source="Cricbuzz") is None
     assert media.participant_image("cricket", "India", fixture_source="Cricbuzz") is None
-    team_manifest(monkeypatch, tmp_path, [{**row, "team_id": "3"}])
+    replacement = {**row, "team_id": "3", "source": row["source"][:-1] + "3"}
+    team_manifest(monkeypatch, tmp_path, [replacement])
     os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     assert path.stat().st_size == stamp.st_size
     assert media.participant_image("cricket", "India", team_id="2", fixture_source="Cricbuzz") is None
+    updated = media.participant_image("cricket", "India", team_id="3", fixture_source="Cricbuzz")
+    assert updated.image_url == CRICKET_LOGO and updated.source_url == replacement["source"]
     row.update(provider="cricketdata", team_id="")
     team_manifest(monkeypatch, tmp_path, [row])
     # Two writes within the same filesystem clock tick must not reuse the old provider.
