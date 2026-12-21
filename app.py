@@ -445,6 +445,19 @@ _WETTFINDER_RISK_ROW_EXTRA = """
             box-sizing: border-box;
         }
 
+        .st-key-wettfinder_v2_additional .wf-rb-row[data-football-80="true"] {
+            background-color: #d9f1df;
+            box-shadow: inset 4px 0 0 #16784b;
+        }
+
+        .st-key-wettfinder_v2_additional .wf-rb-row[data-football-80="true"] .rb-row-probabilities strong {
+            background-color: #154d39;
+            color: white;
+            padding: 0.12em 0.45em;
+            border-radius: 5px;
+            white-space: nowrap;
+        }
+
         .st-key-wettfinder_v2_additional .rb-row-reasons {
             grid-column: 1 / -1;
         }

@@ -4,23 +4,25 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 20.12.2026 – codex/volleyball-20261220
+## Stand: 21.12.2026 – codex/football80-nhl-20261221
 
-Stand vor Integration: GitHub main und VPS 1e97a6d (#225). Volleyball + Spielkontext bis ad641e0 lokal integriert, PR und Release erst nach Prüfung.
-[Prüfbericht](docs/audits/2026-12-20-volleyball.md) · [vorheriger Stand #225](docs/audits/2026-12-20-sportcheck.md).
-Volleyball: sechs Männerligen, heute/morgen Zürich. Sieg, Satz 1,
-Satzhandicaps und Satzsummen aus Satzresultaten mit Gegnerstärke und
-Heimterm. Marktpreise nur im nachträglichen Filter. Modellkarten ohne
-Geldfreigabe. Lokaler Vergleich: 2.007 Spiele, keine historischen Preise.
-Spielbedeutung: belegte Phase, Duelle, Ausfälle und weitere Termine nach
-Datenlage. Rechnerische Meisterschaft nur für die deutsche Fußball-Bundesliga
-(18er-Format, alle Verfolger). Keine spekulativen Motivationsabschläge.
+Basis: GitHub main und VPS fb123c9 ([#226](https://github.com/xantharu123-png/btts-pro-analyzer/pull/226)).
+Neu für den Wettfinder: Fußball-Hauptkarten ab ungerundeten 80 % deutlicher
+grün. Keine Änderung an Märkten, Reihenfolge, Preisregel oder Prognosen.
+[Auswertung und Grenzen](docs/audits/2026-12-21-fussball80-nhl.md).
+Darstellung lokal auf Desktop und Mobil geprüft. 354 gezielte Tests je
+Preisregel bestanden. Keine Aussage über eine vollständige Regression.
 
-**Als Nächstes:** Nach dem ersten regulären Tageslauf um 03:35 Europe/Zurich
-Protokoll und `runtime_state/volleyball_latest.json` nur lesen. Zugang des
-vorhandenen API-SPORTS-Kontos, sechs Ligen, zeitlich gültige Prognosen und
-Satzlinien prüfen. Keine manuelle Abfrage. Tennis auf Wunsch zurückgestellt,
-ESPN-Altergebnisse weiter offen. Keine Backups oder Zusatzscans.
+NHL: Zusatzfilter ab 60 % mit besserem Angriff **und** besserer Abwehr
+weiter über die bestehenden sieben Spieltage messen. Keine Sperre.
+Form + Belastung historisch 52/89 statt 51/89, Brier leicht schlechter. Nur 21 gemeinsame
+Torhüter-Trainingsfälle. V4 weiter getrennt messen, keine Modellfreigabe.
+Nächster Schritt: bestehende 09:25-Nachprüfung mit den regulären
+Ergebnissen, offene Spiele erst bei belegtem Endstand zählen.
+
+[Volleyball und Spielkontext](docs/audits/2026-12-20-volleyball.md)
+unverändert; Kontoübergabe vom 20.12. separat auf 3c99134. Tennis auf
+Wunsch zurückgestellt, ESPN-Altergebnisse offen. Keine Backups oder Zusatzscans.
 
 ### Früherer Stand vom 11.12.2026
 

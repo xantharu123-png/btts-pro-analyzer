@@ -1485,9 +1485,12 @@ def render_wettfinder_row_html(card: WettfinderCard, *, competition: object = No
         reasons += '<span class="rb-row-contra"><b>Contra:</b> ' + escape(caution) + "</span>"
     if show_context and card.context_label and card.context_label != "ausstehend":
         reasons += '<span class="rb-row-missing">Kontext: ' + escape(card.context_label) + "</span>"
+    football_80 = (event_lead and _token(card.sport) in {"fussball", "football"}
+                   and 0.80 <= card.model_probability <= 1.0)
     return (
         f'<article class="rb-row wf-rb-row" data-key="{escape(card.key, quote=True)}" '
         + ('data-event-lead="true" ' if event_lead else '')
+        + ('data-football-80="true" ' if football_80 else '')
         + ('data-featured="true" ' if featured else '')
         + f'aria-label="Modellprognose für {escape(event_label, quote=True)}">'
         '<div class="rb-row-event">'
