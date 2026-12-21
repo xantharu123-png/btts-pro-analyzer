@@ -4,14 +4,21 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 21.12.2026 – codex/sportbilanz-20261221
+## Stand: 21.12.2026 – codex/handball-linien-20261221
 
-Basis: GitHub main und VPS e6b7625 (#227). [Sportbilanz und Prüfungen](docs/audits/2026-12-21-sportbilanz.md).
+Basis: GitHub main und VPS 78cf19b (#228). [Handball-Linien und Rolltest](docs/audits/2026-12-21-handball-linien.md).
+Handicap und Teamtore als Modellalternativen in allen fünf Ligen. Unverändertes 1X2.
+Ab dem nächsten regulären Lauf mit passenden Spielen: eingefrorene Prognosepaare
+pro Liga gegen den bisherigen Heim-/Gast-Vergleich auswerten (line_comparison;
+Details: python -B handball_line_study.py --prospective). Noch keine neue
+Spielkarte im gespeicherten 36-Stunden-Fenster; erste echte Anzeige nachprüfen.
+
+[Sportbilanz und Prüfungen](docs/audits/2026-12-21-sportbilanz.md).
 Reguläre Hauptkarten aller Seiten und tatsächlich dargestellte Karten getrennt
 auswerten. Handball und Volleyball bleiben Modellkarten. Keine rückwirkende
 Aufwertung der früheren Erstseitenbelege. NHL-Prüfung ab 20.12. 09:46 mit
 ursprünglichem Nenner fortsetzen, Entscheidungen nach REG/OT/SO aufschlüsseln.
-Keine Regeländerung; Handball-Linien nur im historischen Rolltest. Die
+Keine NHL-Regeländerung. Die
 Fußball-Hervorhebung ab 80 % aus #227 bleibt unverändert.
 
 Betrieb nach Merge/Deploy: beim nächsten regulären Lauf neue Seitenbelege,

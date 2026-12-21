@@ -15,7 +15,9 @@ import sys
 from zoneinfo import ZoneInfo
 
 from config_loader import load_handball_api_key
+from handball_lines import daily_summary, fit_pair, freeze_pair
 from handball_market_review import review_handball_market
+from handball_model_study import parse_season_results
 from handball_pilot_model import goal_margin_from_1x2, predict_with_breakdown
 from handball_publication import (
     _display_row, _modal_side, _passes_floor, build_handball_model_publication, build_handball_publication,
@@ -284,12 +286,15 @@ def run_pilot(client, *, path=None, clock=_utcnow, league=None, started=None):
     final_ids = {game.game_id for game in completed}
     run['unconfirmed_finals'] = sum(game.status == 'FT' and game.game_id not in final_ids for game in games)
     history = [(game.home_id, game.away_id, game.home_score, game.away_score) for game in completed]
+    line_history = None
     if league is not None:
         # Store a compact, replaceable input from this existing request, not whole provider replies.
         data['study_input'] = {'version': 1, 'observed_at': now.isoformat(), 'games': [
             [game.game_id, game.starts_at.isoformat(), game.home_id, game.away_id, game.home_score, game.away_score]
             for game in completed
         ]}
+        profile = next(p for p in HANDBALL_LEAGUES if p.code == league.code)
+        line_history = parse_season_results(data['study_input'], as_of=now, season=season, league_clock=profile.clock)
     forecasts = data['forecasts']
     for game in games:
         key = str(game.game_id)
@@ -324,10 +329,16 @@ def run_pilot(client, *, path=None, clock=_utcnow, league=None, started=None):
             if fit is None:
                 continue
             probability, split = fit
+            pair = None
+            if line_history is not None and game.game_id not in final_ids:
+                pair = fit_pair(line_history[1], day=game.starts_at.astimezone(profile.clock).date(),
+                                home=game.home_id, away=game.away_id)
             decided = clock()
             if not now <= decided < game.starts_at:
                 continue
             forecasts[key] = {'fixture': _identity(game), 'p': probability, 'decided_at': decided.isoformat()}
+            if pair is not None:
+                forecasts[key]['lines'] = freeze_pair(pair, profile=league, key=key, row=forecasts[key])
             if split is not None:
                 margin = goal_margin_from_1x2(tuple(probability[k] for k in ('home', 'draw', 'away')))
                 if margin is not None and isclose(margin, split.attack + split.defence + split.home_edge,
@@ -399,12 +410,15 @@ def read_europe_report(*, directory=None, now=None):
     """Read independent league evidence without API requests or file writes."""
     now = _utcnow() if now is None else now
     day = now.astimezone(_ZONE).date().isoformat()
-    leagues = {}
+    leagues, comparisons = {}, {}
     for league in HANDBALL_LEAGUES:
         try:
-            leagues[league.code] = read_report(_path(now, league.code, directory))
+            state = _load(_path(now, league.code, directory))
+            leagues[league.code] = _report(state)
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             leagues[league.code] = {'status': 'local_state_invalid', 'diagnostics': {'local_state_invalid': 1}}
+            state = None
+        comparisons[league.code] = daily_summary(league, state, _season(now), now)
     today = [r['status'] for r in leagues.values() if r.get('day') == day]
     invalid = sum(r['status'] == 'local_state_invalid' for r in leagues.values())
     if invalid:
@@ -415,7 +429,7 @@ def read_europe_report(*, directory=None, now=None):
         status = today[0]
     else:
         status = 'partial'
-    return {'status': status, 'day': day, 'leagues': leagues}
+    return {'status': status, 'day': day, 'leagues': leagues, 'line_comparison': comparisons}
 
 
 def run_europe(client, *, directory=None, clock=_utcnow, started=None):

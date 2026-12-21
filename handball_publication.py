@@ -8,7 +8,7 @@ import os
 from statistics import median
 
 from betting_math import BettingMathError, MINIMUM_RECOMMENDED_DECIMAL_ODDS, validate_decimal_odds
-from handball_pilot_model import StrengthSplit, goal_margin_from_1x2
+from handball_pilot_model import ScoreDistribution, StrengthSplit, goal_margin_from_1x2
 from scanners.api_handball import HANDBALL_LEAGUES, MAX_PRICE_AGE
 
 
@@ -33,6 +33,7 @@ class HandballSelection:
     outcome_probabilities: tuple[float, float, float] | None = None
     strength_split: StrengthSplit | None = None
     stakes: tuple[str, ...] = ()
+    line_fit: ScoreDistribution | None = None
 
 
 def validated_split(record, probabilities):
@@ -297,6 +298,7 @@ def read_handball_model_selections(*, now, directory=None) -> tuple[HandballSele
         return ()
     from handball_pilot import _path, _season
     from handball_model_study import parse_season_results
+    from handball_lines import validated_pair
     from match_stakes import handball_stakes
 
     season, picks = _season(now), []
@@ -331,5 +333,7 @@ def read_handball_model_selections(*, now, directory=None) -> tuple[HandballSele
             if pick is not None:
                 if not legacy and results and results[0] == _time(receipt['observed_at']):
                     pick = replace(pick, stakes=handball_stakes(pick, results[1]))
+                    if pair := validated_pair(profile, key, forecasts[key]):
+                        pick = replace(pick, line_fit=pair[0])
                 picks.append(pick)
     return tuple(sorted(picks, key=lambda pick: (pick.starts_at, pick.event_id)))

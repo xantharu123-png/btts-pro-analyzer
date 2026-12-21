@@ -75,7 +75,13 @@ _VOLLEYBALL_FAMILIES = {
     "VOLLEYBALL_SET_HANDICAP": "Satzhandicap",
     "VOLLEYBALL_TOTAL_SETS": "Sätze Über/Unter",
 }
-WETTFINDER_MARKET_FAMILIES = tuple(dict.fromkeys((*_STANDARD_MARKET_FAMILIES, *_VOLLEYBALL_FAMILIES.values())))
+_HANDBALL_LINES = {
+    "HANDBALL_HANDICAP": "Handicap",
+    "HANDBALL_HOME_TOTAL": "Teamtore",
+    "HANDBALL_AWAY_TOTAL": "Teamtore",
+}
+WETTFINDER_MARKET_FAMILIES = tuple(dict.fromkeys((
+    *_STANDARD_MARKET_FAMILIES, *_VOLLEYBALL_FAMILIES.values(), *_HANDBALL_LINES.values())))
 _WETTFINDER_KIND_FAMILY = {
     kind: family for family, kinds in _WETTFINDER_FAMILY_KINDS.items() for kind in kinds
 }
@@ -530,6 +536,44 @@ def build_handball_wettfinder_card(selection) -> WettfinderCard:
     )
 
 
+def build_handball_line_cards(card, fit) -> tuple[WettfinderCard, ...]:
+    """Separate half-lines, one unambiguous direction per market; never a bet receipt."""
+    if fit is None or card.market_key != "HANDBALL_1X2" or not card.display_only:
+        return ()
+    from handball_lines import probabilities
+
+    rows = []
+    expected = f"{fit.home:.1f} : {fit.away:.1f}".replace(".", ",")
+    for line, chance in probabilities(fit).items():
+        if not 0 < chance < 1 or chance == .5:
+            continue
+        positive = chance > .5
+        if "_over_" in line:
+            team, threshold = line.split("_over_")
+            market_key = f"HANDBALL_{team.upper()}_TOTAL"
+            name = card.home_team if team == "home" else card.away_team
+            direction = "Über" if positive else "Unter"
+            selection = f"{name}: {direction} {threshold.replace('.', ',')} Tore"
+            mean = fit.home if team == "home" else fit.away
+            goals = f"{mean:.1f}".replace(".", ",")
+            basis = f"{name}: {goals} erwartete Tore"
+        else:
+            market_key = "HANDBALL_HANDICAP"
+            name = card.home_team if positive else card.away_team
+            signed = float(line.removeprefix("home_")) * (1 if positive else -1)
+            label = f"{signed:+.1f}".replace(".", ",").replace("-", "−")
+            meaning = (f"Sieg mit mindestens {int(-signed)+1} Toren Vorsprung" if signed < 0 else
+                       f"höchstens {int(signed)} Tore Rückstand")
+            selection = f"{name} {label} · {meaning}"
+            basis = f"Erwartete Tore: {expected}"
+        key = f"{card.key}:lines:{line}"
+        rows.append(replace(card, key=key, manual_quote_key=key, market_key=market_key,
+                            market=_HANDBALL_LINES[market_key], selection=selection,
+                            model_probability=max(chance, 1 - chance),
+                            analysis_basis=f"{basis} · Form und Gegnerstärke aus {fit.games} Ligaspielen · 60 Minuten"))
+    return tuple(rows)
+
+
 def _volleyball_selection(game, market) -> str:
     if market.kind == "total_sets":
         direction = {"over": "Über", "under": "Unter"}[market.side]
@@ -855,6 +899,11 @@ def _volleyball_projection(card: WettfinderCard) -> bool:
             and card.market_key in _VOLLEYBALL_FAMILIES)
 
 
+def _handball_line(card: WettfinderCard) -> bool:
+    return (card.display_only and card.sport == "Handball" and card.fixture_source == "API-Handball"
+            and card.market_key in _HANDBALL_LINES)
+
+
 def compose_wettfinder_catalog(
     cards: Iterable[WettfinderCard],
     *,
@@ -885,11 +934,11 @@ def compose_wettfinder_catalog(
         or not 0 <= min_probability <= 1
     ):
         raise ValueError("min_probability must be a fraction between 0 and 1")
-    # Independent set alternatives are not a jointly playable scenario.
+    # Independent score and set alternatives are not a jointly playable scenario.
     # Keep them out of recommendation coherence and published event leads.
-    ordinary, volleyball = [], []
+    ordinary, projections = [], []
     for card in cards:
-        (volleyball if _volleyball_projection(card) else ordinary).append(card)
+        (projections if _volleyball_projection(card) or _handball_line(card) else ordinary).append(card)
     coherent = select_consumer_forecasts(ordinary)
     # Owner decision 23.10.2026: the lead of a game is its most probable shown
     # selection within one model revision; pools without a comparable
@@ -899,7 +948,7 @@ def compose_wettfinder_catalog(
     lead_keys = {card.key for card in event_leads}
     comparison_events_without_anchor = {_fixture_identity(card) for card in coherent
         if card.unvalidated_league_transfer and _fixture_identity(card) not in ranked_events}
-    original = [card for card in (*coherent, *volleyball) if not card.quote_floor_excluded]
+    original = [card for card in (*coherent, *projections) if not card.quote_floor_excluded]
     requested = _token(sport_filter)
     if requested in _ALL_SPORT_FILTERS:
         ordered = _round_robin_by_sport(original)
@@ -929,12 +978,16 @@ def meets_min_probability(card: WettfinderCard, min_probability: float) -> bool:
 
 
 def wettfinder_market_families(sport_filter: str) -> tuple[str, ...]:
+    if sport_filter == "Handball":
+        return (_ALL_WETTFINDER_FAMILIES, "Sieger & Ergebnis", "Handicap", "Teamtore")
     if sport_filter == "Volleyball":
         return (_ALL_WETTFINDER_FAMILIES, *_VOLLEYBALL_FAMILIES.values())
     return WETTFINDER_MARKET_FAMILIES if sport_filter == "Alle" else _STANDARD_MARKET_FAMILIES
 
 
 def _wettfinder_market_family(card: WettfinderCard) -> str:
+    if _handball_line(card):
+        return _HANDBALL_LINES[card.market_key]
     if _volleyball_projection(card):
         return _VOLLEYBALL_FAMILIES[card.market_key]
     key = str(card.market_key or "").strip().upper()
@@ -964,7 +1017,7 @@ def best_wettfinder_by_market(
 
     cards = catalog.featured + catalog.additional
     candidates: dict[tuple, list[WettfinderCard]] = {}
-    volleyball: dict[tuple[str, str], WettfinderCard] = {}
+    projections: dict[tuple[str, str], WettfinderCard] = {}
     for card in cards:
         value = card.model_probability
         if (card.quote_floor_excluded or isinstance(value, bool) or not isinstance(value, (int, float))
@@ -972,12 +1025,13 @@ def best_wettfinder_by_market(
             continue
         card_family = _wettfinder_market_family(card)
         if family == _ALL_WETTFINDER_FAMILIES or card_family == family:
-            if _volleyball_projection(card):
+            if _volleyball_projection(card) or _handball_line(card):
                 # Multiple lines of one family, bound to a single published
                 # forecast by the reader. Rank without creating a tip lead.
-                slot = (_fixture_identity(card), card_family)
-                if slot not in volleyball or value > volleyball[slot].model_probability:
-                    volleyball[slot] = card
+                # Team totals for two different teams are not interchangeable.
+                slot = (_fixture_identity(card), card.market_key)
+                if slot not in projections or value > projections[slot].model_probability:
+                    projections[slot] = card
                 continue
             comparison_group = (card_family,)
             if card_family == "Torbereiche":
@@ -996,7 +1050,7 @@ def best_wettfinder_by_market(
     # Display-only selections have already been chosen by the producer and
     # intentionally carry no comparable revision in the betting catalog.
     selected_ids.update(id(card) for pool in candidates.values() for card in pool if card.display_only)
-    selected_ids.update(id(card) for card in volleyball.values())
+    selected_ids.update(id(card) for card in projections.values())
     groups = _group_additional(card for card in cards if id(card) in selected_ids)
     visible_events = {group.fixture_identity for group in groups}
     anchors = tuple(card for card in catalog.event_leads if _fixture_identity(card) in visible_events)
@@ -1063,6 +1117,9 @@ def ordered_wettfinder_games(catalog, sort_mode=START_TIME):
     groups = []
     for identity, cards in cards_by_group.items():
         original = original_by_identity[identity]
+        # A 1X2 display receipt must remain a 1X2 card, not a line-model result.
+        if any(_handball_line(card) for card in cards):
+            cards.sort(key=_handball_line)
         if original.visible_lead is not None:
             cards = ([card for card in cards if card.key == original.visible_lead.key]
                      + [card for card in cards if card.key != original.visible_lead.key])
@@ -1515,6 +1572,7 @@ __all__ = [
     "WettfinderReleaseOverlay",
     "build_wettfinder_card",
     "build_handball_wettfinder_card",
+    "build_handball_line_cards",
     "build_volleyball_cards",
     "compose_wettfinder_catalog",
     "wettfinder_market_families",

@@ -1,4 +1,4 @@
-"""Price-blind 1X2 baseline for the Handball-Bundesliga pilot only."""
+"""Price-blind regulation-time fits, one handball league per call."""
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable
@@ -55,7 +55,25 @@ def predict_with_breakdown(
     return _fit(history, home_id=home_id, away_id=away_id, weights=None, explain=True)
 
 
-def _fit(history, *, home_id, away_id, weights, explain):
+@dataclass(frozen=True)
+class ScoreDistribution:
+    home: float
+    away: float
+    home_sd: float
+    away_sd: float
+    margin_sd: float
+    home_edge: float
+    games: int
+
+
+def predict_score_distribution(history, *, home_id, away_id, weights) -> ScoreDistribution | None:
+    """Same opponent graph as 1X2, with recent form in both margin and pace."""
+    if weights is None:
+        return None
+    return _fit(history, home_id=home_id, away_id=away_id, weights=weights, explain=True, lines=True)
+
+
+def _fit(history, *, home_id, away_id, weights, explain, lines=False):
     """Use completed, earlier regulation-time scores in a single league.
 
     Rows are (home ID, away ID, home goals, away goals). The caller owns
@@ -129,6 +147,25 @@ def _fit(history, *, home_id, away_id, weights, explain):
         residual_sum = residual @ (weight * residual)
     scale = max(_MIN_MARGIN_SD, sqrt(float(residual_sum) / max(1, len(games) - len(columns))))
     mean = float(coefficients[0] + coefficients[columns[home_id]] - coefficients[columns[away_id]])
+
+    if lines:
+        both = np.abs(design)
+        if np.linalg.matrix_rank(both[:, 1:]) < len(columns):
+            return None
+        totals = np.array([h + a for _, _, h, a in games], dtype=float)
+        weighted_both = both.T * weight
+        pace = np.linalg.solve(weighted_both @ both + penalty, weighted_both @ totals)
+        total = float(pace[0] + pace[columns[home_id]] + pace[columns[away_id]])
+        pace_error = totals - both @ pace
+        # Recover individual score errors jointly. Never assume independent
+        # scores for the handicap: its scale is the fitted margin scale.
+        def team_sd(sign):
+            errors = (pace_error + sign * residual) / 2
+            return sqrt(float(errors @ (weight * errors)) / max(1, len(games) - len(columns)))
+
+        result = ScoreDistribution((total + mean)/2, (total - mean)/2, team_sd(1), team_sd(-1),
+                                   scale, float(coefficients[0]), len(games))
+        return result if min(result.home, result.away, result.home_sd, result.away_sd) > 1e-6 else None
 
     # Round a continuous margin to whole goals. The smaller tail is used
     # directly so a strong favourite doesn't lose the underdog's tail to 1-CDF.

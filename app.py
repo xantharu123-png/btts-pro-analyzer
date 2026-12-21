@@ -99,6 +99,7 @@ from wettfinder_surface import (
     wettfinder_market_families,
     best_wettfinder_by_market,
     build_handball_wettfinder_card,
+    build_handball_line_cards,
     build_volleyball_cards,
     build_wettfinder_card,
     compose_wettfinder_catalog,
@@ -4956,6 +4957,8 @@ def _render_wettfinder_game(group, row_by_key, featured_keys, *, compound_record
         render_market(first, event_lead=group.visible_lead is not None and first.key == group.visible_lead.key)
         if alternatives:
             drawer = 'Modellalternativen' if first.sport == 'Volleyball' else 'Weitere Tipps'
+            if first.sport == 'Handball':
+                drawer = 'Handicaps & Teamtore' if first.market_key == 'HANDBALL_1X2' else 'Modellalternativen'
             with st.expander(f'{drawer} ({len(alternatives)})', expanded=False,
                              key=f'wettfinder_game_alternatives_{suffix}'):
                 for card in alternatives:
@@ -5179,6 +5182,7 @@ def _render_automated_daily_selection() -> None:
         deadline = min(deadline, selection.starts_at)
         card = build_handball_wettfinder_card(selection)
         model_cards.append(card)
+        model_cards.extend(build_handball_line_cards(card, getattr(selection, 'line_fit', None)))
         handball_by_key[card.key] = selection
         model_tomorrow |= selection.starts_at.astimezone(ZURICH_TIMEZONE).date() == local_tomorrow.date()
     for selection in read_volleyball(now=evaluation_now):
@@ -5236,8 +5240,9 @@ def _render_automated_daily_selection() -> None:
             min_chance = _wettfinder_min_chance_control(
                 market_view=market_view, model_sport=sport_filter if model_view else None, high_view=high_view)
             if sport_filter == 'Alle' and high_view:
-                hidden_handball = sum(card.sport == 'Handball' and not meets_min_probability(card, min_chance / 100)
-                                      for card in model_cards)
+                visible_handball = {card.provider_event_id for card in model_cards
+                                    if card.sport == 'Handball' and meets_min_probability(card, min_chance / 100)}
+                hidden_handball = sum(pick.event_id not in visible_handball for pick in handball_by_key.values())
                 if hidden_handball:
                     label = 'Auswahl' if hidden_handball == 1 else 'Auswahlen'
                     st.caption(f'Handball: {hidden_handball} {label} unter {min_chance} %. Im Sportfilter „Handball“ ansehen.')
