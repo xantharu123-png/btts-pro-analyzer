@@ -24,6 +24,23 @@ def test_row_shows_sport_league_kickoff_pick_model_and_reasons_like_risikobet():
         assert absent not in html
 
 
+@pytest.mark.parametrize("sport, probability, lead, expected", [
+    ("Fußball", .80, True, True),
+    ("football", .92, True, True),
+    ("Fußball", .79999, True, False),  # rounds to 80.0% on the card
+    ("Fußball", .89, False, False),
+    ("Eishockey", .84, True, False),
+    ("Handball", .90, True, False),
+])
+def test_football_accent_uses_unrounded_probability_only_on_the_visible_lead(
+        sport, probability, lead, expected):
+    c = replace(card(), sport=sport, model_probability=probability)
+    html = render_wettfinder_row_html(c, event_lead=lead, featured=True)
+    assert ('data-football-80="true"' in html) is expected
+    assert ('data-event-lead="true"' in html) is lead
+    assert format_probability(probability) in html
+
+
 def test_row_without_league_or_reasons_keeps_a_clean_head():
     c = replace(card(), compact_analysis=None, analysis_basis='', analysis_caution='')
     html = render_wettfinder_row_html(c)
@@ -218,6 +235,7 @@ def test_stylesheet_gives_the_wettfinder_list_the_risikobet_row_rules(monkeypatc
     assert '.st-key-riskobet_page .rb-row {' in css
     assert '.st-key-wettfinder_v2_additional .rb-row {' in css
     assert '.st-key-wettfinder_v2_additional .wf-rb-row[data-event-lead="true"]' in css
+    assert '.st-key-wettfinder_v2_additional .wf-rb-row[data-football-80="true"]' in css
     assert '[class*="st-key-wettfinder_game_row_"]' in css
     assert css.index('.st-key-wettfinder_v2_additional .rb-row {') < css.index('</style>')
 
