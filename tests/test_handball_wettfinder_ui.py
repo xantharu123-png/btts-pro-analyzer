@@ -191,3 +191,41 @@ def test_handball_archive_io_failure_does_not_hide_the_model_card(monkeypatch):
     page = _render(monkeypatch, [_selection()], filters={'wettfinder_automatic_sport_v2': 'Handball'},
                    archive_error=OSError('temporary archive error'))
     assert 'Nordstadt' in page.html
+
+
+def _with_lines():
+    from handball_pilot_model import ScoreDistribution
+
+    pick = _selection()
+    pick.line_fit = ScoreDistribution(31., 28., 4., 4.5, 6., 1., 70)
+    return pick
+
+
+def test_lines_grouped_and_1x2_history_is_not_a_receipt_for_a_line(monkeypatch):
+    pick = _with_lines()
+    page = _render(monkeypatch, [pick], filters={'wettfinder_automatic_sport_v2': 'Handball'})
+    assert page.ui.expanders == [('Handicaps & Teamtore (10)', False)]
+    assert page.html.index('1X2') < page.html.index('Handicap')
+    assert page.html.count('>Teamtore<') == 6 and page.html.count('>Handicap<') == 4
+    assert 'Nordstadt +5,5' in page.html and 'Südstadt +5,5' in page.html
+    assert 'Nordstadt −2,5' in page.html and 'Sieg mit mindestens 3 Toren' in page.html
+    assert 'Nordstadt: Über 30,5' in page.html and 'Südstadt: Unter 28,5' in page.html
+    assert '31,0' in page.html and '28,0' in page.html
+    assert page.exposure == [((pick.event_id,), NOW)]
+    assert not page.bookmarks and not page.receipts
+    assert 'data-event-lead=' not in page.html and 'Quote' not in page.html
+
+
+def test_market_view_and_slider_show_lines_without_disguising_them_as_1x2(monkeypatch):
+    for label, count in [('Teamtore', 2), ('Handicap', 1)]:
+        page = _render(monkeypatch, [_with_lines()], filters={
+            'wettfinder_automatic_sport_v2': 'Handball', 'wettfinder_market_view': 'Bester je Wettart',
+            'wettfinder_market_family': label,
+        })
+        assert page.html.count(f'>{label}<') == count and '1X2' not in page.html
+        assert not page.exposure and not page.receipts and not page.bookmarks
+    page = _render(monkeypatch, [_with_lines()], filters={
+        'wettfinder_automatic_sport_v2': 'Handball', 'wettfinder_handball_min_chance': 90,
+    })
+    assert 'Nordstadt +5,5' in page.html and '1X2' not in page.html
+    assert not page.exposure

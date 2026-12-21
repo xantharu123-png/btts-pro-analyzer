@@ -91,6 +91,7 @@ jobs:
           tests/test_handball_display_history.py
           tests/test_handball_display_report.py
           tests/test_handball_line_study.py
+          tests/test_handball_lines.py
           tests/test_price_refresh_schedule.py
           tests/test_completed_sports_history.py
           tests/test_model_loss_statistics.py

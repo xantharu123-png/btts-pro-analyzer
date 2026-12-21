@@ -41,6 +41,12 @@ def _study_events(home, away):
                for side, goals in (('home', home), ('away', away)) for line in TEAM_LINES}}
 
 
+def role_estimate(count, positives, roles):
+    """Same baseline in historical replay and prospectively frozen pairs."""
+    league_p = (positives + 1) / (count + 2)
+    return league_p, fmean((hits + PRIOR_GAMES * league_p) / (n + PRIOR_GAMES) for n, hits in roles)
+
+
 def _paired_interval(rows, days):
     blocks = []
     for _, block in groupby(zip(days, rows, strict=True), key=lambda pair: pair[0].isocalendar()[:2]):
@@ -108,11 +114,8 @@ def evaluate_line_study(study_input, *, as_of, season, league_clock):
                         continue
                     evaluated_days.append(day)
                     for line, outcome in outcomes.items():
-                        league_p = (league_positive[line] + 1) / (league_count + 2)
-                        team_p = fmean(
-                            (role_positive[role, line] + PRIOR_GAMES * league_p) / (role_counts[role] + PRIOR_GAMES)
-                            for role in (home_role, away_role)
-                        )
+                        league_p, team_p = role_estimate(league_count, league_positive[line], (
+                            (role_counts[role], role_positive[role, line]) for role in (home_role, away_role)))
                         comparisons[line].append((league_p, team_p, outcome))
         # Scores from the assessment day only become training data on the next league day.
         for home_role, away_role, outcomes in batch:
@@ -168,11 +171,18 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--as-of', metavar='ISO_UTC')
     parser.add_argument('--directory', help='Read existing study envelopes from this directory.')
+    parser.add_argument('--prospective', action='store_true', help='Only actual pre-start model pairs.')
     args = parser.parse_args(argv)
     as_of = datetime.fromisoformat(args.as_of) if args.as_of else datetime.now(timezone.utc)
     if as_of.utcoffset() is None:
         parser.error('--as-of requires a timezone')
-    print(json.dumps(read_line_study(as_of=as_of, directory=args.directory), allow_nan=False, sort_keys=True))
+    if args.prospective:
+        from handball_lines import read_line_comparison
+        report = {'scope': 'frozen_handball_lines_v1', 'as_of': as_of.isoformat(),
+                  'leagues': read_line_comparison(as_of=as_of, directory=args.directory)}
+    else:
+        report = read_line_study(as_of=as_of, directory=args.directory)
+    print(json.dumps(report, allow_nan=False, sort_keys=True))
 
 
 if __name__ == '__main__':
