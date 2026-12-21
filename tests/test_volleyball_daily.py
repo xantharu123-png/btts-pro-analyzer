@@ -544,3 +544,27 @@ def test_exclusion_is_bound_to_side_and_line_not_market_position(monkeypatch, pr
     card, = daily.read_volleyball(path=provider.path, now=provider.now)
     excluded = set(card.forecast.markets) - set(card.markets)
     assert {(m.kind, m.side, m.line) for m in excluded} == {("set_handicap", "home", 1.5)}
+
+
+def test_schedule_denial_names_only_the_affected_step_and_never_invents_empty_days(provider):
+    provider.responses["games", 63, 2026] = {"errors": {"plan": "sensitive provider text"}}
+    report, cards = run(provider)
+    assert not cards and provider.calls == [("games", 63, 2026)]
+    assert report["season"] == 2026
+    assert report["stages"][63] == {"schedule": "plan_denied", "history": "not_requested",
+                                    "odds": "not_requested", "models": 0, "cards": 0}
+    assert report["stages"][66]["schedule"] == "not_requested"
+    assert "sensitive" not in json.dumps(report)
+
+
+def test_optional_price_refusal_does_not_claim_later_calls_or_invalidate_valid_models(provider):
+    schedule(provider, 63)
+    schedule(provider, 66)
+    provider.responses["odds", 63, 2026] = {"errors": {"requests": "private"}}
+    report, cards = run(provider)
+    assert len(cards) == 2
+    assert report["failures"] == {63: "rate_denied"}
+    assert report["stages"][63]["odds"] == "rate_denied"
+    assert report["stages"][66] == {"schedule": "ok", "history": "ok", "odds": "not_requested",
+                                    "models": 1, "cards": 1}
+    assert [c for c in provider.calls if c[0] == "odds"] == [("odds", 63, 2026)]

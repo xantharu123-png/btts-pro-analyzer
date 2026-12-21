@@ -310,7 +310,10 @@ def league_finals(doc, events, known, now, rejected):
 
 
 def _download(day):
-    return _json_page(URL, {"league": "nba", "date": day}, 262144)
+    params = {"league": "nba"}
+    if day is not None:
+        params["date"] = day
+    return _json_page(URL, params, 262144)
 
 
 def _json_page(url, params, limit):
@@ -373,6 +376,11 @@ class ScheduledNBA:
             logging.getLogger(__name__).warning("NBA-Slate archive: %s", type(exc).__name__)
             archived = ()
         bindings = _remember(self.store, (*self.previous_events, *archived))
+        # After an expired dated page use the provider's current Eastern
+        # slate for that date only. Keep the dated reservation and validator.
+        eastern = self.store.clock().astimezone(ESPN_TIMEZONE).date()
+        yesterday = (eastern - timedelta(days=1)).strftime("%Y%m%d")
+        current_page = self.store.request_error(PROVIDER, yesterday) in {"slate_clock_expired", "slate_stale"}
         slate_blocked = False
         # Replace only the fourth slot if we have an outstanding, previously
         # modelled fixture. Never request an independent per-game follow-up.
@@ -411,7 +419,8 @@ class ScheduledNBA:
                     events = []
                     finals = league_finals(data, bindings, known, self.store.clock(), rejected)
                 else:
-                    data = _download(day)
+                    use_current = current_page and delta != -2 and day == eastern.strftime("%Y%m%d")
+                    data = _download(None if use_current else day)
                     events, finals = parse(data, day, self.store.clock(), rejected=rejected)
                     if frozen is not None:
                         events = []
@@ -444,6 +453,19 @@ class ScheduledNBA:
     def upcoming(self, target):
         self.load()
         return [e for e in self.events if utc_time(e["start_time"]).astimezone(SEARCH_TIMEZONE).date() == target]
+
+    def schedule_errors(self, target):
+        """Only Eastern dates overlapping this Zurich day; finals stay in the result journal."""
+        dates = {(target - timedelta(days=1)).strftime("%Y%m%d"), target.strftime("%Y%m%d")}
+        first = (self.target - timedelta(days=1)).strftime("%Y%m%d")
+        for key, error in self.errors.items():
+            if key.startswith("nba.com-") or (key.isdecimal() and key < first):
+                continue  # fourth slot is results-only, even when it uses a dated page
+            if key.isdecimal() and key not in dates:
+                # A host refusal also prevents later dates from being requested.
+                if key != first or error not in {"HTTP 401", "HTTP 403", "HTTP 429"}:
+                    continue
+            yield key, error
 
     def history(self, cutoff):
         rows = self.store.read((PROVIDER, "ESPN"), self.target-timedelta(days=365), self.target,

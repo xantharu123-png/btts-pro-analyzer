@@ -507,3 +507,57 @@ def test_clock_rejection_reason_is_safe_and_precise(delta, expected):
     doc = dict(payload("20261213", [game()]), generated_at=(NOW+timedelta(hours=delta)).isoformat())
     with pytest.raises(ValueError, match=f"^{expected}$"):
         parse(doc, "20261213", NOW)
+
+
+@pytest.mark.parametrize("wrong_day", [False, True])
+def test_current_eastern_slate_after_expired_schedule_uses_one_live_date_slot(tmp_path, monkeypatch, wrong_day):
+    from scanners import nba_slate as nba
+    from scanners.completed_history import CompletedHistoryStore
+
+    store = CompletedHistoryStore(tmp_path/"history.db", clock=lambda: NOW-timedelta(days=1))
+    assert store.reserve(nba.PROVIDER, "20261212", ttl=timedelta(hours=12), daily_limit=4)
+    store.record(nba.PROVIDER, "20261212", [], error="slate_clock_expired")
+    store.clock = lambda: NOW
+    calls = []
+
+    def page(url, params, bound):
+        assert url == nba.URL
+        calls.append(params)
+        day = params.get("date", "20261214" if wrong_day else "20261213")
+        return payload(day, [] if "date" in params else [game()])
+
+    monkeypatch.setattr(nba, "_json_page", page)
+    owner = nba.ScheduledNBA(NOW.date(), store)
+    events = owner.upcoming(NOW.date())
+    assert calls == [{"league": "nba"}, *[{"league": "nba", "date": d}
+                                         for d in ("20261214", "20261215", "20261212")]]
+    assert [e["game_id"] for e in events] == ([] if wrong_day else ["401937079"])
+    assert owner.errors == ({"20261213": "slate_identity"} if wrong_day else {})
+    assert not store.reserve(nba.PROVIDER, "fifth", ttl=timedelta(hours=12), daily_limit=4)
+
+
+def test_daily_nba_errors_do_not_poison_another_zurich_day(tmp_path, monkeypatch):
+    from scanners import nba_slate as nba
+    from scanners.completed_history import CompletedHistoryStore
+    from wettfinder_automation import _riskobet_default_sources
+
+    offline(monkeypatch)
+    store = CompletedHistoryStore(tmp_path/"history.db", clock=lambda: NOW)
+    owner = nba.ScheduledNBA(NOW.date(), store)
+    owner.started = True
+    owner.errors = {"20261213": "slate_clock_expired", "nba.com-20261212": "HTTP 403"}
+    sources, _ = _riskobet_default_sources({}, now=NOW, target_date=NOW.date(), research_due=True, nba=owner)
+    assert not sources["next_day"]["basketball"]().errors
+    with pytest.raises(RuntimeError, match="slate_clock_expired"):
+        sources["basketball"]()
+    # A refusal of the last results-only slot cannot cancel already read schedules.
+    owner.errors = {"20261212": "HTTP 403"}
+    assert not sources["basketball"]().errors and not sources["next_day"]["basketball"]().errors
+    owner.errors = {"20261215": "slate_stale"}
+    assert not sources["basketball"]().errors
+    with pytest.raises(RuntimeError, match="slate_stale"):
+        sources["next_day"]["basketball"]()
+    owner.errors = {"20261214": "slate_stale"}
+    for group in (sources, sources["next_day"]):
+        with pytest.raises(RuntimeError, match="slate_stale"):
+            group["basketball"]()

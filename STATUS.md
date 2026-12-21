@@ -4,9 +4,19 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 21.12.2026 – codex/handball-linien-20261221
+## Stand: 21.12.2026 – codex/live-nachtlauf-20261221
 
-Basis: GitHub main und VPS 78cf19b (#228). [Handball-Linien und Rolltest](docs/audits/2026-12-21-handball-linien.md).
+Basis: GitHub main und VPS 25f3d68 (#229).
+[Live, Volleyball und Nachtlauf](docs/audits/2026-12-21-live-volleyball-nachtlauf.md).
+Seit dem letzten Detail am 12.12. 22:01 keine Live-Abrufe. Nur beim echten
+Öffnen prüfen; kein Hintergrundscan. Archivfehler melden den Fehlertyp.
+Volleyball: Saisonzugriff noch unbestätigt, je Liga Abrufschritte getrennt.
+Nachtlauf: Basketball-Fehler zwischen US-Spieltag, Vorschau und Ergebnisplatz
+getrennt. Nach veralteter Antwort aktueller US-Tag ohne Datumsparameter,
+unverändert höchstens vier reguläre Abrufe. Ab 22.12. 03:35 Uhr Zürich
+Zugriff, NBA-Zeitstempel und Exit am echten Lauf prüfen.
+
+[Handball-Linien und Rolltest](docs/audits/2026-12-21-handball-linien.md).
 Handicap und Teamtore als Modellalternativen in allen fünf Ligen. Unverändertes 1X2.
 Ab dem nächsten regulären Lauf mit passenden Spielen: eingefrorene Prognosepaare
 pro Liga gegen den bisherigen Heim-/Gast-Vergleich auswerten (line_comparison;

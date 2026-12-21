@@ -110,7 +110,7 @@ def test_replays_do_not_replace_first_counters_and_invalid_values_are_unknown(tm
         (_at(48).isoformat(timespec="microseconds"),), (None,)]
 
 
-def test_bad_detail_or_failed_storage_does_not_change_scoreboard_or_schedule(tmp_path):
+def test_bad_detail_or_failed_storage_does_not_change_scoreboard_or_schedule(tmp_path, caplog):
     from live_stat_archive import record_live_batch
 
     path = tmp_path / "data.db"
@@ -130,6 +130,26 @@ def test_bad_detail_or_failed_storage_does_not_change_scoreboard_or_schedule(tmp
     view = ticker.tick_view(source, now=_at(75))
     assert view.issue is None and view.rows[501]["fixture"] == original
     assert source.calls == ["discover", (501,)]
+    assert "Live archive: write_failed (OperationalError)" in caplog.text
+    assert "database is locked" not in caplog.text
+
+
+def test_reopen_after_idle_archives_per_minute_without_background_requests(tmp_path):
+    from live_stat_archive import record_live_batch
+
+    path = tmp_path / "data.db"
+    source = Source(packet())
+    ticker = LiveFootballFeed(monotonic=lambda: 0, retain_detail_history=True,
+                              observation_sink=partial(record_live_batch, db_path=path))
+    for ago in (9, 1):
+        ticker.tick(source, now=_at(75) - timedelta(days=ago), viewer_active=lambda: False)
+    assert not path.exists() and source.calls == []
+    ticker.tick(source, now=_at(75))
+    source.row = packet(60)
+    ticker.tick(source, now=_at(76), viewer_active=lambda: False)
+    ticker.tick(source, now=_at(77))
+    assert source.calls == ["discover", (501,), (501,)]
+    assert _select(path, "SELECT minute FROM live_samples ORDER BY minute") == [(59,), (60,)]
 
 
 def test_full_time_with_extra_time_fields_is_not_a_regulation_corner_label(tmp_path):

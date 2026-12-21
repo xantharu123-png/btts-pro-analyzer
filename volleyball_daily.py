@@ -303,6 +303,8 @@ def publish(source: VolleyballSource, *, path: Path, history_path: Path | None =
     season = _season(day)
     current, failures, predictions = {}, {}, {}
     leagues = {league: "not_requested" for league in sorted(LEAGUE_IDS)}
+    stages = {league: dict(schedule="not_requested", history="not_requested", odds="not_requested",
+                           models=0, cards=0) for league in leagues}
     finals = []
     for league in sorted(LEAGUE_IDS):
         if source.stopped:
@@ -316,14 +318,17 @@ def publish(source: VolleyballSource, *, path: Path, history_path: Path | None =
         except SourceError as exc:
             failures[league] = str(exc)
             leagues[league] = str(exc)
+        stages[league]["schedule"] = leagues[league]
 
     for league, games in current.items():
         if source.stopped:
             break
         try:
             prior = _games(source.rows("games", league, season - 1), league, season - 1)
+            stages[league]["history"] = "ok" if prior else "empty"
         except SourceError as exc:
             failures[league] = str(exc)
+            stages[league]["history"] = str(exc)
             continue
         observed = source.clock()
         for game in games:
@@ -334,11 +339,15 @@ def publish(source: VolleyballSource, *, path: Path, history_path: Path | None =
 
     cards = []
     for league, candidates in predictions.items():
-        try:
-            prices = source.rows("odds", league, season)
-        except SourceError as exc:
-            failures[league] = str(exc)
-            prices = []
+        stages[league]["models"] = len(candidates)
+        prices = []
+        if not source.stopped:
+            try:
+                prices = source.rows("odds", league, season)
+                stages[league]["odds"] = "ok" if prices else "empty"
+            except SourceError as exc:
+                failures[league] = str(exc)
+                stages[league]["odds"] = str(exc)
         received = source.clock()
         schedule = _confirmed_schedule(current[league], prices)
         for game, fit, observed in candidates:
@@ -349,6 +358,7 @@ def publish(source: VolleyballSource, *, path: Path, history_path: Path | None =
                 snapshot["blocked"] = _below_floor(schedule[game], fit.markets, received)
             if len(snapshot["blocked"]) < len(fit.markets):
                 cards.append(snapshot)
+                stages[league]["cards"] += 1
     generated = source.clock()
     if day != generated.astimezone(_ZURICH).date():
         return {"status": "day_changed"}
@@ -357,6 +367,7 @@ def publish(source: VolleyballSource, *, path: Path, history_path: Path | None =
     data = {"schema": _SCHEMA, "generated_at": generated.isoformat(), "cards": cards}
     atomic_write_text(path, json.dumps(data, allow_nan=False))
     report = {"status": source.stopped or ("partial" if failures else "completed"),
+              "season": season, "stages": stages,
               "day": day.isoformat(), "cards": len(cards), "failures": failures, "leagues": leagues}
     if history_path is not None:
         from volleyball_history import capture
