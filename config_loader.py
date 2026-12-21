@@ -62,6 +62,13 @@ def load_sportstatsapi_key() -> Optional[str]:
     return _clean(os.environ.get("SPORTSTATSAPI_KEY"))
 
 
+def load_volleyball_api_key() -> Optional[str]:
+    """One account per run. An explicit but empty override never rotates accounts."""
+    if "API_VOLLEYBALL_KEY" in os.environ:
+        return _clean(os.environ["API_VOLLEYBALL_KEY"])
+    return _load_env_config()[0]["api_football_key"]
+
+
 def load_handball_api_key() -> Optional[str]:
     """The opt-in pilot never reads a football key or a legacy secrets file."""
     return _clean(os.environ.get('API_HANDBALL_KEY'))

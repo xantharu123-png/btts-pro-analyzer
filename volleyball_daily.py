@@ -102,9 +102,12 @@ class VolleyballSource:
             if not isinstance(data, dict):
                 raise SourceError("invalid_envelope")
             if errors := data.get("errors"):
-                if isinstance(errors, dict) and any(str(k).casefold() in {
-                        "plan", "token", "access", "subscription", "key", "requests", "ratelimit", "inactive",
-                } for k in errors):
+                reasons = {str(k).casefold() for k in errors} if isinstance(errors, dict) else set()
+                if reasons & {"requests", "ratelimit"}:
+                    self._stop("rate_denied")
+                if reasons & {"token", "key", "access", "inactive"}:
+                    self._stop("access_denied")
+                if reasons & {"plan", "subscription"}:
                     self._stop("plan_denied")
                 raise SourceError("provider_error")
             rows, page, params = data.get("response"), data.get("paging"), data.get("parameters")
@@ -293,21 +296,26 @@ def _below_floor(row, markets, observed):
                   if values and median(values) < Decimal(str(MINIMUM_RECOMMENDED_DECIMAL_ODDS)))
 
 
-def publish(source: VolleyballSource, *, path: Path) -> dict:
+def publish(source: VolleyballSource, *, path: Path, history_path: Path | None = None) -> dict:
     """At most six current schedules, six histories, then six optional price pages."""
     started = source.clock()
     day = started.astimezone(_ZURICH).date()
     season = _season(day)
     current, failures, predictions = {}, {}, {}
+    leagues = {league: "not_requested" for league in sorted(LEAGUE_IDS)}
+    finals = []
     for league in sorted(LEAGUE_IDS):
         if source.stopped:
             break
         try:
             games = _games(source.rows("games", league, season), league, season)
+            leagues[league] = "ok" if games else "empty"
+            finals.extend(g for g in games if g.status == "FT")
             if any(_target(g, started) for g in games):
                 current[league] = games
         except SourceError as exc:
             failures[league] = str(exc)
+            leagues[league] = str(exc)
 
     for league, games in current.items():
         if source.stopped:
@@ -348,8 +356,16 @@ def publish(source: VolleyballSource, *, path: Path) -> dict:
         snapshot["checksum"] = _checksum(snapshot, generated)
     data = {"schema": _SCHEMA, "generated_at": generated.isoformat(), "cards": cards}
     atomic_write_text(path, json.dumps(data, allow_nan=False))
-    return {"status": source.stopped or ("partial" if failures else "completed"),
-            "day": day.isoformat(), "cards": len(cards), "failures": failures}
+    report = {"status": source.stopped or ("partial" if failures else "completed"),
+              "day": day.isoformat(), "cards": len(cards), "failures": failures, "leagues": leagues}
+    if history_path is not None:
+        from volleyball_history import capture
+        try:
+            observed = source.clock()
+            report["model_offers"] = capture(history_path, read_volleyball(now=observed, path=path), finals, observed)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError, AttributeError):
+            report["model_offers"] = {"status": "unavailable"}
+    return report
 
 
 def _load_game(raw):
@@ -460,14 +476,15 @@ def _scheduled_worker() -> dict:
 
     if not os.getenv("INVOCATION_ID"):
         return {"status": "not_scheduled"}
-    key = config_loader._load_env_config()[0]["api_football_key"]
+    key = config_loader.load_volleyball_api_key()
     if not key:
         return {"status": "missing_api_key"}
     target = prepare_trusted_runtime_database_path(_PATH)
     with _quote_publication_lock(target):
         governor = APIBudgetGovernor(DEFAULT_DB_PATH, daily_limit=100, critical_floor=5,
                                      recommendation_reserve=10, background_reserve=15)
-        return publish(VolleyballSource(key, governor=governor, get=requests.get), path=target)
+        return publish(VolleyballSource(key, governor=governor, get=requests.get), path=target,
+                       history_path=target.with_name("volleyball_offers.json"))
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--scheduled"]:

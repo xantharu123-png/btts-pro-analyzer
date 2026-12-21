@@ -249,6 +249,7 @@ def record_default_lead_publication(state_path, *, as_of=None, db_path=None, for
 
 
 def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, *, leads_only):
+    from consumer_tip_history import ALL_PAGES
     from ev_signal_sources import automated_wettfinder_snapshot, listed_next_day_signal
     from wettfinder_surface import (build_wettfinder_card, compose_wettfinder_catalog, ordered_wettfinder_games,
                                     page_event_lead_keys, wettfinder_overview, WETTFINDER_GAMES_PER_PAGE)
@@ -271,13 +272,32 @@ def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, 
                  for signal in snapshot.forecasts]
         catalog = compose_wettfinder_catalog((card for card in cards if card.key in signals), sport_filter='Alle')
         view = wettfinder_overview(compose_wettfinder_catalog(cards, sport_filter='Alle'))
-        default_leads = page_event_lead_keys(ordered_wettfinder_games(view)[:WETTFINDER_GAMES_PER_PAGE])
+        games = ordered_wettfinder_games(view)
+        default_leads = page_event_lead_keys(games[:WETTFINDER_GAMES_PER_PAGE])
         source = snapshot.status.generated_at.isoformat()
+        # Separate prospective cohort. Do not redefine the first-page study,
+        # infer historical visibility or turn an unranked market into a lead.
+        offered = 0
+        complete_pages = True
+        for offset in range(0, len(games), WETTFINDER_GAMES_PER_PAGE):
+            page = games[offset:offset + WETTFINDER_GAMES_PER_PAGE]
+            keys = [key for key in page_event_lead_keys(page) if key in signals]
+            if not keys:
+                continue
+            captured = record_signal_catalog(ALL_PAGES, (signals[key] for key in keys),
+                as_of=instant, event_lead_keys=keys, source_run_id=source, db_path=db_path,
+                forecast_db_path=forecast_db_path, leads_only=True)
+            offered += captured.get('new_event_leads', 0)
+            if captured.get('status') not in ('recorded', 'unchanged') or captured.get('skipped_tips'):
+                complete_pages = False
         if leads_only:
             keys = [key for key in default_leads if key in signals]
-            return record_signal_catalog('wettfinder_default_inventory', (signals[key] for key in keys),
+            receipt = record_signal_catalog('wettfinder_default_inventory', (signals[key] for key in keys),
                 as_of=instant, featured_keys=(card.key for card in catalog.featured), event_lead_keys=keys,
                 source_run_id=source, db_path=db_path, forecast_db_path=forecast_db_path, leads_only=True)
+            if not complete_pages:
+                receipt['status'] = 'partial'
+            return dict(receipt, new_all_page_leads=offered)
         automatic = record_signal_catalog('wettfinder_default_inventory',
             (signals[card.key] for card in (*catalog.featured, *catalog.additional)),
             as_of=instant, featured_keys=(card.key for card in catalog.featured),
@@ -289,7 +309,8 @@ def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, 
             db_path=db_path, forecast_db_path=forecast_db_path)
         complete = all(item.get('status') in {'recorded', 'unchanged'}
                        and not item.get('skipped_tips') for item in (automatic, daily))
-        return {'status': 'completed' if complete else 'partial', 'automatic': automatic, 'daily3': daily}
+        return {'status': 'completed' if complete and complete_pages else 'partial',
+                'automatic': automatic, 'daily3': daily, 'new_all_page_leads': offered}
     except (OSError, sqlite3.Error, TypeError, ValueError, KeyError):
         _LOG.warning('Default selection inventory could not be archived; model artifact unchanged')
         return {'status': 'unavailable'}

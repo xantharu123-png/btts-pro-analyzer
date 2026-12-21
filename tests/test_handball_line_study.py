@@ -56,6 +56,17 @@ def test_frozen_same_day_predictions_and_paired_baseline_scores():
     assert report['quoted_market_pairs'] == 0
 
 
+def test_team_lines_are_directional_and_pushless_including_away_under():
+    day = date(2026, 11, 1)
+    report = _evaluate(_training() + [_row(41, day, 1, 2, 31, 28), _row(42, day, 1, 2, 30, 29)])
+    lines = report['lines']
+    assert lines['home_over_30.5']['observed_rate'] == .5
+    assert lines['away_over_28.5']['observed_rate'] == .5
+    assert lines['away_over_28.5']['directional'] == dict(decided=2, wins=1)
+    assert lines['home_-2.5']['directional'] == dict(decided=2, wins=1)
+    assert lines['away_over_32.5']['directional'] == dict(decided=2, wins=2)
+
+
 def test_no_leakage_from_future_same_day_or_unseen_team():
     games = _training() + [_row(41, date(2026, 11, 1), 9, 2, 30, 25),
                            _row(42, date(2026, 11, 2), 1, 2, 31, 31),

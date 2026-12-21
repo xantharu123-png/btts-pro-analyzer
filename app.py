@@ -5168,10 +5168,10 @@ def _render_automated_daily_selection() -> None:
                            confirmed_tip=False, can_check_manual_quote=False)
         rows.append((signal, card))
 
-    # These projections are never recommendation signals. Only Handball
-    # keeps separate evidence of which games the user actually saw.
+    # Model cards stay outside recommendation inventories, including render evidence.
     model_cards = []
     handball_by_key = {}
+    volleyball_by_key = {}
     model_tomorrow = False
     for selection in read_handball_model_selections(now=evaluation_now):
         if selection.starts_at <= evaluation_now:
@@ -5186,6 +5186,8 @@ def _render_automated_daily_selection() -> None:
         if alternatives:
             deadline = min(deadline, selection.game.kickoff)
             model_cards.extend(alternatives)
+            if not alternatives[0].next_day_preview:
+                volleyball_by_key[alternatives[0].key] = alternatives[0]
             model_tomorrow |= alternatives[0].next_day_preview
 
     target_label = _automatic_target_label(status.target_search_date) if status else 'Heute'
@@ -5279,7 +5281,14 @@ def _render_automated_daily_selection() -> None:
                 shown_leads = _render_wettfinder_games(catalog, row_by_key, sport_filter=sport_filter, sort_mode=sort_mode,
                     **({'page_view': page_view} if page_view is not None else {}),
                     **({'compound_records': compound_records} if compound_records else {}),
-                    **({'shown_card_keys': shown_card_keys} if handball_by_key else {}))
+                    **({'shown_card_keys': shown_card_keys} if handball_by_key or volleyball_by_key else {}))
+            shown_volley = [volleyball_by_key[k] for k in shown_card_keys if k in volleyball_by_key]
+            if shown_volley:
+                from volleyball_history import mark_rendered
+                try:
+                    mark_rendered(shown_volley, datetime.now(timezone.utc))
+                except (OSError, ValueError, TypeError, KeyError, RuntimeError, OverflowError, AttributeError) as exc:
+                    logging.getLogger(__name__).warning('Volleyball display receipt skipped: %s', type(exc).__name__)
             shown_handball = tuple(handball_by_key[key] for key in shown_card_keys if key in handball_by_key)
             if shown_handball:
                 from handball_display_history import record_handball_display

@@ -291,6 +291,47 @@ def test_denied_stops_immediately(provider, denied):
     assert provider.calls == [("games", 63, 2026)]
 
 
+def test_personal_volleyball_access_and_safe_diagnostics(provider, monkeypatch):
+    import config_loader
+    monkeypatch.setenv("API_FOOTBALL_KEY", "shared-test")
+    monkeypatch.delenv("API_VOLLEYBALL_KEY", raising=False)
+    assert config_loader.load_volleyball_api_key() == "shared-test"
+    monkeypatch.setenv("API_VOLLEYBALL_KEY", "")
+    assert config_loader.load_volleyball_api_key() is None
+    monkeypatch.setenv("API_VOLLEYBALL_KEY", "dedicated-test")
+    assert config_loader.load_volleyball_api_key() == "dedicated-test"
+    provider.responses["games", 63, 2026] = {"errors": {"requests": "private quota detail"}}
+    report, _ = run(provider)
+    assert report["status"] == "rate_denied"
+    assert report["leagues"] == {63: "rate_denied", **{i: "not_requested" for i in (66, 97, 113, 162, 172)}}
+    assert "private" not in json.dumps(report) and len(provider.calls) == 1
+
+
+def test_volleyball_model_receipt_exact_settlement_only(provider):
+    from volleyball_history import capture, performance, mark_rendered
+    from wettfinder_surface import build_volleyball_cards
+    from volleyball_daily import _games
+    games = schedule(provider)
+    games.append(fixture(9712, NOW + timedelta(hours=20)))
+    _, cards = run(provider)
+    path = provider.path.with_name("offers.json")
+    assert capture(path, cards, [], NOW)["new"] == 1
+    assert capture(path, cards, [], NOW)["new"] == 0
+    options = build_volleyball_cards(cards[0], now=NOW)
+    mark_rendered([options[-1]], NOW, path=path)
+    assert not performance(path, NOW.date(), NOW.date(), NOW)[0]["rendered"]
+    mark_rendered([options[0]], NOW, path=path)
+    assert performance(path, NOW.date(), NOW.date(), NOW)[0]["rendered"]
+    cutoff = NOW + timedelta(days=1)
+    for time in [START + timedelta(hours=1), START]:
+        finals = _games([fixture(9710, time, finished=True)], 97, 2026)
+        capture(path, [], finals, cutoff)
+        rows = performance(path, NOW.date(), NOW.date(), cutoff)
+        assert len(rows) == 1
+        assert rows[0]["result"] == ("win" if time == START else "open")
+    assert performance(path, NOW.date(), NOW.date(), START)[0]["result"] == "open"
+
+
 def test_corrupt_publication_is_not_read(provider):
     from volleyball_daily import read_volleyball
 

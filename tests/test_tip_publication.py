@@ -179,6 +179,14 @@ def test_worker_receipts_bind_only_comparable_leads_on_default_visible_page(path
     assert len(leads) == 19
     assert {t['fixture_id'] for p in leads for t in p['tips']} == set(range(1, 20))
     assert {tid for p in leads for tid in p['tip_ids']} <= set(receipt['tip_ids'])
+    # All-page availability is a different cohort, not another click/first-page receipt.
+    for _ in range(2):
+        publication.record_default_lead_publication('existing', as_of=NOW,
+                    db_path=paths[1], forecast_db_path=paths[0])
+    offered = history.read_tip_publications(paths[1], surface='wettfinder_all_page_leads')
+    assert len(offered) == 21
+    assert {t['fixture_id'] for p in offered for t in p['tips']} == set(range(1, 22))
+    assert not history.read_tip_publications(paths[1], surface='wettfinder_automatic_event_leads')
     other, = history.read_tip_publications(paths[1], surface='daily3_default_plan')
     assert other['schema_version'] == 1
 
@@ -199,6 +207,8 @@ def test_quote_publication_writes_only_first_card_proof_no_legacy_cohort_rows(pa
         assert conn.execute('SELECT count(*) FROM consumer_tips').fetchone() == (0,)
     leads, = history.read_tip_publications(paths[1], surface='wettfinder_default_event_leads')
     assert leads['tips'][0]['candidate_id'] == signal.candidate_id
+    offered, = history.read_tip_publications(paths[1], surface='wettfinder_all_page_leads')
+    assert offered['tips'][0]['candidate_id'] == signal.candidate_id
 
 
 def test_cli_missing_publication_history_never_falls_back_to_candidate_pool(paths, capsys):

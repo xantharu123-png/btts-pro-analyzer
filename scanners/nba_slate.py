@@ -241,6 +241,23 @@ def _pending(events, known, now):
             for eid in ids if len(by_id[eid]) == 1 and eid not in blocked}
 
 
+def _league_denied(store):
+    """An explicit refusal is not a reason to keep polling the same host."""
+    with closing(store._connect()) as db:
+        row = db.execute("SELECT error FROM history_requests WHERE provider=? AND cache_key LIKE ? "
+                         "ORDER BY attempted_at DESC LIMIT 1", (PROVIDER, PROVIDER+":nba.com-%")).fetchone()
+    return bool(row and row[0] in {"HTTP 401", "HTTP 403"})
+
+
+def _frozen_day(pending, target):
+    # No new discovery. Prefer the outstanding US date with the most known
+    # games; skip every date already requested by the first three slots.
+    dates = Counter(start.astimezone(ESPN_TIMEZONE).date() for start, _, _ in pending)
+    candidates = [d for d in dates if d < target-timedelta(days=1)]
+    if candidates:
+        return max(candidates, key=lambda d: (dates[d], d)).strftime("%Y%m%d")
+
+
 def league_finals(doc, events, known, now, rejected):
     """One bounded league file; consume only exact, already frozen games."""
     pending = _pending(events, known, now)
@@ -363,13 +380,22 @@ class ScheduledNBA:
         for delta in (-1, 0, 1, -2):
             day = (self.target+timedelta(days=delta)).strftime("%Y%m%d")
             independent = False
+            frozen = None
             if delta == -2:
                 if self.events:
                     bindings = _remember(self.store, self.events)
                 existing = self.store.read((PROVIDER,), self.target-timedelta(days=4), self.target,
                                            include_retracted=True)
                 known = [*existing, *seen]
-                independent = bool(_pending(bindings, known, self.store.clock()))
+                pending = _pending(bindings, known, self.store.clock())
+                independent = bool(pending)
+                if independent and _league_denied(self.store):
+                    if slate_blocked:
+                        break
+                    day = _frozen_day(pending, self.target)
+                    if not day:
+                        break
+                    independent, frozen = False, pending
                 if independent:
                     day = "nba.com-"+day
             if slate_blocked and not independent:
@@ -387,6 +413,12 @@ class ScheduledNBA:
                 else:
                     data = _download(day)
                     events, finals = parse(data, day, self.store.clock(), rejected=rejected)
+                    if frozen is not None:
+                        events = []
+                        finals = [r for r in finals if r["status"] == "completed" and frozen.get((
+                            utc_time(r["start_time"]), r["home_team_id"], r["away_team_id"])) == r["event_id"]]
+                        if not finals:
+                            rejected["no_matching_final"] += 1
                     seen.extend(finals)
                 if rejected:
                     error = "partial: " + ", ".join(f"{k}={v}" for k, v in sorted(rejected.items()))

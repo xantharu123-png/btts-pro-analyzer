@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from betting_math import MINIMUM_RECOMMENDED_DECIMAL_ODDS
-from consumer_tip_history import EVENT_LEAD_SURFACES, LEAD_MANIFEST_VERSION, read_tip_publications
+from consumer_tip_history import ALL_PAGE_LEADS, EVENT_LEAD_SURFACES, LEAD_MANIFEST_VERSION, read_tip_publications
 from forecast_selection import select_event_leads
 from market_consensus import (
     ESPORTS_PRICE_SOURCE, ODDS_API_REFERENCE_SOURCE, REFERENCE_SOURCE,
@@ -487,8 +487,12 @@ def build_consumer_tip_performance_report(
     report["linkage_gap_reasons"] = dict(reasons)
     report["linkage_gaps"] = gaps
     if surface in EVENT_LEAD_SURFACES.values():
-        report["first_visible_cards"] = _matchday(publications, first, selections, gap_index, in_window,
-                                                 lead_surface=True)["first_main_card"]["rows"]
+        main = _matchday(publications, first, selections, gap_index, in_window,
+                         lead_surface=True)["first_main_card"]
+        if surface == ALL_PAGE_LEADS:
+            report["all_pages"] = main
+        else:
+            report["first_visible_cards"] = main["rows"]
     elif surface in WETTFINDER_SURFACES:
         lead_report = build_consumer_tip_performance_report(history_db, forecast_db,
             surface=EVENT_LEAD_SURFACES[surface], **args)

@@ -29,10 +29,16 @@ from selection_coherence import consumer_event_identity
 
 SCHEMA_VERSION = 1
 HANDBALL_DISPLAY_INVENTORY = "wettfinder_handball_render"
+HANDBALL_OFFERS = "wettfinder_handball_offered"
+ALL_PAGES = "wettfinder_all_pages"
+ALL_PAGE_LEADS = "wettfinder_all_page_leads"
 EVENT_LEAD_SURFACES = {"wettfinder_default_inventory": "wettfinder_default_event_leads",
+                       ALL_PAGES: ALL_PAGE_LEADS,
+                       HANDBALL_OFFERS: "wettfinder_handball_all_pages",
                        "wettfinder_automatic": "wettfinder_automatic_event_leads",
                        HANDBALL_DISPLAY_INVENTORY: "wettfinder_handball_first_cards"}
-_INLINE_LEAD_INVENTORIES = {"wettfinder_default_inventory", HANDBALL_DISPLAY_INVENTORY}
+_OFFER_INVENTORIES = {HANDBALL_OFFERS, ALL_PAGES}
+_INLINE_LEAD_INVENTORIES = {"wettfinder_default_inventory", HANDBALL_DISPLAY_INVENTORY} | _OFFER_INVENTORIES
 LEAD_MANIFEST_VERSION = 2  # JSON only; SQLite tables and immutable v1 receipts are unchanged.
 MAX_VISIBLE_LEADS = 20
 # One immutable first witness per sport/native event on each surface. The
@@ -405,7 +411,7 @@ def record_tip_publication(db_path, *, surface, rows, as_of,
         surface = _text(surface, limit=128)
         if (surface in EVENT_LEAD_SURFACES.values()
                 or (event_lead_candidates is not None and surface not in EVENT_LEAD_SURFACES)
-                or (surface == HANDBALL_DISPLAY_INVENTORY and not leads_only)
+                or ((surface == HANDBALL_DISPLAY_INVENTORY or surface in _OFFER_INVENTORIES) and not leads_only)
                 or (leads_only and (surface not in _INLINE_LEAD_INVENTORIES or event_lead_candidates is None))):
             raise ValueError("invalid_event_lead_surface")
         source_run_id = _text(source_run_id, optional=True)
@@ -418,7 +424,7 @@ def record_tip_publication(db_path, *, surface, rows, as_of,
         for row in rows:
             try:
                 tip = normalize_publication_tip(row, as_of=decision)
-                if (tip["sport"] == "handball") != (surface == HANDBALL_DISPLAY_INVENTORY):
+                if (tip["sport"] == "handball") != (surface in (HANDBALL_DISPLAY_INVENTORY, HANDBALL_OFFERS)):
                     raise ValueError("invalid_handball_surface")
                 if _utc(tip["starts_at"]) <= observed:
                     raise ValueError("event_already_started")

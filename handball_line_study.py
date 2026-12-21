@@ -14,6 +14,7 @@ from handball_model_study import STUDY_SEASON, _file_study_input, _parse_archive
 
 TEST_FIRST_DAY = date(2026, 11, 1)
 TOTAL_LINES = (56.5, 60.5, 64.5)
+TEAM_LINES = (28.5, 30.5, 32.5)
 HOME_HANDICAPS = (5.5, 2.5, -2.5, -5.5)
 MIN_TRAIN_GAMES = 40
 MIN_ROLE_GAMES = 4
@@ -32,6 +33,12 @@ def regulation_line_events(home_goals, away_goals):
         **{f'over_{line:.1f}': total > line for line in TOTAL_LINES},
         **{f'home_{line:+.1f}': margin + line > 0 for line in HOME_HANDICAPS},
     }
+
+
+def _study_events(home, away):
+    return {**regulation_line_events(home, away),
+            **{f'{side}_over_{line:.1f}': goals > line
+               for side, goals in (('home', home), ('away', away)) for line in TEAM_LINES}}
 
 
 def _paired_interval(rows, days):
@@ -60,7 +67,10 @@ def _line_scores(rows, days, *, sufficient):
         return fmean(-log(p) if y else -log1p(-p) for p, y in zip(probabilities, outcomes, strict=True))
 
     league_brier, model_brier = brier(base), brier(model)
+    # One binary choice per game/line. No double counting opposite sides.
+    picks = [(p > .5) == y for _, p, y in rows if p != .5]
     return {
+        'directional': {'decided': len(picks), 'wins': sum(picks)},
         'observed_rate': fmean(outcomes),
         'league_mean_probability': fmean(base),
         'model_mean_probability': fmean(model),
@@ -84,11 +94,11 @@ def evaluate_line_study(study_input, *, as_of, season, league_clock):
     league_positive, role_counts, role_positive = Counter(), Counter(), Counter()
     fixtures = 0
     evaluated_days = []
-    comparisons = {key: [] for key in regulation_line_events(0, 0)}
+    comparisons = {key: [] for key in _study_events(0, 0)}
     for day, group in groupby(games, key=lambda row: row[0]):
         if day >= cutoff_day:
             break
-        batch = [(('home', home), ('away', away), regulation_line_events(h, a))
+        batch = [(('home', home), ('away', away), _study_events(h, a))
                  for _, _, _, home, away, h, a in group]
         if day >= TEST_FIRST_DAY:
             fixtures += len(batch)
