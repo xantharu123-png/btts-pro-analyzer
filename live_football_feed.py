@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+import logging
 from threading import Lock
 from time import monotonic as monotonic_clock
 
@@ -446,8 +447,9 @@ class LiveFootballFeed:
         if self._observation_sink is not None and received is not None and observations:
             try:
                 self._observation_sink(observations, received_at=received)
-            except Exception:
-                pass  # The separate research archive cannot change the board or provider cadence.
+            except Exception as error:
+                # Don't expose provider payloads or change board availability/cadence.
+                logging.getLogger(__name__).warning("Live archive: write_failed (%s)", type(error).__name__)
 
     def tick(self, source, *, now: datetime, viewer_active=lambda: True):
         return self.tick_view(source, now=now, viewer_active=viewer_active).rows

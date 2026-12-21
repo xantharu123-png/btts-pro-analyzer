@@ -3715,7 +3715,7 @@ def _default_basketball_risk_source(
     events = scanner.get_upcoming_games("Euroleague" if blocked or nba is not None else "All", target_date, end)
     if nba is not None:
         events = [*events, *nba.upcoming(end)]
-        for day, error in nba.errors.items():
+        for day, error in nba.schedule_errors(end):
             scanner.errors["nba_slate_"+day] = f"NBA-Slate {day}: {error}"
     if blocked:
         scanner.errors["nba_schedule"] = blocked
