@@ -28,6 +28,21 @@ def selection(game=410, **overrides):
     })
 
 
+def test_every_offered_page_is_independent_of_actual_render(tmp_path, monkeypatch):
+    from handball_display_history import record_handball_offers
+    monkeypatch.setattr(archive, "_now", lambda: NOW)
+    db = tmp_path / "consumer_tips.db"
+    picks = [selection(i) for i in range(1, 23)] + [selection(33, starts_at=START + timedelta(days=1))]
+    assert record_handball_offers(picks, as_of=NOW, db_path=db)["recorded_tips"] == 22
+    assert record_handball_offers(picks, as_of=NOW, db_path=db)["recorded_tips"] == 0
+    record_handball_display(picks[:1], as_of=NOW, db_path=db)
+    args = dict(from_day=DAY, through_day=DAY, directory=tmp_path, as_of=OBSERVED)
+    shown = build_handball_display_performance(**args)
+    available = build_handball_display_performance(**args, offered=True)
+    assert shown["displayed"] == 1 and available["offered"] == available["unresolved"] == 22
+    assert "displayed" not in available and "shown_at" not in available["rows"][0]
+
+
 def test_keeps_first_visible_exact_event_once_and_excludes_tomorrow(tmp_path, monkeypatch):
     db = tmp_path / "consumer_tips.db"
     monkeypatch.setattr(archive, "_now", lambda: NOW)

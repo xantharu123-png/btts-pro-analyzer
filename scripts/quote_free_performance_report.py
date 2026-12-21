@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 def main(argv=None):
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("report", choices=("combos", "segments", "handball"))
+    parser.add_argument("report", choices=("combos", "segments", "handball", "pages"))
     parser.add_argument("--runtime-dir", type=Path, required=True)
     parser.add_argument("--from-day", required=True)
     parser.add_argument("--through-day", required=True)
@@ -40,6 +40,9 @@ def main(argv=None):
                     raise ValueError("held-out results did not approve a publication artifact")
             else:
                 data.pop("fit")
+        elif args.report == "pages":
+            from sport_page_report import report
+            data = report(root, args.from_day, args.through_day, cutoff)
         elif args.report == "handball":
             from handball_display_history import build_handball_display_performance
             data = build_handball_display_performance(history, directory=root,

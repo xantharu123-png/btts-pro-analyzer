@@ -198,6 +198,7 @@ jobs:
           tests/test_wettfinder_statistical_leads.py
           tests/test_wettfinder_risikobet_rows.py
           tests/test_wettfinder_main_receipt_roundtrip.py
+          tests/test_sport_page_report.py
           tests/test_tip_publication.py
           tests/test_daily_accumulators.py
           tests/test_daily_accumulator_surface.py

@@ -14,7 +14,7 @@ from test_publication_odds_floor import priced
 
 
 def test_real_worker_archives_the_unfiltered_overview_and_matches_its_result(tmp_path, monkeypatch):
-    forecasts, tips = tmp_path / 'forecasts.db', tmp_path / 'tips.db'
+    forecasts, tips = tmp_path / 'forecast_evidence.db', tmp_path / 'consumer_tips.db'
     monkeypatch.setattr(forecast_evidence, '_now', lambda: NOW)
     monkeypatch.setattr(consumer_tip_history, '_now', lambda: NOW)
     signals = [priced(football(i, probability=p, now=NOW), (1.8,)*3, now=NOW)
@@ -46,6 +46,14 @@ def test_real_worker_archives_the_unfiltered_overview_and_matches_its_result(tmp
     assert final['all_distinct_markets']['summary']['decided'] == 2
     assert final['first_main_card']['summary']['losses'] == 1
     assert final['first_main_card']['summary']['wins'] == 1
+    report = build_consumer_tip_performance_report(tips, forecasts, from_day='2030-01-01',
+        through_day='2030-01-01', as_of=AS_OF, surface='wettfinder_all_page_leads')
+    assert report['all_pages']['by_sport']['football']['decided'] == 2
+    assert report['all_pages']['summary']['wins'] == 1
+    from sport_page_report import report as page_report
+    counts = page_report(tmp_path, '2030-01-01', '2030-01-01', AS_OF)
+    assert counts['offered']['football']['decided'] == 2
+    assert counts['rendered']['football']['games'] == 0
     assert [(r['event_key'], r['probability']) for r in final['first_main_card']['rows']
             if r['status'] == 'LOSS'] == [('football:177', .79)]
 
@@ -77,3 +85,4 @@ def test_workers_keep_provisional_markets_in_inventory_but_never_issue_a_lead(tm
 
     assert fixtures('wettfinder_default_inventory') == {177, 178}
     assert fixtures('wettfinder_default_event_leads') == {177}
+    assert fixtures('wettfinder_all_page_leads') == {177}

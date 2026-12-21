@@ -49,6 +49,17 @@ def test_group(monkeypatch):
     assert "Quote" not in page.html and not page.receipts and not page.bookmarks and not page.exposure
 
 
+def test_render_evidence_only_matches_the_actual_leading_model_card(monkeypatch):
+    import volleyball_history
+    seen = []
+    monkeypatch.setattr(volleyball_history, "mark_rendered", lambda cards, now: seen.extend(cards))
+    _page(monkeypatch, _game())
+    assert len(seen) == 1 and "set_handicap:home:2.5" in seen[0].key
+    _page(monkeypatch, _game(), sport="Tennis")
+    _page(monkeypatch, _game(), filters={"wettfinder_volleyball_min_chance": 95})
+    assert len(seen) == 1
+
+
 @pytest.mark.parametrize(("p", "selection", "meaning"), [
     (.60, "VfB Friedrichshafen +1,5", "mindestens zwei Sätze"),
     (.40, "Berlin Recycling Volleys +1,5", "mindestens zwei Sätze"),

@@ -594,7 +594,17 @@ def _scheduled_worker(*, refresh=False):
     path = prepare_trusted_runtime_database_path(_path(now))
     with _quote_publication_lock(path):
         client = APIHandballClient(key, clock=_utcnow)
-        return refresh_europe_prices(client) if refresh else run_europe(client, started=now)
+        report = refresh_europe_prices(client) if refresh else run_europe(client, started=now)
+        if os.getenv('INVOCATION_ID'):
+            from handball_display_history import record_handball_offers
+            from handball_publication import read_handball_model_selections
+            try:
+                observed = _utcnow()
+                report['model_offers'] = record_handball_offers(
+                    read_handball_model_selections(now=observed), as_of=observed)
+            except (OSError, ValueError, TypeError, KeyError, OverflowError):
+                report['model_offers'] = {'status': 'unavailable'}
+        return report
 
 
 if __name__ == '__main__':

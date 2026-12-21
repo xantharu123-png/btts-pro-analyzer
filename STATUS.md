@@ -4,25 +4,21 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 21.12.2026 – codex/football80-nhl-20261221
+## Stand: 21.12.2026 – codex/sportbilanz-20261221
 
-Basis: GitHub main und VPS fb123c9 ([#226](https://github.com/xantharu123-png/btts-pro-analyzer/pull/226)).
-Neu für den Wettfinder: Fußball-Hauptkarten ab ungerundeten 80 % deutlicher
-grün. Keine Änderung an Märkten, Reihenfolge, Preisregel oder Prognosen.
-[Auswertung und Grenzen](docs/audits/2026-12-21-fussball80-nhl.md).
-Darstellung lokal auf Desktop und Mobil geprüft. 354 gezielte Tests je
-Preisregel bestanden. Keine Aussage über eine vollständige Regression.
+Basis: GitHub main und VPS e6b7625 (#227). [Sportbilanz und Prüfungen](docs/audits/2026-12-21-sportbilanz.md).
+Reguläre Hauptkarten aller Seiten und tatsächlich dargestellte Karten getrennt
+auswerten. Handball und Volleyball bleiben Modellkarten. Keine rückwirkende
+Aufwertung der früheren Erstseitenbelege. NHL-Prüfung ab 20.12. 09:46 mit
+ursprünglichem Nenner fortsetzen, Entscheidungen nach REG/OT/SO aufschlüsseln.
+Keine Regeländerung; Handball-Linien nur im historischen Rolltest. Die
+Fußball-Hervorhebung ab 80 % aus #227 bleibt unverändert.
 
-NHL: Zusatzfilter ab 60 % mit besserem Angriff **und** besserer Abwehr
-weiter über die bestehenden sieben Spieltage messen. Keine Sperre.
-Form + Belastung historisch 52/89 statt 51/89, Brier leicht schlechter. Nur 21 gemeinsame
-Torhüter-Trainingsfälle. V4 weiter getrennt messen, keine Modellfreigabe.
-Nächster Schritt: bestehende 09:25-Nachprüfung mit den regulären
-Ergebnissen, offene Spiele erst bei belegtem Endstand zählen.
-
-[Volleyball und Spielkontext](docs/audits/2026-12-20-volleyball.md)
-unverändert; Kontoübergabe vom 20.12. separat auf 3c99134. Tennis auf
-Wunsch zurückgestellt, ESPN-Altergebnisse offen. Keine Backups oder Zusatzscans.
+Betrieb nach Merge/Deploy: beim nächsten regulären Lauf neue Seitenbelege,
+NBA-Endstände aus dem vierten Abruf und Volleyball-Ligenstatus prüfen.
+Extern offen: bestätigter Zugriff auf die aktuelle Volleyballsaison.
+22.12. 09:25 Zürich: fünf Nachtspiele und die drei vorab markierten NHL-Spiele
+separat auswerten. Keine zusätzlichen Scans, Backups oder Änderungen am Timer.
 
 ### Früherer Stand vom 11.12.2026
 
