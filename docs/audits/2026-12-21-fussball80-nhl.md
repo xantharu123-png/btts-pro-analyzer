@@ -35,26 +35,28 @@ bekannten Ergebnisstand; keine späteren Resultate als Trainingsdaten.
 Form = Abweichung von der vorher erwarteten Leistung über fünf Spiele;
 Belastung = Starts in 72 h und Spiel am Vortag (US-Ostzeit).
 Bestehende regularisierte Logit-Korrektur (nhl_comparison.estimate), je
-Ziel 232–353 vollständige frühere Spiele, Teamstärke je Trainingswoche vor
+Ziel 227–353 vollständige frühere Spiele, Teamstärke je Trainingswoche vor
 Wochenbeginn geschätzt. Kein Anpassen der Schwellen am Ergebnis.
 
 | Variante | Richtig [95 % Wilson] | Brier ↓ | Log-Loss ↓ | Seitenwechsel |
 |---|---:|---:|---:|---:|
 | Öffentliche Basis | 51/89 [46,9–67,1 %] | 0,22380 | 0,63670 | 0 |
-| Form | 49/89 [44,7–65,0 %] | 0,22329 | 0,63576 | 4 |
-| Belastung | 50/89 [45,8–66,0 %] | 0,22373 | 0,63687 | 5 |
-| Beides | 50/89 [45,8–66,0 %] | 0,22284 | 0,63513 | 7 |
+| Form | 50/89 [45,8–66,0 %] | 0,22447 | 0,63815 | 3 |
+| Belastung | 52/89 [48,0–68,1 %] | 0,22354 | 0,63608 | 3 |
+| Beides | 52/89 [48,0–68,1 %] | 0,22397 | 0,63701 | 5 |
 
-Brier-Differenz kombiniert −0,00097 [−0,00663; +0,00480], Log-Loss
-−0,00156 [−0,01342; +0,01052]. Gepaarter Tagesbootstrap über die 16
+Brier-Differenz kombiniert +0,00017 [−0,00450; +0,00448], Log-Loss
++0,00031 [−0,00935; +0,00942]. Gepaarter Tagesbootstrap über die 16
 belegten Zürcher Tage, 10.000 Ziehungen, Seed 20261221, 95-%-Perzentile.
-Das Intervall enthält jeweils null. Vor dem 07.12. 30 statt 31 Treffer
-aus 49, danach 20 statt 20 aus 40. Keine stabile Verbesserung.
+Belastung allein: Brier −0,00027 [−0,00500; +0,00400], Log-Loss
+−0,00062 [−0,01048; +0,00838]. Bis 06.12. bessere Brier-Werte für
+beide Belastungsvarianten, ab 07.12. schlechter, trotz 21 statt 20
+Treffern aus 40. Kein stabiler Vorteil.
 
-Grenze der Rekonstruktion: Die Basischance ließ sich mit dem heutigen Archiv
-bei 29 Spielen auf 1e−9 nachrechnen. Bei den übrigen 60 steht die originale
-veröffentlichte Chance fest, nicht die exakte historische Trainingsmenge.
-Auch nur bei den 29 Reproduktionen: 17 statt 18 Treffer mit beiden Faktoren.
+Zeitbindung: Nur bis latest_result_observed_at der jeweiligen Originalkarte
+eingegangene Ergebnisse verwendet. Ein Schnitt bei modeled_at allein hätte
+in 60 Fällen andere Eingaben geliefert. Mit dem Ergebnisstichtag stimmen
+89/89 Modell-Eingabehashes und 89/89 Ausgangschancen (Toleranz 1e−9).
 Die historische Prüfung ist explorativ, keine Öffnung des prospektiven Tests.
 
 ## Torhüter und Entscheidung

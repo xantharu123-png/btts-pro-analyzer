@@ -15,7 +15,7 @@ Preisregel bestanden. Keine Aussage über eine vollständige Regression.
 
 NHL: Zusatzfilter ab 60 % mit besserem Angriff **und** besserer Abwehr
 weiter über die bestehenden sieben Spieltage messen. Keine Sperre.
-Form + Belastung historisch 50/89 statt 51/89. Nur 21 gemeinsame
+Form + Belastung historisch 52/89 statt 51/89, Brier leicht schlechter. Nur 21 gemeinsame
 Torhüter-Trainingsfälle. V4 weiter getrennt messen, keine Modellfreigabe.
 Nächster Schritt: bestehende 09:25-Nachprüfung mit den regulären
 Ergebnissen, offene Spiele erst bei belegtem Endstand zählen.
