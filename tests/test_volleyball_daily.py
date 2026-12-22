@@ -191,6 +191,34 @@ def run(provider):
     return report, read_volleyball(path=provider.path, now=provider.now)
 
 
+def test_calibrated_publication_keeps_v1_probabilities_and_binds_revision(provider):
+    from hashlib import sha256
+    from volleyball_daily import read_volleyball
+    from volleyball_model import scorelines
+
+    schedule(provider)
+    _, (card,) = run(provider)
+    doc = json.loads(provider.path.read_bytes())
+    assert doc["schema"] == "volleyball-daily-v2"
+    p = card.forecast.home_set_probability
+    assert card.forecast.scorelines[3, 0] > p**3
+    assert set(card.markets) == set(card.forecast.markets)
+    # Only the real v1 checksum may recover the previous distribution.
+    doc["schema"] = "volleyball-daily-v1"
+    provider.path.write_text(json.dumps(doc), encoding="utf-8")
+    assert not read_volleyball(path=provider.path, now=provider.now)
+    row, = doc["cards"]
+    row.pop("checksum")
+    plain = json.dumps([doc["schema"], doc["generated_at"], row], sort_keys=True, allow_nan=False)
+    row["checksum"] = sha256(plain.encode()).hexdigest()
+    provider.path.write_text(json.dumps(doc), encoding="utf-8")
+    legacy, = read_volleyball(path=provider.path, now=provider.now)
+    assert legacy.forecast.scorelines == scorelines(p)
+    doc["schema"] = "volleyball-daily-v2"
+    provider.path.write_text(json.dumps(doc), encoding="utf-8")
+    assert not read_volleyball(path=provider.path, now=provider.now)
+
+
 def test_two_zurich_days_boundaries_and_following_games(provider):
     from volleyball_daily import read_volleyball
 

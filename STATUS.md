@@ -4,12 +4,20 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 22.12.2026 – codex/volleyball-favorit-20261222
+## Stand: 22.12.2026 – codex/volleyball-satzverteilung-20261222
 
-Basis: GitHub main und VPS 5952d4a (#231).
+Basis c6fa298 (#232). [Volleyball: Satzverteilung bei festem Markt](docs/audits/2026-12-22-volleyball-feste-maerkte.md).
+Neue Tagesdateien v2: korrigierte 3:0- und 3:2-Chance, unverändertes
+Spielprofil, Sieger und erster Satz. Bestehende v1 nicht umrechnen.
+2.007 Spiele, Brier der sechs Endstände 0,74510 → 0,74008,
+weiter 1.420 Haupttreffer. 455 Tests je Preisregel grün. Den
+[gekoppelten Wechsel zu strengeren Linien](docs/audits/2026-12-22-volleyball-satzverteilung.md)
+nicht übernehmen. Nach regulärem Lauf v2 und Karte/Beleg vergleichen,
+Italien auf neuen Tagen beobachten. Kein Extrascan oder Backup.
+
 [Volleyball: Favoritensieg vor Außenseiter +1,5](docs/audits/2026-12-22-volleyball-favorit.md).
-Auf denselben 424 Spielen 275 statt 209 Treffer. Nur die Reihenfolge
-ändert sich. Unveränderte Schätzungen und Preisregel, keine historischen
+Live mit #232: auf denselben 424 Spielen 275 statt 209 Treffer. Nur die
+Reihenfolge geändert. Unveränderte Schätzungen und Preisregel, keine historischen
 Quoten. 384 Tests pro Preisregel. Bestehende Belege nicht umschreiben.
 Nach dem nächsten regulären Tageslauf prüfen, ob die neuen Hauptmärkte
 und echten Anzeigen übereinstimmen. Sieger gegen +1,5 auf neuen Tagen prüfen.

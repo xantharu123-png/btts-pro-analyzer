@@ -20,9 +20,8 @@ def plus_pair(markets):
     return (dog, winner) if dog.probability > .50 else None
 
 
-def replay(folder, *, pairs=None):
-    samples = defaultdict(list)
-    exclusions = Counter()
+def archived_leagues(folder):
+    """Read existing local fixtures only, in kickoff order for each league."""
     for league in sorted(LEAGUE_IDS):
         games = []
         for year in (2022, 2023, 2024):
@@ -33,8 +32,15 @@ def replay(folder, *, pairs=None):
         clean = unambiguous_games(games)
         if len(clean) != len(games):
             raise ValueError(f"ambiguous fixtures in {league}")
+        yield league, sorted(clean, key=lambda game: (game.kickoff, game.game_id))
+
+
+def replay(folder, *, pairs=None):
+    samples = defaultdict(list)
+    exclusions = Counter()
+    for league, games in archived_leagues(folder):
         prior = []
-        for g in sorted(clean, key=lambda game: (game.kickoff, game.game_id)):
+        for g in games:
             if g.season != 2022:
                 fit = forecast(replace(g, periods=()), prior)
                 if fit is None:
