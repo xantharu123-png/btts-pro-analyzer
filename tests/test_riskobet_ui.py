@@ -492,6 +492,29 @@ def test_real_latest_integrity_error_is_caught_without_a_streamlit_trace(
     assert len([item for item in fake.messages if item[0] == "error"]) == 1
 
 
+def test_main_scenario_open_and_alternative_in_same_cell_even_for_old_snapshots(monkeypatch):
+    from riskobet_candidates import adapt_football_candidates
+    from test_riskobet_candidates import football_pool
+    pool = football_pool(two_goals=.42)
+    for row in pool:
+        row.kickoff = START.isoformat()
+    bundle, = adapt_football_candidates(pool, modeled_at=MODELED)
+    high, low = sorted(bundle.candidates, key=lambda c: -c.model_probability)
+    view = _view((bundle.snapshot, low), (bundle.snapshot, high))
+    fake = RecordingStreamlit()
+    monkeypatch.setattr(ui, "load_riskobet_view", lambda _path=None: view)
+    monkeypatch.setattr(ui, "load_shared_price_overlays", _checked_price_overlays)
+    monkeypatch.setattr(ui, "st", fake)
+    ui.render_riskobet(now=MODELED)
+    rows = [ctx for html, _, ctx in fake.markdown_calls if 'data-key="' in html]
+    assert _rendered_candidate_ids(fake) == [high.candidate_id, low.candidate_id]
+    assert not any(k == "expander" for k, _ in rows[0])
+    drawer, = [key for label, opened, key in fake.expanders if label == "Weitere Tipps (1)" and not opened]
+    assert ("expander", drawer) in rows[1]
+    assert [v for k, v in rows[0] if k == "column"] == [v for k, v in rows[1] if k == "column"]
+    assert "football_selection_pair" not in _all_text(fake)
+
+
 def test_featured_grid_flat_rows_and_exact_stable_keys(monkeypatch):
     bundles = (
         _bundle("football", sport="football"),

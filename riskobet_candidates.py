@@ -47,6 +47,7 @@ from riskobet_domain import (
     canonical_input_hash,
     stable_event_key,
 )
+from riskobet_selection_comparison import FACTOR as PAIR_FACTOR, POLICY as FOOTBALL_SELECTION_POLICY, encode_pair
 
 
 RISKOBET_POLICY_VERSION = "riskobet-grounded-basis-v3"
@@ -106,7 +107,6 @@ class _Scenario:
     probability: float
     cautious_probability: Optional[float]
     settlement_contract: str
-    score: float
     pro: str
     con: str
 
@@ -327,7 +327,6 @@ def _football_scenarios(pool: Sequence[object]) -> list[_Scenario]:
             settlement_contract=(
                 f"riskobet-settlement-v1:football:result_90_minutes:{settlement_side}"
             ),
-            score=result_probability * 1.20,
             pro=_football_score_basis(result),
             con="Außenseitersiege liegen im dünnen Wahrscheinlichkeitsrand und streuen stark.",
         ))
@@ -349,7 +348,6 @@ def _football_scenarios(pool: Sequence[object]) -> list[_Scenario]:
                 probability=draw_probability,
                 cautious_probability=_candidate_cautious(draw, draw_probability),
                 settlement_contract="riskobet-settlement-v1:football:draw_90_minutes:draw",
-                score=draw_probability,
                 pro=_football_score_basis(draw),
                 con="Ein einzelnes spätes Tor kann das Remisszenario vollständig kippen.",
             )
@@ -380,7 +378,6 @@ def _football_scenarios(pool: Sequence[object]) -> list[_Scenario]:
                     "riskobet-settlement-v1:football:double_chance_90_minutes:"
                     f"{dc_selection}"
                 ),
-                score=dc_probability * 0.45,
                 pro=_football_score_basis(double_chance),
                 con="Der breitere Ausgang ist weniger überraschend und häufig preislich knapp.",
             )
@@ -414,7 +411,6 @@ def _football_scenarios(pool: Sequence[object]) -> list[_Scenario]:
                     "riskobet-settlement-v1:football:"
                     f"underdog_team_over_1_5_90_minutes:{settlement_side}"
                 ),
-                score=two_goal_probability * 0.8,
                 pro=(
                     f"Das Tormodell erwartet {expected:.2f} Tore von {team_label}."
                     if expected is not None
@@ -452,17 +448,14 @@ def _football_scenarios(pool: Sequence[object]) -> list[_Scenario]:
                     "riskobet-settlement-v1:football:"
                     f"underdog_team_over_0_5_90_minutes:{settlement_side}"
                 ),
-                score=one_goal_probability * 0.3,
                 pro=goal_factor,
                 con="Ein Tor ist ein einfacher Markt und wird nur wegen des konkreten Modellfaktors gezeigt.",
             )
         )
 
-    return sorted(
-        scenarios,
-        key=lambda item: (item.score, item.probability, item.market_key),
-        reverse=True,
-    )[:2]
+    # All qualifying markets compete on the same scale BEFORE the two slots
+    # are assigned. This list also feeds the frozen legacy comparison.
+    return sorted(scenarios, key=lambda item: (item.probability, item.market_key), reverse=True)
 
 
 def select_football_risk_sources(pool: Iterable[Any]) -> list[Any]:
@@ -483,7 +476,7 @@ def select_football_risk_sources(pool: Iterable[Any]) -> list[Any]:
     selected: list[Any] = []
     for key in sorted(groups, key=lambda item: (item[1], item[0])):
         if _consistent_football_identity(groups[key]):
-            selected.extend(scenario.source for scenario in _football_scenarios(groups[key]))
+            selected.extend(scenario.source for scenario in _football_scenarios(groups[key])[:2])
     return selected
 
 
@@ -733,7 +726,6 @@ def _football_scenario_from_selected(
             settlement_contract=(
                 f"riskobet-settlement-v1:football:result_90_minutes:{underdog_side}"
             ),
-            score=probability,
             pro=_football_score_basis(candidate),
             con="Außenseitersiege liegen im dünnen Wahrscheinlichkeitsrand und streuen stark.",
         )
@@ -747,7 +739,6 @@ def _football_scenario_from_selected(
             probability=probability,
             cautious_probability=_candidate_cautious(candidate, probability),
             settlement_contract="riskobet-settlement-v1:football:draw_90_minutes:draw",
-            score=probability * 0.75,
             pro=_football_score_basis(candidate),
             con="Ein einzelnes spätes Tor kann das Remisszenario vollständig kippen.",
         )
@@ -765,7 +756,6 @@ def _football_scenario_from_selected(
                 "riskobet-settlement-v1:football:double_chance_90_minutes:"
                 f"{dc_selection}"
             ),
-            score=probability * 0.45,
             pro=_football_score_basis(candidate),
             con="Der breitere Ausgang ist weniger überraschend und häufig preislich knapp.",
         )
@@ -788,7 +778,6 @@ def _football_scenario_from_selected(
                 "riskobet-settlement-v1:football:"
                 f"underdog_team_over_1_5_90_minutes:{underdog_side}"
             ),
-            score=probability * 0.8,
             pro=(
                 f"Das Tormodell erwartet {expected:.2f} Tore von {team}."
                 if expected is not None
@@ -812,7 +801,6 @@ def _football_scenario_from_selected(
                 "riskobet-settlement-v1:football:"
                 f"underdog_team_over_0_5_90_minutes:{underdog_side}"
             ),
-            score=probability * 0.3,
             pro=factor,
             con="Ein Tor ist ein einfacher Markt und wird nur wegen des konkreten Modellfaktors gezeigt.",
         )
@@ -827,7 +815,7 @@ def football_risk_bundle(
     source_pool: Optional[Sequence[Any]] = None,
     provider: str = "api-football",
     model_version: str = FOOTBALL_MODEL_VERSION,
-    policy_version: str = RISKOBET_POLICY_VERSION,
+    policy_version: str = FOOTBALL_SELECTION_POLICY,
     recent_results=None,
 ) -> RiskAdapterResult:
     """Freeze one fixture's selected, optionally contextualised candidates."""
@@ -857,7 +845,8 @@ def football_risk_bundle(
         raise ValueError("source_pool must contain only the bundled fixture")
     if not _consistent_football_identity(pool) or not _consistent_football_identity(selected):
         raise ValueError("football source identity is ambiguous or inconsistent")
-    all_scenarios = _football_scenarios(pool)
+    eligible = _football_scenarios(pool)
+    all_scenarios = eligible[:2]
     if not all_scenarios and source_pool is None:
         result_source = next(
             (
@@ -888,10 +877,7 @@ def football_risk_bundle(
             )
             is not None
         ]
-        all_scenarios.sort(
-            key=lambda scenario: (scenario.score, scenario.probability, scenario.market_key),
-            reverse=True,
-        )
+        all_scenarios.sort(key=lambda item: (item.probability, item.market_key), reverse=True)
     scenario_by_source_id = {
         _clean_text(_get(scenario.source, "candidate_id")): scenario
         for scenario in all_scenarios
@@ -920,7 +906,6 @@ def football_risk_bundle(
                 probability=scenario.probability,
                 cautious_probability=scenario.cautious_probability,
                 settlement_contract=scenario.settlement_contract,
-                score=scenario.score,
                 pro=scenario.pro,
                 con=scenario.con,
             )
@@ -993,9 +978,23 @@ def football_risk_bundle(
         sample_size=max(0, int(minimum_venue)),
         role=FactorRole.MODEL,
     )
+    comparison = None
+    if (eligible and source_pool and provider == "api-football" and policy_version == FOOTBALL_SELECTION_POLICY
+            and scenarios == eligible[:2]):
+        # Match the exact normalised market keys used to identify the underdog above.
+        chances = {_clean_text(_get(c, "market_key")): _candidate_probability(c) for c in pool}
+        side = "home" if chances["RESULT_HOME"] < chances["RESULT_AWAY"] else "away"
+        comparison = encode_pair(fixture_id, _get(pool[0], "league_id"), _get(pool[0], "home_team_id"),
+                                 _get(pool[0], "away_team_id"), side,
+                                 {s.market_key: s.probability for s in eligible})
+        recent_factors.append(FactorEvidence(
+            factor_key=PAIR_FACTOR, summary=comparison, source=FOOTBALL_SELECTION_POLICY,
+            observed_at=cutoff, imported_at=model_time, fresh_until=starts_at,
+            role=FactorRole.DISPLAY_ONLY))
     input_hash = canonical_input_hash(
         {
             "fixture_id": fixture_id,
+            **({PAIR_FACTOR: comparison} if comparison is not None else {}),
             "home": home,
             "away": away,
             "kickoff": starts_at.isoformat(),
@@ -1071,7 +1070,7 @@ def adapt_football_candidates(
     input_cutoff_at: Optional[datetime] = None,
     provider: str = "api-football",
     model_version: str = FOOTBALL_MODEL_VERSION,
-    policy_version: str = RISKOBET_POLICY_VERSION,
+    policy_version: str = FOOTBALL_SELECTION_POLICY,
     recent_results_by_fixture=None,
 ) -> tuple[RiskAdapterResult, ...]:
     """Convenience adapter for pools that need no separate context roundtrip."""

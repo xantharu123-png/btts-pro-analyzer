@@ -39,8 +39,14 @@ def keys(catalog):
 
 
 def test_actual_football_adapter_no_longer_publishes_win_and_draw_as_two_tips():
-    bundle = adapt_football_candidates(
-        football_pool(home_win=.30, draw=.30, away_win=.40, dc=.60, two_goals=.20), modeled_at=MODELED_AT)[0]
+    pool = football_pool(home_win=.30, draw=.30, away_win=.40, dc=.60, two_goals=.20)
+    full, = adapt_football_candidates(pool, modeled_at=MODELED_AT)
+    assert [c.market_key for c in full.candidates] == [
+        "underdog_team_over_0_5_90_minutes", "double_chance_90_minutes"]
+    assert len(compose_riskobet_catalog([admitted_card(c) for c in full.candidates]).cards) == 2
+    # Still exercise a real incompatible pair when the wider markets are absent.
+    results_only = [c for c in pool if c.market_key.startswith("RESULT_")]
+    bundle, = adapt_football_candidates(results_only, modeled_at=MODELED_AT)
     assert {c.market_key for c in bundle.candidates} == {"result_90_minutes", "draw_90_minutes"}
     cards = tuple(admitted_card(c) for c in bundle.candidates)
     catalog = compose_riskobet_catalog(cards)
