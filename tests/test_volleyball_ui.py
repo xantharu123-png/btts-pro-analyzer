@@ -9,6 +9,7 @@ import pytest
 import app
 import volleyball_daily
 from volleyball_model import Forecast, Game, scorelines, set_markets
+from tip_display_order import PROBABILITY
 import wettfinder_surface as surface
 from test_daily3_selection import NOW, _admitted, tennis
 from test_handball_wettfinder_ui import _render, _selection
@@ -28,6 +29,75 @@ def _page(monkeypatch, *games, sport="Volleyball", handball=(), filters=None, **
     }, **kwargs)
 
 
+@pytest.mark.parametrize(("p", "key"), [
+    (.5, "total_sets:over:3.5"), (.54, "total_sets:over:3.5"),
+    (.40, "set_handicap:home:1.5"), (.64, "winner:home:None"),
+    (.319, "set_handicap:away:-1.5"), (.86, "set_handicap:home:-2.5"),
+])
+def test_profile_survives_grouping_and_market_comparison(p, key):
+    game = _game(p)
+    cards = surface.build_volleyball_cards(replace(game, markets=game.markets[::-1]), now=NOW)
+    assert cards[0].key == "volleyball:712:" + key
+    full = surface.compose_wettfinder_catalog(cards[::-1])
+    for catalog in [full, surface.wettfinder_overview(full), surface.best_wettfinder_by_market(full)]:
+        for mode in (surface.START_TIME, PROBABILITY):
+            assert surface.ordered_wettfinder_games(catalog, mode)[0].cards[0] == cards[0]
+
+
+def test_no_favorite_plus_or_reversed_sides_when_lines_are_missing():
+    game = _game(.319)
+    without_minus = replace(game, markets=tuple(m for m in game.markets if m.line != -1.5))
+    cards = surface.build_volleyball_cards(without_minus, now=NOW)
+    assert cards[0].key.endswith("winner:away:None")
+    assert not surface.compose_wettfinder_catalog(cards, min_probability=.90).additional
+    only_plus = tuple(m for m in game.markets if m.side == "away" and m.line == 2.5)
+    assert not surface.build_volleyball_cards(replace(game, markets=only_plus), now=NOW)
+
+
+def test_no_filter_can_revive_favorite_plus_while_changing_lead_order():
+    from volleyball_model import lead_markets
+    for i in range(1, 100):
+        game = _game(i / 100)
+        fit = game.forecast
+        favorite = max((m for m in fit.markets if m.kind == "winner"), key=lambda m: m.probability)
+        leads = lead_markets(fit, game.markets)
+        assert leads and all(m.probability > .5 for m in leads)
+        for market in leads:
+            if favorite.probability < .60:
+                assert market.kind == "total_sets"
+            elif market.kind == "winner":
+                assert market == favorite
+            else:
+                assert market.kind == "set_handicap"
+                assert (market.line < 0) == (market.side == favorite.side)
+                if market.line < 0:
+                    assert market.probability >= .60
+        for excluded in game.markets:
+            available = tuple(m for m in game.markets if m != excluded)
+            assert lead_markets(fit, available) == tuple(m for m in leads if m != excluded)
+
+
+def test_order_uses_leading_probability_not_collapsed_handicap():
+    cards = [c for game in (_game(.319), _game(.5, event=713))
+             for c in surface.build_volleyball_cards(game, now=NOW)]
+    groups = surface.ordered_wettfinder_games(surface.compose_wettfinder_catalog(cards), PROBABILITY)
+    assert [g.cards[0].provider_event_id for g in groups] == ["713", "712"]
+    assert [g.cards[0].market for g in groups] == ["Sätze Über/Unter", "Satzhandicap"]
+
+
+def test_capture_uses_profile_not_easiest_market_and_preserves_old_offers(tmp_path):
+    from volleyball_history import capture, mark_rendered, performance
+    path = tmp_path / "offers.json"
+    game = _game(.319)
+    cards = surface.build_volleyball_cards(game, now=NOW)
+    assert capture(path, [game], [], NOW)["new"] == 1
+    assert capture(path, [_game(.45)], [], NOW)["new"] == 0
+    mark_rendered([cards[0]], NOW, path)
+    row, = performance(path, NOW.date(), NOW.date(), NOW)
+    assert row["market"] == ["set_handicap", "away", -1.5] and row["rendered"]
+    assert row["probability"] == cards[0].model_probability
+
+
 def test_group(monkeypatch):
     page = _page(monkeypatch, _game())
     assert "Volleyball" in page.ui.segmented_controls[0][1]
@@ -40,8 +110,9 @@ def test_group(monkeypatch):
     assert page.ui.expanders == [("Modellalternativen (7)", False)]
     assert [drawers for _, drawers in rows] == [[]] + [["Modellalternativen (7)"]] * 7
     lead = rows[0][0]
-    assert "Berlin Recycling Volleys +2,5" in lead and "mindestens ein Satz" in lead
-    assert "93.6 %" in lead and "Satzchance" in lead and "60.0 %" in lead and "55.0 %" in lead
+    assert "VfB Friedrichshafen +1,5" in lead and "mindestens zwei Sätze" in lead
+    assert "52.5 %" in lead and "Satzchance" in lead and "40.0 %" in lead and "45.0 %" in lead
+    assert "Berlin Recycling Volleys +2,5" not in lead and "93.6 %" in rows[1][0]
     assert "21" in lead and "19" in lead
     captions = " ".join(text for kind, text in page.ui.messages if kind == "caption")
     assert captions.count("Spieltag") == 1 and captions.count("Direkte Duelle") == 1 and "3:2" in captions
@@ -54,7 +125,7 @@ def test_render_evidence_only_matches_the_actual_leading_model_card(monkeypatch)
     seen = []
     monkeypatch.setattr(volleyball_history, "mark_rendered", lambda cards, now: seen.extend(cards))
     _page(monkeypatch, _game())
-    assert len(seen) == 1 and "set_handicap:home:2.5" in seen[0].key
+    assert len(seen) == 1 and "set_handicap:away:1.5" in seen[0].key
     _page(monkeypatch, _game(), sport="Tennis")
     _page(monkeypatch, _game(), filters={"wettfinder_volleyball_min_chance": 95})
     assert len(seen) == 1
@@ -75,10 +146,10 @@ def test_handicap_is_relative_to_the_explicit_team(monkeypatch, p, selection, me
 
 
 def test_away_evidence_follows_the_named_side_and_its_full_league_sample(monkeypatch):
-    page = _page(monkeypatch, _game(.4))
+    page = _page(monkeypatch, _game(.36))
     lead = next(html for html, _, _ in page.ui.markdown_calls if 'class="rb-row wf-rb-row"' in html)
-    assert "VfB Friedrichshafen +2,5" in lead
-    assert "Satzchance für VfB Friedrichshafen: 60.0 % auswärts" in lead and "45.0 % auf neutralem Feld" in lead
+    assert "Spielsieger" in lead and "VfB Friedrichshafen" in lead
+    assert "Satzchance für VfB Friedrichshafen: 64.0 % auswärts" in lead and "45.0 % auf neutralem Feld" in lead
     assert "19 eigenen Ligaspielen" in lead and "21 des Gegners" in lead
     assert "Gegnerstärke" in lead
 
@@ -134,17 +205,18 @@ def test_best_per_market_and_minimum_chance_compare_each_game_separately(monkeyp
     assert page.html.count('class="rb-row wf-rb-row"') == 4
     assert "Spielsieger" in page.html and "Sieger 1. Satz" in page.html
     assert "Über 3,5 Sätze" in page.html and "Unter 4,5 Sätze" not in page.html
-    assert page.html.count("Satzhandicap") == 1 and "Berlin Recycling Volleys +2,5" in page.html
+    assert page.html.count("Satzhandicap") == 1 and "VfB Friedrichshafen +1,5" in page.html
     assert not page.receipts and not page.bookmarks
     early = _game(.4, event=713, start=NOW + timedelta(hours=1))
     handicap = _page(monkeypatch, _game(), early, sport="Alle",
                      filters={**best, "wettfinder_market_family": "Satzhandicap"})
     assert "Satzhandicap" in handicap.ui.selectboxes[0][1]
     assert handicap.html.count('class="rb-row wf-rb-row"') == 2
-    assert handicap.html.index("VfB Friedrichshafen +2,5") < handicap.html.index("Berlin Recycling Volleys +2,5")
+    assert handicap.html.index("Berlin Recycling Volleys +1,5") < handicap.html.index("VfB Friedrichshafen +1,5")
     high = _page(monkeypatch, _game(), filters={"wettfinder_market_view": "Ab 70 %"})
     assert high.html.count('class="rb-row wf-rb-row"') == 4
     assert "Spielsieger" not in high.html and "Über 3,5 Sätze" in high.html
+    assert "VfB Friedrichshafen +2,5" in next(text for text, _, _ in high.ui.markdown_calls if "wf-rb-row" in text)
     none = _page(monkeypatch, _game(), status=False, filters={"wettfinder_volleyball_min_chance": 95})
     assert "VfB Friedrichshafen" not in none.html
     assert any("95 %" in text for kind, text in none.ui.messages if kind == "info")

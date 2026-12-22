@@ -4,9 +4,16 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 21.12.2026 – codex/live-nachtlauf-20261221
+## Stand: 22.12.2026 – codex/volleyball-auswahl-20261222
 
-Basis: GitHub main und VPS 25f3d68 (#229).
+Basis: GitHub main und VPS aa133e7 (#230).
+[Volleyball-Auswahl und historischer Vergleich](docs/audits/2026-12-22-volleyball-auswahl.md).
+Spielprofil statt Favorit +2,5 als Standard. 381 Tests pro Preisregel.
+Keine Modell- oder Preisänderung. Bestehende Belege nicht umschreiben.
+Nach dem nächsten regulären Tageslauf prüfen, ob die neuen Hauptmärkte
+und echten Anzeigen übereinstimmen. Außenseiter +1,5 separat beobachten.
+Lokale Preisdiagnose und Handball-Arbeit im Worktree sportvergleich-20261222
+bleiben getrennt; nicht Teil dieses Releases.
 [Live, Volleyball und Nachtlauf](docs/audits/2026-12-21-live-volleyball-nachtlauf.md).
 Seit dem letzten Detail am 12.12. 22:01 keine Live-Abrufe. Nur beim echten
 Öffnen prüfen; kein Hintergrundscan. Archivfehler melden den Fehlertyp.
@@ -33,7 +40,7 @@ Fußball-Hervorhebung ab 80 % aus #227 bleibt unverändert.
 
 Betrieb nach Merge/Deploy: beim nächsten regulären Lauf neue Seitenbelege,
 NBA-Endstände aus dem vierten Abruf und Volleyball-Ligenstatus prüfen.
-Extern offen: bestätigter Zugriff auf die aktuelle Volleyballsaison.
+Am 22.12. vor der Umstellung 19 Volleyballkarten für heute und morgen gelesen.
 22.12. 09:25 Zürich: fünf Nachtspiele und die drei vorab markierten NHL-Spiele
 separat auswerten. Keine zusätzlichen Scans, Backups oder Änderungen am Timer.
 

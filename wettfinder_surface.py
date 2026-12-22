@@ -169,6 +169,8 @@ class WettfinderCard:
     next_day_preview: bool = False
     result_probabilities: tuple[float, float, float] | None = None
     stakes: tuple[str, ...] = ()
+    # Only for model cards. None means an alternative, not an automatic lead.
+    volleyball_priority: int | None = None
 
     def __post_init__(self):
         object.__setattr__(self, 'selection_rank', validated_selection_rank(self.selection_rank))
@@ -604,6 +606,7 @@ def _volleyball_basis(game, fit, side: str) -> str:
 def build_volleyball_cards(selection, *, now: datetime) -> tuple[WettfinderCard, ...]:
     """Read-only alternatives from one validated best-of-five publication."""
     from volleyball_daily import LEAGUE_NAMES
+    from volleyball_model import lead_markets
 
     game, fit = selection.game, selection.forecast
     if now.utcoffset() is None or game.status != "NS" or not selection.observed_at <= now < game.kickoff:
@@ -612,6 +615,9 @@ def build_volleyball_cards(selection, *, now: datetime) -> tuple[WettfinderCard,
     if selection.observed_at.astimezone(_ZURICH_TZ).date() != today or (game.day - today).days not in (0, 1):
         return ()
     start = game.kickoff.isoformat()
+    priority = {market: i for i, market in enumerate(lead_markets(fit, selection.markets))}
+    if not priority:
+        return ()
     stakes = volleyball_stakes(selection)
     cards = []
     # The reader removed offers below the floor. Each line is binary: only
@@ -634,8 +640,9 @@ def build_volleyball_cards(selection, *, now: datetime) -> tuple[WettfinderCard,
             context_label="", detail="", analysis_basis=_volleyball_basis(game, fit, market.side), stakes=stakes,
             confirmed_tip=False, manual_quote_key=key, can_check_manual_quote=False, display_only=True,
             next_day_preview=game.day != today,
+            volleyball_priority=priority.get(market),
         ))
-    return tuple(sorted(cards, key=lambda card: -card.model_probability))
+    return tuple(sorted(cards, key=lambda card: (card.volleyball_priority != 0, -card.model_probability)))
 
 
 def build_wettfinder_card(
@@ -904,6 +911,12 @@ def _handball_line(card: WettfinderCard) -> bool:
             and card.market_key in _HANDBALL_LINES)
 
 
+def _with_volleyball_lead(cards):
+    """A slider must not promote a comparison-only line for a filtered game."""
+    eligible = {_fixture_identity(c) for c in cards if c.volleyball_priority is not None}
+    return [c for c in cards if not _volleyball_projection(c) or _fixture_identity(c) in eligible]
+
+
 def compose_wettfinder_catalog(
     cards: Iterable[WettfinderCard],
     *,
@@ -956,6 +969,7 @@ def compose_wettfinder_catalog(
         ordered = [card for card in original if _token(card.sport) == requested]
     if min_probability > 0:
         ordered = [card for card in ordered if meets_min_probability(card, min_probability)]
+        ordered = _with_volleyball_lead(ordered)
     featured = _select_featured(
         (card for card in ordered if _fixture_identity(card) not in comparison_events_without_anchor
          and (_fixture_identity(card) not in ranked_events or card.key in lead_keys)),
@@ -1030,7 +1044,12 @@ def best_wettfinder_by_market(
                 # forecast by the reader. Rank without creating a tip lead.
                 # Team totals for two different teams are not interchangeable.
                 slot = (_fixture_identity(card), card.market_key)
-                if slot not in projections or value > projections[slot].model_probability:
+                if _volleyball_projection(card) and card.market_key == "VOLLEYBALL_SET_HANDICAP":
+                    if card.volleyball_priority is None:
+                        continue
+                    if slot not in projections or card.volleyball_priority < projections[slot].volleyball_priority:
+                        projections[slot] = card
+                elif slot not in projections or value > projections[slot].model_probability:
                     projections[slot] = card
                 continue
             comparison_group = (card_family,)
@@ -1050,7 +1069,10 @@ def best_wettfinder_by_market(
     # Display-only selections have already been chosen by the producer and
     # intentionally carry no comparable revision in the betting catalog.
     selected_ids.update(id(card) for pool in candidates.values() for card in pool if card.display_only)
-    selected_ids.update(id(card) for card in projections.values())
+    selected = projections.values()
+    if family == _ALL_WETTFINDER_FAMILIES:
+        selected = _with_volleyball_lead(selected)
+    selected_ids.update(id(card) for card in selected)
     groups = _group_additional(card for card in cards if id(card) in selected_ids)
     visible_events = {group.fixture_identity for group in groups}
     anchors = tuple(card for card in catalog.event_leads if _fixture_identity(card) in visible_events)
@@ -1120,6 +1142,12 @@ def ordered_wettfinder_games(catalog, sort_mode=START_TIME):
         # A 1X2 display receipt must remain a 1X2 card, not a line-model result.
         if any(_handball_line(card) for card in cards):
             cards.sort(key=_handball_line)
+        if _volleyball_projection(cards[0]):
+            # Preserve the probability order of the remaining alternatives.
+            lead = min((c for c in cards if c.volleyball_priority is not None),
+                       key=lambda c: c.volleyball_priority, default=None)
+            if lead is not None:
+                cards = [lead, *(c for c in cards if c is not lead)]
         if original.visible_lead is not None:
             cards = ([card for card in cards if card.key == original.visible_lead.key]
                      + [card for card in cards if card.key != original.visible_lead.key])
