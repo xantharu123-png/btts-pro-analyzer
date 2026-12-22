@@ -1945,13 +1945,16 @@ class RiskBetStore:
         self,
         connection: sqlite3.Connection,
         candidate_id: str,
+        *,
+        verified_clocks: dict[str, str] | None = None,
     ) -> list[dict[str, object]]:
         revisions: list[dict[str, object]] = []
         rows = connection.execute(
             "SELECT * FROM candidates WHERE candidate_id=? ORDER BY snapshot_id",
             (candidate_id,),
         ).fetchall()
-        verified_runs: dict[str, Mapping[str, object]] = {}
+        if verified_clocks is None:
+            verified_clocks = {}
         for row in rows:
             candidate = self._verified_candidate_row(row)
             snapshot_row = connection.execute(
@@ -1982,12 +1985,11 @@ class RiskBetStore:
             prospective_run_ids: list[str] = []
             for membership in memberships:
                 run_id = str(membership["run_id"])
-                run_payload = verified_runs.get(run_id)
-                if run_payload is None:
+                if run_id not in verified_clocks:
                     run_payload = self._verified_run_payload(connection, run_id)
                     self._verified_frozen_memberships(connection, run_payload)
-                    verified_runs[run_id] = run_payload
-                if str(run_payload["completed_at"]) < str(candidate["starts_at"]):
+                    verified_clocks[run_id] = str(run_payload["completed_at"])
+                if verified_clocks[run_id] < str(candidate["starts_at"]):
                     prospective_run_ids.append(run_id)
             if not prospective_run_ids:
                 continue
@@ -2010,8 +2012,10 @@ class RiskBetStore:
         self,
         connection: sqlite3.Connection,
         candidate_id: str,
+        *,
+        verified_clocks: dict[str, str] | None = None,
     ) -> dict[str, object] | None:
-        revisions = self._settleable_revisions(connection, candidate_id)
+        revisions = self._settleable_revisions(connection, candidate_id, verified_clocks=verified_clocks)
         if not revisions:
             return None
         newest_time = max(revision["logical_time"] for revision in revisions)
@@ -2050,6 +2054,10 @@ class RiskBetStore:
         targets: list[dict[str, object]] = []
         ambiguous_count = 0
         with closing(self._connect()) as connection:
+            # One immutable SQLite view per read. Never reuse this proof for a write:
+            # append_terminal_settlement rechecks the newest revision independently.
+            connection.execute("BEGIN")
+            verified_clocks: dict[str, str] = {}
             candidate_ids = [
                 str(row["candidate_id"])
                 for row in connection.execute(
@@ -2070,6 +2078,7 @@ class RiskBetStore:
                     revision = self._newest_settleable_revision(
                         connection,
                         candidate_id,
+                        verified_clocks=verified_clocks,
                     )
                 except _AmbiguousSettleableRevisionError as exc:
                     if any(starts_at <= as_of_text for starts_at in exc.starts_at):
