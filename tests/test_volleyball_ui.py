@@ -31,7 +31,7 @@ def _page(monkeypatch, *games, sport="Volleyball", handball=(), filters=None, **
 
 @pytest.mark.parametrize(("p", "key"), [
     (.5, "total_sets:over:3.5"), (.54, "total_sets:over:3.5"),
-    (.40, "set_handicap:home:1.5"), (.64, "winner:home:None"),
+    (.40, "winner:away:None"), (.60, "winner:home:None"), (.64, "winner:home:None"),
     (.319, "set_handicap:away:-1.5"), (.86, "set_handicap:home:-2.5"),
 ])
 def test_profile_survives_grouping_and_market_comparison(p, key):
@@ -110,8 +110,10 @@ def test_group(monkeypatch):
     assert page.ui.expanders == [("Modellalternativen (7)", False)]
     assert [drawers for _, drawers in rows] == [[]] + [["Modellalternativen (7)"]] * 7
     lead = rows[0][0]
-    assert "VfB Friedrichshafen +1,5" in lead and "mindestens zwei Sätze" in lead
-    assert "52.5 %" in lead and "Satzchance" in lead and "40.0 %" in lead and "45.0 %" in lead
+    assert "Spielsieger" in lead and "Berlin Recycling Volleys" in lead
+    assert "68.3 %" in lead and "Satzchance" in lead and "60.0 %" in lead and "55.0 %" in lead
+    dog, = [text for text, _ in rows[1:] if "VfB Friedrichshafen +1,5" in text]
+    assert "52.5 %" in dog and "mindestens zwei Sätze" in dog and "40.0 %" in dog and "45.0 %" in dog
     assert "Berlin Recycling Volleys +2,5" not in lead and "93.6 %" in rows[1][0]
     assert "21" in lead and "19" in lead
     captions = " ".join(text for kind, text in page.ui.messages if kind == "caption")
@@ -125,7 +127,7 @@ def test_render_evidence_only_matches_the_actual_leading_model_card(monkeypatch)
     seen = []
     monkeypatch.setattr(volleyball_history, "mark_rendered", lambda cards, now: seen.extend(cards))
     _page(monkeypatch, _game())
-    assert len(seen) == 1 and "set_handicap:away:1.5" in seen[0].key
+    assert len(seen) == 1 and "winner:home:None" in seen[0].key
     _page(monkeypatch, _game(), sport="Tennis")
     _page(monkeypatch, _game(), filters={"wettfinder_volleyball_min_chance": 95})
     assert len(seen) == 1
@@ -161,6 +163,7 @@ def test_read_only_identity_no_quote_and_no_side_switch_after_floor():
     allowed = tuple(m for m in selection.markets if not (
         m.side == "home" and (m.kind == "winner" or m.line == 2.5)))
     cards = surface.build_volleyball_cards(replace(selection, markets=allowed), now=NOW)
+    assert cards[0].key.endswith("set_handicap:away:1.5")
     assert len(cards) == len({c.key for c in cards}) == 6
     assert all(c.provider_event_id == "712" and (c.home_team_id, c.away_team_id) == (17, 28)
                and c.scheduled_start == selection.game.kickoff.isoformat() for c in cards)
