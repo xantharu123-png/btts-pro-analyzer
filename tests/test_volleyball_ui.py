@@ -44,6 +44,32 @@ def test_profile_survives_grouping_and_market_comparison(p, key):
             assert surface.ordered_wettfinder_games(catalog, mode)[0].cards[0] == cards[0]
 
 
+@pytest.mark.parametrize("p", [.5, .54, .4, .36, .6, .64, .681, .81, .86])
+def test_calibrated_cards_preserve_lead_but_show_new_set_probabilities(p):
+    from volleyball_model import calibrate_sets
+
+    game = _game(p)
+    fit = calibrate_sets(game.forecast)
+    updated = replace(game, forecast=fit, markets=fit.markets[::-1])
+    before = surface.build_volleyball_cards(game, now=NOW)
+    after = surface.build_volleyball_cards(updated, now=NOW)
+    assert before[0].key == after[0].key
+    assert after[0].model_probability > .5
+    if before[0].market_key == "VOLLEYBALL_WINNER":
+        assert after[0].model_probability == before[0].model_probability
+    else:
+        assert after[0].model_probability != before[0].model_probability
+    for card in after:
+        assert card.model_probability == next(m.probability for m in fit.markets
+                                              if card.key.endswith(f":{m.kind}:{m.side}:{m.line}"))
+    if p == .64:
+        assert next(m.probability for m in fit.markets if m.side == "home" and m.line == -1.5) > .60
+        assert after[0].key.endswith("winner:home:None")
+        excluded = tuple(m for m in fit.markets if m.kind != "winner")
+        assert not any(c.key.endswith("set_handicap:home:-1.5") and c.volleyball_priority is not None
+                       for c in surface.build_volleyball_cards(replace(updated, markets=excluded), now=NOW))
+
+
 def test_no_favorite_plus_or_reversed_sides_when_lines_are_missing():
     game = _game(.319)
     without_minus = replace(game, markets=tuple(m for m in game.markets if m.line != -1.5))

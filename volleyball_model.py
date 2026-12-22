@@ -2,7 +2,7 @@
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
@@ -17,6 +17,8 @@ _WINDOW_DAYS = 365
 _HALF_LIFE_DAYS = 180
 _TEAM_RIDGE = 2.0
 _HOME_RIDGE = 4.0
+# Fit on 2022/23 alone. See docs/audits/2026-12-22-volleyball-feste-maerkte.md.
+_SWEEP_FACTOR = 2.1559687233433844
 
 
 @dataclass(frozen=True)
@@ -165,7 +167,10 @@ def scorelines(p: float) -> dict[tuple[int, int], float]:
 
 
 def set_markets(p: float) -> tuple[Market, ...]:
-    scores = scorelines(p)
+    return _markets(p, scorelines(p))
+
+
+def _markets(p, scores):
     markets = []
     for side, prob in (("home", p), ("away", 1 - p)):
         # Handicap belongs to the named side: +1.5 covers a 2:3 loss.
@@ -182,21 +187,50 @@ def set_markets(p: float) -> tuple[Market, ...]:
     return tuple(markets)
 
 
+def calibrate_sets(fit: Forecast) -> Forecast:
+    """Reallocate 3:0 vs 3:2 within each winner, preserving 3:1 and win probabilities."""
+    p = fit.home_set_probability
+    scores = scorelines(p)
+    for sweep, fifth, loss in (((3, 0), (3, 2), 1 - p), ((0, 3), (2, 3), p)):
+        mass = scores[sweep] + scores[fifth]
+        # Conditional on these two outcomes the old weights are 1 : 6*loss².
+        ratio = 6 * loss**2
+        scores[sweep] = mass * (_SWEEP_FACTOR / (_SWEEP_FACTOR + ratio))
+        scores[fifth] = mass * (ratio / (_SWEEP_FACTOR + ratio))
+    # Preserve exact winner probabilities (including at the 60% boundary)
+    # and the original ordering; never bind a line by array position.
+    updated = {(m.kind, m.side, m.line): m for m in _markets(p, scores)}
+    markets = tuple(m if m.kind in ("winner", "first_set") else updated[m.kind, m.side, m.line]
+                    for m in fit.markets)
+    return replace(fit, scorelines=scores, markets=markets)
+
+
 _PROFILE_THRESHOLD = .60
 
 
 def lead_markets(fit: Forecast, available: Iterable[Market]) -> tuple[Market, ...]:
+    """Keep the #232 profile fixed; show only available, still-majority calibrated lines."""
+    if {m.side for m in fit.markets if m.kind == "winner"} != {"home", "away"}:
+        return ()
+    profile = set_markets(fit.home_set_probability)
+    eligible = {(m.kind, m.side, m.line): m for m in available
+                if .5 < m.probability <= 1 and m in fit.markets}
+    return tuple(eligible[key] for m in profile_order(profile)
+                 if (key := (m.kind, m.side, m.line)) in eligible)
+
+
+def profile_order(markets: tuple[Market, ...]) -> tuple[Market, ...]:
     """Rank model leads by matchup, never by price or by the easiest superset.
 
     The complete distribution determines the favourite even when a winner
     was removed by the price floor. Only surviving majority lines can lead.
     """
-    winners = {m.side: m.probability for m in fit.markets if m.kind == "winner"}
+    winners = {m.side: m.probability for m in markets if m.kind == "winner"}
     if set(winners) != {"home", "away"}:
         return ()
     favorite = max(winners, key=winners.get)
     other = "away" if favorite == "home" else "home"
-    eligible = {(m.kind, m.side, m.line): m for m in available if .5 < m.probability <= 1}
+    eligible = {(m.kind, m.side, m.line): m for m in markets if .5 < m.probability <= 1}
     if winners[favorite] < _PROFILE_THRESHOLD:
         return tuple(sorted((m for m in eligible.values() if m.kind == "total_sets"),
                             key=lambda m: (-m.probability, m.line)))
