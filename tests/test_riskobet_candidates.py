@@ -193,6 +193,25 @@ def test_football_selects_at_most_two_before_normal_gates_and_support_is_reprodu
     ]
 
 
+@pytest.mark.parametrize("side,dc", [("HOME", "DC_1X"), ("AWAY", "DC_X2")])
+def test_riskobet_ranks_the_whole_pool_before_limiting_without_market_bonus(side, dc):
+    other = "AWAY" if side == "HOME" else "HOME"
+    pool = [football_candidate(k, p) for k, p in (
+        ("RESULT_" + other, .48), ("RESULT_" + side, .28), ("RESULT_DRAW", .24),
+        (dc, .52), (side + "_OVER_1_5", .38), (side + "_OVER_0_5", .69))]
+    for row in pool:
+        row.league_id = 204
+    for rows in (pool, list(reversed(pool))):
+        assert [r.market_key for r in select_football_risk_sources(rows)] == [side + "_OVER_0_5", dc]
+        bundle, = adapt_football_candidates(rows, modeled_at=MODELED_AT)
+        assert [(r.selection_key, r.model_probability) for r in bundle.candidates] == [
+            (side.lower(), .69), (side.lower() + "_or_draw", .52)]
+        assert {r.policy_version for r in bundle.candidates} == {"riskobet-football-probability-v4"}
+    # Without a genuine one-goal factor the result is still not boosted.
+    pool[-1].expected_home_goals = pool[-1].expected_away_goals = .75
+    assert [r.market_key for r in select_football_risk_sources(pool)] == [dc, side + "_OVER_1_5"]
+
+
 def test_football_quote_fields_do_not_change_selection_ranking_or_snapshot():
     first = football_pool()
     second = football_pool()
@@ -371,7 +390,14 @@ def test_football_context_state_uses_completeness_and_75_minute_ttl(
         modeled_at=MODELED_AT,
     )
     assert {candidate.context_state for candidate in result.candidates} == {expected}
-    for factor in result.snapshot.factors[1:]:
+    model, *context, comparison = result.snapshot.factors
+    assert model.factor_key == "football_fixture_id:77"
+    assert comparison.factor_key == "football_selection_pair_v1"
+    assert comparison.role is FactorRole.DISPLAY_ONLY and comparison.fresh_until == KICKOFF
+    assert {f.factor_key for f in context} == {
+        key for i in range(2) for key in (f"football_highlight_context_checks_{i}",
+            *(f"football_context_{i}_{axis}" for axis in ("h2h", "injuries", "weather", "lineups")))}
+    for factor in context:
         assert factor.fresh_until <= MODELED_AT - checked_delta + FOOTBALL_CONTEXT_TTL
 
 

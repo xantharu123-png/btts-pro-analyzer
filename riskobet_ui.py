@@ -586,6 +586,7 @@ def _render_detail(
     snapshot: EventModelSnapshot,
     *,
     show_goal_history: bool = True,
+    inline_analysis: bool = False,
 ) -> None:
     suffix = _widget_suffix(candidate)
     detail_key = f"riskobet-detail-{suffix}"
@@ -653,7 +654,10 @@ def _render_detail(
         details.extend(detail for detail in visible_context if detail)
         # Do not offer an empty analysis drawer after method-only factors were
         # removed. Real observations/results remain in the retained detail rows.
-        if details:
+        if inline_analysis:
+            for detail in dict.fromkeys(details):
+                st.write(detail)
+        elif details:
             with st.expander("Analyse anzeigen", expanded=False, key=detail_key):
                 for detail in dict.fromkeys(details):
                     st.write(detail)
@@ -678,18 +682,23 @@ def _render_ordered_scenarios(catalog, candidate_by_id, snapshots, sort_mode):
     pages = (len(events) + page_size - 1) // page_size
     page = st.selectbox("Spiele – Seite", range(1, pages + 1), key=f"riskobet-page-{len(events)}") if pages > 1 else 1
     offset = (page - 1) * page_size
-    visible_events = set(events[offset:offset + page_size])
-    visible = tuple(card for card in cards if (card.sport_key, card.event_key) in visible_events)
+    groups = {event: [] for event in events[offset:offset + page_size]}
+    for card in cards:
+        event = (card.sport_key, card.event_key)
+        if event in groups:
+            groups[event].append(card)
+    visible = tuple(groups.values())
     if pages > 1:
         st.caption(f"{offset + 1}–{min(offset + page_size, len(events))} von {len(events)} Spielen")
     featured = {card.candidate_id: i for i, card in enumerate(catalog.featured)}
     additional = {card.candidate_id: i for i, card in enumerate(catalog.additional)}
-    shown_goal_events = set()
     with st.container(key="riskobet_featured_grid"):
-        # Row-oriented columns keep DOM and mobile order identical.
+        # Page and lay out entire fixtures. The order helper already puts the
+        # highest eligible probability first within each coherent fixture.
         for row_start in range(0, len(visible), 2):
             columns = st.columns(2)
-            for position, card in enumerate(visible[row_start:row_start+2]):
+            for position, group in enumerate(visible[row_start:row_start + 2]):
+                card, *others = group
                 candidate = candidate_by_id[card.candidate_id]
                 is_featured = card.candidate_id in featured
                 key = (f"riskobet_featured_card_{featured[card.candidate_id]}" if is_featured
@@ -697,10 +706,16 @@ def _render_ordered_scenarios(catalog, candidate_by_id, snapshots, sort_mode):
                 with columns[position], st.container(key=key):
                     renderer = render_riskobet_card_html if is_featured else render_riskobet_compact_row_html
                     st.markdown(renderer(card, show_price=False), unsafe_allow_html=True)
-                    event = (card.sport_key, card.event_key)
-                    _render_detail(candidate, snapshots[candidate.snapshot_id],
-                        show_goal_history=event not in shown_goal_events)
-                    shown_goal_events.add(event)
+                    _render_detail(candidate, snapshots[candidate.snapshot_id])
+                    if others:
+                        with st.expander(f"Weitere Tipps ({len(others)})", expanded=False,
+                                         key=f"riskobet-more-{_widget_suffix(candidate)}"):
+                            for other in others:
+                                alternative = candidate_by_id[other.candidate_id]
+                                st.markdown(render_riskobet_compact_row_html(other, show_price=False),
+                                            unsafe_allow_html=True)
+                                _render_detail(alternative, snapshots[alternative.snapshot_id],
+                                               show_goal_history=False, inline_analysis=True)
 
 
 def render_riskobet(

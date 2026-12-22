@@ -4,15 +4,22 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 22.12.2026 – codex/risikobet-wochencheck-20261222
+## Stand: 22.12.2026 – codex/risikobet-auswahl-20261222
 
-Basis 37b9d54 (#233). [RisikoBet und historischer Fußballvergleich](docs/audits/2026-12-22-risikobet-heimvorteil.md).
-RisikoBet: zuerst lokale Ergebnisbelege, insbesondere gesicherte FT aus dem
-regulären Fußballlauf. 40 externe Ereignisse weiterhin Obergrenze. Prüfungen
-der Laufzugehörigkeit nur im selben Lesestand teilen. Auf dem VPS ohne
-Buchungen: 618 Fußballmärkte aus 316 Spielen zuordenbar. Erster Nachweis
-nach dem nächsten regulären 03:35-Lauf: echte neue Terminalzeilen,
-Quellenfehler und Restbestand prüfen. Keine Extrascans oder Backups.
+Basis 0f37c74 (#234, live verifiziert). [RisikoBet-Auswahl und türkische 1. Lig](docs/audits/2026-12-22-risikobet-auswahl.md),
+[Rückblick 618 Märkte](docs/audits/2026-12-22-risikobet-618.md).
+Fußball v4: keine Marktgewichte vor den zwei Plätzen. Eine offene Karte
+je Spiel, Alternativen geschlossen. Nur im internen Vergleich bleiben die
+alten Gewichte. Liga 204: 0/15 beim offenen Restbestand, 8/37 im
+erweiterten Vergleich. Keine Ligasperre und keine Modell- oder Preisänderung.
+951 gezielte Tests gate, 597 floor; 17 bereits auf #234 reproduzierbare
+Fehler im zusätzlichen floor-Quotentest separat klären.
+
+Nach dem regulären 03:35-Lauf: riskobet_selection_latest.json, erste v4-Paare,
+Abdeckung und tatsächlich sichtbare Spiele getrennt prüfen. Dann nach FT
+beide Arme abgleichen. [Abrechnung #234](docs/audits/2026-12-22-risikobet-heimvorteil.md):
+neue Terminalzeilen und verbleibende offene Zuordnungen für 316 Spiele prüfen.
+Keine Extrascans, Backups oder Neuberechnung alter Spieltage.
 
 897 Ligaspiele: geringeres Heimgewicht bei 1X und 1X2 in allen drei
 Zeitfenstern schlechter. Keine Modelländerung, keine 1X-Sperre. Fußball

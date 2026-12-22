@@ -2755,6 +2755,15 @@ def _publish_football_form_comparison(state_path, pairs, *, recorded_at):
                           json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
     except Exception as exc:
         logging.getLogger(__name__).warning("Football form comparison unavailable: %s", type(exc).__name__)
+    try:
+        from riskobet_selection_comparison import report as compare_riskobet
+        from runtime_paths import atomic_write_text
+
+        if path.with_name("riskobet.db").is_file():
+            atomic_write_text(path.with_name("riskobet_selection_latest.json"),
+                              json.dumps(compare_riskobet(path.parent, recorded_at), allow_nan=False) + "\n")
+    except Exception as exc:
+        logging.getLogger(__name__).warning("RisikoBet selection comparison unavailable: %s", type(exc).__name__)
 
 
 def _default_football_context_refresh(
