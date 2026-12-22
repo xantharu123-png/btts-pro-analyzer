@@ -213,6 +213,23 @@ def test_summary_separates_admin_coverage_diagnostics_from_operational_failures(
     assert summary.to_dict()["operational_error_count"] == expected
 
 
+def test_frozen_membership_verification_is_shared_only_inside_one_read(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    _published_run(store, markets=(("result_90_minutes", "away"), ("draw_90_minutes", "draw")))
+    verify = store._verified_frozen_memberships
+    checked = []
+
+    def count(conn, payload):
+        checked.append((payload["run_id"], conn.in_transaction))
+        return verify(conn, payload)
+
+    monkeypatch.setattr(store, "_verified_frozen_memberships", count)
+    for expected in (1, 2):
+        targets, ambiguous = store.load_due_settlement_targets_with_issues(as_of=NOW)
+        assert len(targets) == 2 and ambiguous == 0
+        assert len(checked) == expected and all(active for _, active in checked)
+
+
 def test_two_markets_use_one_event_call_and_publish_terminal_results(tmp_path: Path):
     store = _store(tmp_path)
     run = _published_run(
@@ -756,6 +773,139 @@ def test_bounded_result_poll_rotates_across_all_open_events(tmp_path: Path):
         assert summary.unresolved_candidates == 3
 
     assert len(set(seen)) == 3
+
+
+def _local_final(directory, fixture=77, *, away_id=13, away_name="Underdog", start=START,
+                 observation=NOW - timedelta(minutes=5)):
+    import forecast_evidence as evidence
+    from football_form_comparison import append_pairs, settle_pairs
+    from unittest.mock import patch
+
+    pair = dict(fixture_id=fixture, league_id=61, home_id=12, away_id=13,
+                kickoff=start.isoformat(), captured_at=MODELED.isoformat(), model_version="test",
+                model_scope="same_competition", with_form=(.5, .3, .2), without_form=(.5, .3, .2))
+    path = directory / "football_form_comparison.db"
+    assert append_pairs(path, [pair], recorded_at=MODELED)["inserted"] == 1
+    final = dict(fixture=dict(id=fixture, date=start.isoformat(), status=dict(short="FT")),
+                 league=dict(id=61), teams=dict(home=dict(id=12), away=dict(id=13)),
+                 goals=dict(home=1, away=2))
+    assert settle_pairs(path, final, observed_at=observation)["settled"] == 1
+    row = dict(candidate_id=f"{fixture}:BTTS_YES", fixture_id=fixture, event_identity=f"football:{fixture}",
+               sport="football", source="football_challenge", market_key="BTTS_YES", selection="Ja",
+               scheduled_start=start.isoformat(), probability=.55, minimum_odds=2.5, policy_version="p1",
+               home_id=12, away_id=away_id, home_team="Favorite", away_team=away_name,
+               modeled_at=MODELED.isoformat(), input_cutoff_at=(MODELED-timedelta(minutes=5)).isoformat())
+    with patch.object(evidence, "_now", return_value=MODELED):
+        evidence.record_forecast_run(dict(generated_at=MODELED.isoformat(),
+            selection_policy_version="p1", model_candidates=[row]), directory / "forecast_evidence.db", "test")
+
+
+def test_local_ft_settles_backlog_outside_request_limit_once(tmp_path):
+    store = _store(tmp_path)
+    for fixture in (77, 78, 79):
+        _published_run(store, provider_id=str(fixture),
+                       markets=(("result_90_minutes", "away"), ("draw_90_minutes", "draw")))
+        _local_final(tmp_path, fixture)
+    calls = []
+    provider = type("Offline", (), {"details_by_fixture": lambda self, ids: calls.append(ids) or {}})()
+    report = run_riskobet_settlements(store=store, now=NOW, football_provider=provider, max_events_per_sport=1)
+    assert report.terminal_settlements == 6 and report.unresolved_candidates == 0
+    assert calls == [] and not report.errors
+    assert sorted(r[1] for r in _terminal_rows(store)) == ["LOST"] * 3 + ["WON"] * 3
+    for _, _, detail in _terminal_rows(store):
+        assert json.loads(detail)["context"]["source_result_id"].endswith(":FT:form_pairs")
+    assert run_riskobet_settlements(store=store, now=NOW, football_provider=provider).due_candidates == 0
+
+
+@pytest.mark.parametrize("change", [
+    {"away_id": 99}, {"away_name": "Replacement"}, {"start": START - timedelta(minutes=1)},
+    {"observation": NOW + timedelta(minutes=1)}, {"fixture": 78},
+])
+def test_local_ft_unproven_cannot_grade_or_suppress_regular_lookup(tmp_path, change):
+    store = _store(tmp_path)
+    _published_run(store)
+    _local_final(tmp_path, **change)
+    calls = []
+    provider = type("Offline", (), {"details_by_fixture": lambda self, ids: calls.append(ids) or {}})()
+    report = run_riskobet_settlements(store=store, now=NOW, football_provider=provider)
+    assert calls == [[77]] and report.unresolved_candidates == 1 and not _terminal_rows(store)
+
+
+def test_local_final_survives_provider_outage_with_original_network_cap(tmp_path):
+    store = _store(tmp_path)
+    for fixture in (77, 78, 79):
+        _published_run(store, provider_id=str(fixture))
+    _local_final(tmp_path)
+    calls = []
+
+    class Broken:
+        def details_by_fixture(self, ids):
+            calls.append(ids)
+            raise OSError("unavailable")
+
+    report = run_riskobet_settlements(store=store, now=NOW, football_provider=Broken(), max_events_per_sport=1)
+    assert calls in ([[78]], [[79]])
+    assert report.terminal_settlements == 1 and report.unresolved_candidates == 2
+    assert report.due_events == 2 and report.operational_error_count == 1
+    assert "football:event_limit_reached" in report.errors
+
+
+def test_unrequested_provider_rows_cannot_displace_local_or_grade_deferred(tmp_path, monkeypatch):
+    import riskobet_settlement_automation as automation
+
+    store = _store(tmp_path)
+    for fixture in (77, 78, 79):
+        _published_run(store, provider_id=str(fixture))
+    _local_final(tmp_path)
+
+    def extra_rows(requests, now):
+        assert len(requests) == 1
+        return tuple(ObservedResult(
+            "football", stable_event_key("football", "api-football", str(fixture)),
+            now, FootballResult(EventStatus.FINAL, 1, 1), "native",
+        ) for fixture in (77, 78, 79))
+
+    monkeypatch.setattr(automation, "_default_loader", lambda *args, **kwargs: extra_rows)
+    report = run_riskobet_settlements(store=store, now=NOW, max_events_per_sport=1)
+    assert report.terminal_settlements == 2 and report.unresolved_candidates == 1
+    assert "football:duplicate_event_result" not in report.errors
+    assert any(":FT:form_pairs" in r[2] for r in _terminal_rows(store))
+
+
+def test_tampered_forecast_cannot_prove_a_local_result(tmp_path, monkeypatch):
+    import riskobet_local_results as archive
+    from selection_performance import _forecast
+
+    store = _store(tmp_path)
+    _published_run(store)
+    _local_final(tmp_path)
+    def corrupted_read(row, run):
+        return _forecast(dict(row, payload_json="{}"), run)
+
+    monkeypatch.setattr(archive, "_forecast", corrupted_read)
+    stub = type("Empty", (), {"details_by_fixture": lambda self, ids: {}})()
+    report = run_riskobet_settlements(store=store, now=NOW, football_provider=stub)
+    assert "football:local_results_invalid" in report.errors and report.unresolved_candidates == 1
+    assert not _terminal_rows(store)
+
+
+@pytest.mark.parametrize("sport", ["tennis", "esports"])
+def test_local_shadow_readers_can_examine_more_than_network_limit(tmp_path, sport, monkeypatch):
+    import riskobet_settlement_automation as automation
+
+    store = _store(tmp_path)
+    for fixture in ("77", "78", "79"):
+        _published_run(store, provider_id=fixture, provider="pandascore" if sport == "esports"
+                       else "tennis-shadow", sport=sport,
+                       markets=(("series_winner" if sport == "esports" else "match_winner", "home"),))
+    counts = []
+    def local(requests, now):
+        counts.append(len(requests))
+        return ResultLoadBatch()
+
+    monkeypatch.setattr(automation, f"{sport}_result_loader", lambda path: local)
+    report = run_riskobet_settlements(store=store, now=NOW, max_events_per_sport=1)
+    assert counts == [3] and report.unresolved_candidates == 3
 
 
 def test_provider_error_is_isolated_and_secret_text_is_not_exposed(tmp_path: Path):

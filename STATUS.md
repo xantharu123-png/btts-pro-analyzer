@@ -4,7 +4,23 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 22.12.2026 – codex/volleyball-satzverteilung-20261222
+## Stand: 22.12.2026 – codex/risikobet-wochencheck-20261222
+
+Basis 37b9d54 (#233). [RisikoBet und historischer Fußballvergleich](docs/audits/2026-12-22-risikobet-heimvorteil.md).
+RisikoBet: zuerst lokale Ergebnisbelege, insbesondere gesicherte FT aus dem
+regulären Fußballlauf. 40 externe Ereignisse weiterhin Obergrenze. Prüfungen
+der Laufzugehörigkeit nur im selben Lesestand teilen. Auf dem VPS ohne
+Buchungen: 618 Fußballmärkte aus 316 Spielen zuordenbar. Erster Nachweis
+nach dem nächsten regulären 03:35-Lauf: echte neue Terminalzeilen,
+Quellenfehler und Restbestand prüfen. Keine Extrascans oder Backups.
+
+897 Ligaspiele: geringeres Heimgewicht bei 1X und 1X2 in allen drei
+Zeitfenstern schlechter. Keine Modelländerung, keine 1X-Sperre. Fußball
+ab 80 % weiter grün. Bestehende NHL-Studie nach Tag 2/7 fortführen:
+beide Kriterien dieselben 4/8, nur neue 06-Uhr-Fenster zählen. Nächste
+Prüfung nach dem regulären 09:15-Lauf am 23.12. Keine zweite Aufgabe.
+
+### Weiterhin offen aus dem Volleyball-Release
 
 Basis c6fa298 (#232). [Volleyball: Satzverteilung bei festem Markt](docs/audits/2026-12-22-volleyball-feste-maerkte.md).
 Neue Tagesdateien v2: korrigierte 3:0- und 3:2-Chance, unverändertes
@@ -26,11 +42,11 @@ bleiben getrennt; nicht Teil dieses Releases.
 [Live, Volleyball und Nachtlauf](docs/audits/2026-12-21-live-volleyball-nachtlauf.md).
 Seit dem letzten Detail am 12.12. 22:01 keine Live-Abrufe. Nur beim echten
 Öffnen prüfen; kein Hintergrundscan. Archivfehler melden den Fehlertyp.
-Volleyball: Saisonzugriff noch unbestätigt, je Liga Abrufschritte getrennt.
+Volleyball: sechs Spielpläne am 22.12. im Archiv, v2-Nachweis noch offen.
 Nachtlauf: Basketball-Fehler zwischen US-Spieltag, Vorschau und Ergebnisplatz
 getrennt. Nach veralteter Antwort aktueller US-Tag ohne Datumsparameter,
-unverändert höchstens vier reguläre Abrufe. Ab 22.12. 03:35 Uhr Zürich
-Zugriff, NBA-Zeitstempel und Exit am echten Lauf prüfen.
+unverändert höchstens vier reguläre Abrufe. Am 22.12. laut Morgenprüfung
+vier erfolgreiche Abrufe, darunter sieben Endstände im vierten Abruf.
 
 [Handball-Linien und Rolltest](docs/audits/2026-12-21-handball-linien.md).
 Handicap und Teamtore als Modellalternativen in allen fünf Ligen. Unverändertes 1X2.

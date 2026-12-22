@@ -330,6 +330,7 @@ def _requests_by_sport(
     *,
     max_events_per_sport: int,
     now: datetime,
+    local_sports: frozenset[str] = frozenset(),
 ) -> tuple[
     dict[str, tuple[SettlementRequest, ...]],
     dict[tuple[str, str], tuple[_DueCandidate, ...]],
@@ -361,12 +362,13 @@ def _requests_by_sport(
     requests: dict[str, list[SettlementRequest]] = {}
     rotation_slot = int(now.timestamp()) // SETTLEMENT_ROTATION_SECONDS
     for sport, eligible in sorted(eligible_by_sport.items()):
-        if len(eligible) > max_events_per_sport:
+        limit = MAX_SHADOW_ROWS_PER_SOURCE if sport in local_sports else max_events_per_sport
+        if len(eligible) > limit:
             errors.append(_safe_issue(sport, "event_limit_reached"))
-            start = (rotation_slot * max_events_per_sport) % len(eligible)
+            start = (rotation_slot * limit) % len(eligible)
             eligible = [
                 eligible[(start + offset) % len(eligible)]
-                for offset in range(max_events_per_sport)
+                for offset in range(limit)
             ]
         for event_key, items in eligible:
             snapshot = items[0].snapshot
@@ -1258,6 +1260,34 @@ def _default_loader(
     return None
 
 
+def _local_ft(directory, requests, now, errors):
+    from riskobet_local_results import verified_football_finals
+    from runtime_paths import RuntimeArtifactTrustError
+
+    eligible = {}
+    for request in requests:
+        fixture = _football_fixture_id(request)
+        if (fixture and fixture < 2**63 and not request.requires_native_identity
+                and stable_event_key("football", "api-football", str(fixture)) == request.event_key):
+            eligible[fixture] = request
+    try:
+        results, invalid = verified_football_finals(
+            directory, {k: (r.starts_at, r.event_label) for k, r in eligible.items()}, now
+        )
+    except (OSError, sqlite3.Error, ValueError, RuntimeArtifactTrustError):
+        errors.append("football:local_results_unavailable")
+        return {}
+    if invalid:
+        errors.append("football:local_results_invalid")
+    return {
+        eligible[k].event_key: ObservedResult(
+            "football", eligible[k].event_key, observed, FootballResult(EventStatus.FINAL, home, away),
+            f"api-football:fixture:{k}:FT:form_pairs",
+        )
+        for k, (home, away, observed) in results.items()
+    }
+
+
 def run_riskobet_settlements(
     *,
     store: RiskBetStore | None = None,
@@ -1313,10 +1343,12 @@ def run_riskobet_settlements(
     due, errors = _due_candidates(run, now=observed_now)
     if ambiguous_candidates:
         errors.append("automation:ambiguous_settlement_revisions")
+    overrides = dict(result_loaders or {})
     requests, candidates_by_event, request_errors = _requests_by_sport(
         due,
         max_events_per_sport=max_events_per_sport,
         now=observed_now,
+        local_sports=frozenset({"football", "esports", "tennis"} - overrides.keys()),
     )
     errors.extend(request_errors)
     inserted = 0
@@ -1327,49 +1359,50 @@ def run_riskobet_settlements(
     )
     unresolved = len(due) - queried_candidates + ambiguous_candidates
     checked: list[str] = []
-    overrides = dict(result_loaders or {})
+    deferred_events = 0
     for sport in sorted(requests):
         sport_requests = requests[sport]
         if not sport_requests:
             continue
         loader = overrides.get(sport)
-        if loader is None:
-            loader = _default_loader(
-                sport,
-                config=config,
-                football_provider=football_provider,
-                tennis_db_path=tennis_db_path,
-                esports_db_path=esports_db_path,
-            )
-        if loader is None:
-            errors.append(_safe_issue(sport, "result_source_unconfigured"))
-            unresolved += sum(
-                len(candidates_by_event[(sport, request.event_key)])
-                for request in sport_requests
-            )
-            continue
-        checked.append(sport)
-        try:
-            batch = _normalize_batch(loader(sport_requests, observed_now))
-        except Exception as exc:
-            errors.append(_safe_issue(sport, f"result_source_failed_{type(exc).__name__}"))
-            unresolved += sum(
-                len(candidates_by_event[(sport, request.event_key)])
-                for request in sport_requests
-            )
-            continue
+        cached = {}
+        remaining = sport_requests
+        if sport == "football" and loader is None:
+            cached = _local_ft(resolved_store.db_path.parent, sport_requests, observed_now, errors)
+            remaining = tuple(r for r in sport_requests if r.event_key not in cached)
+            if len(remaining) > max_events_per_sport:
+                errors.append("football:event_limit_reached")
+                deferred_events += len(remaining) - max_events_per_sport
+                slot = int(observed_now.timestamp()) // SETTLEMENT_ROTATION_SECONDS
+                start = slot * max_events_per_sport % len(remaining)
+                remaining = (remaining[start:] + remaining[:start])[:max_events_per_sport]
+        batch = ResultLoadBatch()
+        if remaining:
+            try:
+                if loader is None:
+                    loader = _default_loader(
+                        sport, config=config, football_provider=football_provider,
+                        tennis_db_path=tennis_db_path, esports_db_path=esports_db_path,
+                    )
+                if loader is None:
+                    errors.append(_safe_issue(sport, "result_source_unconfigured"))
+                else:
+                    batch = _normalize_batch(loader(remaining, observed_now))
+            except Exception as exc:
+                errors.append(_safe_issue(sport, f"result_source_failed_{type(exc).__name__}"))
+        if cached or loader is not None:
+            checked.append(sport)
+        requested_from_loader = {request.event_key for request in remaining}
         for issue in batch.issues:
-            if isinstance(issue, ResultIssue) and issue.event_key in {
-                request.event_key for request in sport_requests
-            }:
+            if isinstance(issue, ResultIssue) and issue.event_key in requested_from_loader:
                 errors.append(_safe_issue(sport, issue.code))
-        results_by_event: dict[str, ObservedResult] = {}
+        results_by_event: dict[str, ObservedResult] = dict(cached)
         ambiguous_events: set[str] = set()
         for observation in batch.results:
             if not isinstance(observation, ObservedResult):
                 errors.append(_safe_issue(sport, "result_payload_invalid"))
                 continue
-            if observation.event_key in ambiguous_events:
+            if observation.event_key not in requested_from_loader or observation.event_key in ambiguous_events:
                 continue
             if observation.event_key in results_by_event:
                 errors.append(_safe_issue(sport, "duplicate_event_result"))
@@ -1476,6 +1509,7 @@ def run_riskobet_settlements(
                     raise
                 except Exception as exc:
                     errors.append(_safe_issue(sport, f"settlement_write_failed_{type(exc).__name__}"))
+                    unresolved += 1
                     continue
                 inserted += int(was_inserted)
     published = False
@@ -1489,7 +1523,7 @@ def run_riskobet_settlements(
     return SettlementAutomationSummary(
         run_id=run_id,
         due_candidates=len(due) + ambiguous_candidates,
-        due_events=sum(len(items) for items in requests.values()),
+        due_events=sum(len(items) for items in requests.values()) - deferred_events,
         checked_sports=tuple(checked),
         terminal_settlements=inserted,
         unresolved_candidates=unresolved,
