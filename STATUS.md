@@ -4,14 +4,15 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 22.12.2026 – codex/volleyball-auswahl-20261222
+## Stand: 22.12.2026 – codex/volleyball-favorit-20261222
 
-Basis: GitHub main und VPS aa133e7 (#230).
-[Volleyball-Auswahl und historischer Vergleich](docs/audits/2026-12-22-volleyball-auswahl.md).
-Spielprofil statt Favorit +2,5 als Standard. 381 Tests pro Preisregel.
-Keine Modell- oder Preisänderung. Bestehende Belege nicht umschreiben.
+Basis: GitHub main und VPS 5952d4a (#231).
+[Volleyball: Favoritensieg vor Außenseiter +1,5](docs/audits/2026-12-22-volleyball-favorit.md).
+Auf denselben 424 Spielen 275 statt 209 Treffer. Nur die Reihenfolge
+ändert sich. Unveränderte Schätzungen und Preisregel, keine historischen
+Quoten. 384 Tests pro Preisregel. Bestehende Belege nicht umschreiben.
 Nach dem nächsten regulären Tageslauf prüfen, ob die neuen Hauptmärkte
-und echten Anzeigen übereinstimmen. Außenseiter +1,5 separat beobachten.
+und echten Anzeigen übereinstimmen. Sieger gegen +1,5 auf neuen Tagen prüfen.
 Lokale Preisdiagnose und Handball-Arbeit im Worktree sportvergleich-20261222
 bleiben getrennt; nicht Teil dieses Releases.
 [Live, Volleyball und Nachtlauf](docs/audits/2026-12-21-live-volleyball-nachtlauf.md).

@@ -203,8 +203,10 @@ def lead_markets(fit: Forecast, available: Iterable[Market]) -> tuple[Market, ..
     order = (
         ("set_handicap", favorite, -2.5),
         ("set_handicap", favorite, -1.5),
-        ("set_handicap", other, 1.5),
+        # On the same matches the outright win beat underdog +1.5 in both
+        # archived seasons. Keep the handicap available for comparisons.
         ("winner", favorite, None),
+        ("set_handicap", other, 1.5),
         ("set_handicap", other, 2.5),
     )
     return tuple(eligible[key] for key in order if key in eligible

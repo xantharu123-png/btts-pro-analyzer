@@ -38,6 +38,22 @@ def history():
     return [parse_game(raw(*row, game_id=i)) for i, row in enumerate(rows, start=1)]
 
 
+@pytest.mark.parametrize("p", [.4, .6])
+def test_previous_plus_cohort_and_paired_settlement(p):
+    from scripts.volleyball_lead_replay import plus_pair
+    from volleyball_history import _won
+
+    assert plus_pair(set_markets(.5)) is None
+    assert plus_pair(set_markets(.64)) is None
+    dog, winner = plus_pair(set_markets(p)[::-1])
+    assert winner.side == ("home" if p > .5 else "away") and dog.side != winner.side
+    for a, b in scorelines(p):
+        game = parse_game(raw(wins=a, losses=b))
+        fav, other = (a, b) if p > .5 else (b, a)
+        assert _won(game, dog.kind, dog.side, dog.line) == (other >= 2)
+        assert _won(game, winner.kind, winner.side, winner.line) == (fav == 3)
+
+
 def test_set_lines():
     assert scorelines(0.5) == {
         (3, 0): 0.125, (3, 1): 0.1875, (3, 2): 0.1875,
