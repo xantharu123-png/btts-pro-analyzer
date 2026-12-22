@@ -196,6 +196,9 @@ jobs:
           tests/test_wettfinder_market_view.py
           tests/test_wettfinder_min_chance.py
           tests/test_handball_wettfinder_ui.py
+          tests/test_volleyball_model.py
+          tests/test_volleyball_daily.py
+          tests/test_volleyball_ui.py
           tests/test_wettfinder_statistical_leads.py
           tests/test_wettfinder_risikobet_rows.py
           tests/test_wettfinder_main_receipt_roundtrip.py

@@ -4,7 +4,7 @@ import json
 from zoneinfo import ZoneInfo
 
 from runtime_paths import atomic_write_text
-from volleyball_model import Game, set_markets
+from volleyball_model import Game, lead_markets, set_markets
 
 
 _ZONE = ZoneInfo("Europe/Zurich")
@@ -54,9 +54,12 @@ def _capture(path, cards, finals, observed):
     for card in cards:
         g = card.game
         if (g.day != observed.astimezone(_ZONE).date() or not card.observed_at <= observed < g.kickoff
-                or str(g.game_id) in rows or not card.markets or card.markets[0].probability <= .5):
+                or str(g.game_id) in rows):
             continue
-        m = card.markets[0]  # validated, floor-filtered ordering from read_volleyball
+        leads = lead_markets(card.forecast, card.markets)
+        if not leads:
+            continue
+        m = leads[0]
         rows[str(g.game_id)] = dict(fixture=_fixture(g), home=g.home_name, away=g.away_name,
                                    market=[m.kind, m.side, m.line], p=m.probability, offered_at=observed.isoformat())
         new += 1

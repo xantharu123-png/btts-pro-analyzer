@@ -182,6 +182,35 @@ def set_markets(p: float) -> tuple[Market, ...]:
     return tuple(markets)
 
 
+_PROFILE_THRESHOLD = .60
+
+
+def lead_markets(fit: Forecast, available: Iterable[Market]) -> tuple[Market, ...]:
+    """Rank model leads by matchup, never by price or by the easiest superset.
+
+    The complete distribution determines the favourite even when a winner
+    was removed by the price floor. Only surviving majority lines can lead.
+    """
+    winners = {m.side: m.probability for m in fit.markets if m.kind == "winner"}
+    if set(winners) != {"home", "away"}:
+        return ()
+    favorite = max(winners, key=winners.get)
+    other = "away" if favorite == "home" else "home"
+    eligible = {(m.kind, m.side, m.line): m for m in available if .5 < m.probability <= 1}
+    if winners[favorite] < _PROFILE_THRESHOLD:
+        return tuple(sorted((m for m in eligible.values() if m.kind == "total_sets"),
+                            key=lambda m: (-m.probability, m.line)))
+    order = (
+        ("set_handicap", favorite, -2.5),
+        ("set_handicap", favorite, -1.5),
+        ("set_handicap", other, 1.5),
+        ("winner", favorite, None),
+        ("set_handicap", other, 2.5),
+    )
+    return tuple(eligible[key] for key in order if key in eligible
+                 and (key[1] != favorite or eligible[key].probability >= _PROFILE_THRESHOLD))
+
+
 def _eligible(game: Game, prior: list[Game], counts: Counter) -> bool:
     if min(counts[game.home_id], counts[game.away_id]) < _MIN_TEAM_GAMES:
         return False
