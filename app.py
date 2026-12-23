@@ -439,19 +439,23 @@ _WETTFINDER_RISK_ROW_EXTRA = """
             grid-template-columns: repeat(2, minmax(0, 1fr));
         }
 
-        .st-key-wettfinder_v2_additional .wf-rb-row[data-event-lead="true"] {
-            background-color: #eaf6ee;
+        .st-key-wettfinder_v2_additional .wf-rb-row[data-event-lead="true"][data-confidence] {
             border-radius: 8px;
             padding: 0.75rem;
             box-sizing: border-box;
         }
 
-        .st-key-wettfinder_v2_additional .wf-rb-row[data-football-80="true"] {
-            background-color: #d9f1df;
+        .st-key-wettfinder_v2_additional .wf-rb-row[data-event-lead="true"][data-confidence="good"] {
+            background-color: #eaf6ee;
+        }
+
+        .st-key-wettfinder_v2_additional .wf-rb-row[data-event-lead="true"][data-confidence="strong"] {
+            background-color: #c6e9d1;
             box-shadow: inset 4px 0 0 #16784b;
         }
 
-        .st-key-wettfinder_v2_additional .wf-rb-row[data-football-80="true"] .rb-row-probabilities strong {
+        .st-key-wettfinder_v2_additional .wf-rb-row[data-football-80="true"][data-confidence="strong"] .rb-row-probabilities strong,
+        .st-key-wettfinder_v2_additional .wf-rb-row[data-confidence="strong"] .rb-row-probabilities strong {
             background-color: #154d39;
             color: white;
             padding: 0.12em 0.45em;

@@ -664,7 +664,7 @@ def floor_price_status(
             "UNPRICED", "Letzte Marktquote ist aelter als 24 Stunden; Mindestquote 1,20 beim Buchmacher pruefen", None)
     # Owner decision 25.10.2026: the floor is checked against the median price;
     # the best price of up to nine books overstates what the user's book pays.
-    if float(median(point.odds for point in observed)) + 1e-9 < MINIMUM_RECOMMENDED_DECIMAL_ODDS:
+    if float(median(point.odds for point in observed)) < MINIMUM_RECOMMENDED_DECIMAL_ODDS:
         return ReferencePriceStatus("BELOW_FLOOR", "Mittlere Marktquote liegt unter 1,20; kein Tipp", None)
     best = max(observed, key=lambda point: point.odds)
     return ReferencePriceStatus(

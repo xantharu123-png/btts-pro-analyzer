@@ -63,6 +63,7 @@ class VolleyballSource:
         self.sleep = sleep
         self.waited = False
         self.stopped = None
+        self.attempts = self.retries = 0
 
     def _stop(self, code):
         self.stopped = code
@@ -82,11 +83,25 @@ class VolleyballSource:
             self._stop("budget_unavailable")
 
     def rows(self, endpoint, league, season):
+        # Retry a transient failure once, never an access denial or malformed response.
+        # No extra scan: retries spend one of the same 18 scheduled request slots.
+        try:
+            return self._page(endpoint, league, season)
+        except SourceError as exc:
+            if str(exc) not in {"request_timeout", "connection_error"} or self.retries >= 2 or self.attempts >= 18:
+                raise
+        self.retries += 1
+        return self._page(endpoint, league, season)
+
+    def _page(self, endpoint, league, season):
         if self.stopped:
             raise SourceError(self.stopped)
         if endpoint not in ("games", "odds") or league not in LEAGUE_IDS:
             raise SourceError("invalid_request")
+        if self.attempts >= 18:
+            self._stop("request_limit")
         reservation = self._reserve(endpoint)
+        self.attempts += 1
         response = error = None
         try:
             try:
@@ -98,6 +113,12 @@ class VolleyballSource:
                 if response.status_code != 200:
                     raise SourceError("http_error")
                 data = response.json()
+            except requests.Timeout:
+                raise SourceError("request_timeout") from None
+            except requests.exceptions.SSLError:
+                raise SourceError("tls_error") from None
+            except requests.ConnectionError:
+                raise SourceError("connection_error") from None
             except (requests.RequestException, ValueError):
                 raise SourceError("transport_error") from None
             if not isinstance(data, dict):
@@ -369,7 +390,8 @@ def publish(source: VolleyballSource, *, path: Path, history_path: Path | None =
     atomic_write_text(path, json.dumps(data, allow_nan=False))
     report = {"status": source.stopped or ("partial" if failures else "completed"),
               "season": season, "stages": stages,
-              "day": day.isoformat(), "cards": len(cards), "failures": failures, "leagues": leagues}
+              "day": day.isoformat(), "cards": len(cards), "failures": failures, "leagues": leagues,
+              "retries": source.retries}
     if history_path is not None:
         from volleyball_history import capture
         try:

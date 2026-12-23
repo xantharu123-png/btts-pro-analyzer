@@ -41,6 +41,34 @@ def test_football_accent_uses_unrounded_probability_only_on_the_visible_lead(
     assert format_probability(probability) in html
 
 
+@pytest.mark.parametrize("p, level", [(.504, None), (.69999, None), (.70, "good"),
+                                        (.79999, "good"), (.8, "strong"), (.99, "strong")])
+def test_confidence_tint_is_statistical_not_rank_or_price(p, level):
+    c = replace(card(), model_probability=p, statistically_verified=True,
+                highlight_eligible=True, model_eligible=True, highlight_reason="",
+                display_only=False, quote_floor_excluded=False)
+    for sport in ("Fußball", "Basketball", "Tennis"):
+        for priced in (True, False):
+            x = replace(c, sport=sport, confirmed_tip=priced, price_check_completed=priced)
+            html = render_wettfinder_row_html(x, event_lead=True)
+            assert ('data-confidence=' in html) is bool(level)
+            if level:
+                assert f'data-confidence="{level}"' in html
+            assert 'data-confidence=' not in render_wettfinder_row_html(x, event_lead=False)
+
+
+@pytest.mark.parametrize("changes", [
+    dict(statistically_verified=False), dict(highlight_eligible=False),
+    dict(model_eligible=False), dict(display_only=True), dict(next_day_preview=True),
+    dict(quote_floor_excluded=True), dict(model_scope="cross_competition_unvalidated"),
+])
+def test_unverified_cards_stay_neutral_even_above_eighty(changes):
+    c = replace(card(), model_probability=.90, statistically_verified=True,
+                highlight_eligible=True, model_eligible=True, highlight_reason="")
+    html = render_wettfinder_row_html(replace(c, **changes), event_lead=True)
+    assert 'data-event-lead="true"' in html and 'data-confidence=' not in html
+
+
 def test_row_without_league_or_reasons_keeps_a_clean_head():
     c = replace(card(), compact_analysis=None, analysis_basis='', analysis_caution='')
     html = render_wettfinder_row_html(c)
@@ -236,6 +264,9 @@ def test_stylesheet_gives_the_wettfinder_list_the_risikobet_row_rules(monkeypatc
     assert '.st-key-wettfinder_v2_additional .rb-row {' in css
     assert '.st-key-wettfinder_v2_additional .wf-rb-row[data-event-lead="true"]' in css
     assert '.st-key-wettfinder_v2_additional .wf-rb-row[data-football-80="true"]' in css
+    assert '.wf-rb-row[data-event-lead="true"] {' not in css
+    assert '.wf-rb-row[data-football-80="true"] {' not in css
+    assert '[data-confidence="good"]' in css and '[data-confidence="strong"]' in css
     assert '[class*="st-key-wettfinder_game_row_"]' in css
     assert css.index('.st-key-wettfinder_v2_additional .rb-row {') < css.index('</style>')
 

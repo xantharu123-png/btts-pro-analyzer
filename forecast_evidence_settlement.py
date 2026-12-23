@@ -7,7 +7,7 @@ result observation remain necessary. Missing data never become losses/voids.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -267,11 +267,45 @@ def _cached_team_result(identity, rows, path, now):
         return canonical, observed, digest, native_start
 
 
+def refresh_pending_nhl(items, store, now):
+    """At most one shared, budgeted NHL page for recent missing finals, never fixture discovery."""
+    from scanners.completed_history import fetch_page, parse_nhl_results, utc_time
+
+    targets = defaultdict(set)
+    for identity, rows in items:
+        sport, provider, key, start, home, away, hid, aid = identity
+        if (sport != "ice_hockey" or provider != "nhl" or not key.isdecimal()
+                or not timedelta(hours=3) <= now-start <= RECENT_KICKOFF_WINDOW
+                or _cached_team_result(identity, rows, store.path, now) is not None):
+            continue
+        targets[key].add((start, home, away, hid, aid))
+    if not targets:
+        return None
+
+    def finals(payload):
+        games = parse_nhl_results(payload)
+        entries = [g for day in payload["gameWeek"] if isinstance(day, dict)
+                   and isinstance(day.get("games"), list) for g in day["games"] if isinstance(g, dict)]
+        ids = Counter(str(g.get("id")).strip() for g in entries)
+        native = {str(g["id"]) for g in entries if type(g.get("id")) is int and g["id"] > 0}
+        return [r for r in games if r["event_id"] in native and ids[r["event_id"]] == 1
+                and r["game_type"] in (2, 3) and r["last_period_type"] in ("REG", "OT", "SO")
+                and targets.get(r["event_id"]) == {(utc_time(r["start_time"]), r["home_team"],
+                    r["away_team"], r["home_team_id"], r["away_team_id"])}]
+
+    day = (now - RECENT_KICKOFF_WINDOW - timedelta(days=1)).date().isoformat()
+    attempted, error = fetch_page(
+        store, "NHL", "finals:" + day, "https://api-web.nhle.com/v1/schedule/" + day, finals,
+        headers={"Accept": "application/json"}, ttl=timedelta(hours=2), event_ids=targets)
+    return {"pending": len(targets), "requested": attempted, "error": error}
+
+
 def run_forecast_evidence_settlements(
     *, db_path: str | Path, now: datetime | None = None, football_provider=None,
     tennis_db_path: str | Path = DEFAULT_TENNIS_DB_PATH,
     esports_db_path: str | Path = DEFAULT_ESPORTS_DB_PATH,
     team_history_path: str | Path | None = None,
+    collect_nhl: bool = False,
     max_events_per_sport: int = MAX_EVENTS_PER_SPORT,
     form_comparison_path: str | Path | None = None,
 ) -> dict:
@@ -331,6 +365,16 @@ def run_forecast_evidence_settlements(
     selected = {}
     for sport, native_events in events.items():
         items = list(native_events.items())
+        if sport == "esports":
+            from esports_shadow import observed_invalidations
+            try:
+                changed = observed_invalidations((k[2] for k in native_events),
+                                                 db_path=esports_db_path, as_of=current)
+            except (OSError, sqlite3.Error):
+                errors.append("esports:invalidation_read_failed")
+                continue
+            summary["superseded_esports"] = len(changed)
+            items = [(key, group) for key, group in items if key[2] not in changed]
         items.sort(key=lambda item: (item[0][3], item[1][0]["event_key"]))
         if len(items) > max_events_per_sport:
             items = _budgeted_events(items, current, max_events_per_sport)
@@ -479,12 +523,26 @@ def run_forecast_evidence_settlements(
                 if result.status in {SettlementStatus.WIN, SettlementStatus.LOSS, SettlementStatus.VOID}:
                     append(row, result.status.value, observation.observed_at, provider, provider_id,
                            observation.source_result_id, digest, result.rule_version)
-    from scanners.completed_history import DEFAULT_HISTORY_PATH
+    from scanners.completed_history import DEFAULT_HISTORY_PATH, CompletedHistoryStore
+    team_path = Path(team_history_path or DEFAULT_HISTORY_PATH)
+    team_clock = current
+    if collect_nhl and selected.get("ice_hockey"):
+        try:
+            store = CompletedHistoryStore(team_path, clock=(lambda: current) if now is not None else None)
+            team_clock = store.clock()
+            collected = refresh_pending_nhl(selected["ice_hockey"], store, team_clock)
+            if collected is not None:
+                summary["nhl_finals"] = collected
+                if collected["error"]:
+                    errors.append("ice_hockey:result_source_failed")
+                team_clock = store.clock()
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+            errors.append("ice_hockey:result_source_failed")
     for sport in ('basketball', 'ice_hockey'):
         for identity, rows in selected.get(sport, []):
             summary['checked_events'] += 1
             try:
-                loaded = _cached_team_result(identity, rows, Path(team_history_path or DEFAULT_HISTORY_PATH), current)
+                loaded = _cached_team_result(identity, rows, team_path, team_clock if sport == 'ice_hockey' else current)
             except (sqlite3.Error, ValueError, TypeError, KeyError):
                 loaded = None
                 errors.append(f'{sport}:native_result_read_failed')

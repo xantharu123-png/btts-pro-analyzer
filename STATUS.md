@@ -4,28 +4,29 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 22.12.2026 – codex/risikobet-auswahl-20261222
+## Stand: 23.12.2026 – codex/nhl-ergebnisse-20261223
 
-Basis 0f37c74 (#234, live verifiziert). [RisikoBet-Auswahl und türkische 1. Lig](docs/audits/2026-12-22-risikobet-auswahl.md),
-[Rückblick 618 Märkte](docs/audits/2026-12-22-risikobet-618.md).
-Fußball v4: keine Marktgewichte vor den zwei Plätzen. Eine offene Karte
-je Spiel, Alternativen geschlossen. Nur im internen Vergleich bleiben die
-alten Gewichte. Liga 204: 0/15 beim offenen Restbestand, 8/37 im
-erweiterten Vergleich. Keine Ligasperre und keine Modell- oder Preisänderung.
-951 gezielte Tests gate, 597 floor; 17 bereits auf #234 reproduzierbare
-Fehler im zusätzlichen floor-Quotentest separat klären.
+Basis e175497 (#235, live verifiziert). [NHL-Abrechnung, Haupttipps und
+Sportartenvergleich](docs/audits/2026-12-23-nhl-gruen-sportarten.md).
+NHL-Endstände unabhängig vom nächsten Spiel im regulären Lauf, getrennte
+E-Sport-Verlegungen, NBA-Datei und begrenzte Volleyball-Wiederholungen.
+Statistisch geprüfte Hauptkarten ab 70 % hellgrün, ab 80 % stärker grün;
+keine Änderung der Prognosen, der Reihenfolge oder der Preisregel.
+591 gezielte Tests je Preisregel, 363 angrenzende Tests und 150 Preistests
+je Preisregel. Keine Vollsuite, keine Extrascans oder Backups.
 
-Nach dem regulären 03:35-Lauf: riskobet_selection_latest.json, erste v4-Paare,
-Abdeckung und tatsächlich sichtbare Spiele getrennt prüfen. Dann nach FT
-beide Arme abgleichen. [Abrechnung #234](docs/audits/2026-12-22-risikobet-heimvorteil.md):
-neue Terminalzeilen und verbleibende offene Zuordnungen für 316 Spiele prüfen.
-Keine Extrascans, Backups oder Neuberechnung alter Spieltage.
+Nächster regulärer Quotenlauf: nhl_finals, tatsächliche Endstände der 11
+offenen Partien vom 23.12. und überholte E-Sport-Belege prüfen. Die getrennte
+NHL-Studie nur in den festgelegten 06–06-Uhr-Fenstern fortschreiben.
+Im Nachtlauf NBA-Frische und Volleyball insbesondere Frankreich prüfen.
+Tennis: 403 bei SofaScore und ESPN, SportStatsAPI nicht eingerichtet.
+Zugriff Euro-Hockey weiterhin anbieterseitig eingeschränkt.
 
-897 Ligaspiele: geringeres Heimgewicht bei 1X und 1X2 in allen drei
-Zeitfenstern schlechter. Keine Modelländerung, keine 1X-Sperre. Fußball
-ab 80 % weiter grün. Bestehende NHL-Studie nach Tag 2/7 fortführen:
-beide Kriterien dieselben 4/8, nur neue 06-Uhr-Fenster zählen. Nächste
-Prüfung nach dem regulären 09:15-Lauf am 23.12. Keine zweite Aufgabe.
+[RisikoBet v4](docs/audits/2026-12-22-risikobet-auswahl.md): beide Arme erst
+nach FT vergleichen. [Abrechnung #234](docs/audits/2026-12-22-risikobet-heimvorteil.md):
+offene Zuordnungen prüfen. Heimvorteil in 897 Spielen getestet, keine Änderung.
+17 frühere floor-Fehler geklärt: direkte 1,20-Grenze ohne Toleranz,
+abweichende Preisverträge separat geprüft. CI führt das ganze Modul aus.
 
 ### Weiterhin offen aus dem Volleyball-Release
 

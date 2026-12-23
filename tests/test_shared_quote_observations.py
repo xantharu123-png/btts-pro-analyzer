@@ -19,7 +19,24 @@ from multi_sport_recommendations import evaluate_candidate_price
 from unittest.mock import MagicMock, Mock
 
 
-def test_import_keeps_provider_last_observation_but_never_releases_it(monkeypatch):
+@pytest.fixture(params=['gate', 'floor'])
+def price_contract(monkeypatch, request):
+    """Exercise both contracts explicitly even in a single-policy CI job."""
+    monkeypatch.setenv(mc.PRICE_POLICY_FLAG, request.param)
+    return request.param
+
+
+@pytest.mark.parametrize('price, expected', [(1.19999999999, 'BELOW_FLOOR'), (1.20, 'PLAYABLE')])
+def test_unrounded_direct_floor_agrees_with_publication(price, expected, monkeypatch):
+    monkeypatch.setenv(mc.PRICE_POLICY_FLAG, 'floor')
+    signal = _signal()
+    quote = _quote(signal, (price,) * 3)
+    binding = wettfinder_quote_binding_candidate(signal)
+    assert mc.floor_price_status(quote, now=NOW).code == expected
+    assert mc.quote_below_publication_floor(quote, candidate=binding, now=NOW) is (price < 1.20)
+
+
+def test_import_keeps_provider_last_observation_but_never_releases_it(monkeypatch, price_contract):
     response = SimpleNamespace(raise_for_status=lambda: None, json=lambda: _payload(NOW-timedelta(hours=3), provider_ids=True))
     monkeypatch.setattr(mc, 'api_football_get', lambda *a, **k: response)
     quotes, errors = mc.fetch_football_consensus('test', [_candidate()], now=NOW)
@@ -29,33 +46,38 @@ def test_import_keeps_provider_last_observation_but_never_releases_it(monkeypatc
     assert mc.observed_consensus(quote, candidate=_candidate(), now=NOW) is not None
     assert mc.wettfinder_consensus(quote, now=NOW) is None
     assert not quote.is_fresh(NOW)
-    assert mc.reference_price_status(quote, 1.2, now=NOW).code == 'STALE'
+    assert mc.reference_price_status(quote, 1.2, now=NOW).code == (
+        'STALE' if price_contract == 'gate' else 'PLAYABLE')
 
 
-def test_stale_price_is_visible_with_original_clock_not_current_or_executable():
+def test_stale_price_is_visible_with_original_clock_not_current_or_executable(price_contract):
     signal = _signal()
     old = NOW - timedelta(hours=3)
     quote = mc.wettfinder_consensus(_quote(signal), now=NOW)
     quote = replace(quote, quoted_at=old.isoformat(), points=tuple(replace(p, observed_at=old.isoformat()) for p in quote.points))
     binding = wettfinder_quote_binding_candidate(signal)
     evaluation = evaluate_reference_price(wettfinder_recommendation_candidate(signal), quote, bankroll=100, reference_binding_candidate=binding, now=NOW)
-    assert evaluation.status.code == 'STALE'
+    assert evaluation.status.code == ('STALE' if price_contract == 'gate' else 'PLAYABLE')
     assert evaluation.decision is None
     card = build_wettfinder_card(signal, quote, now=NOW, price_evaluation=evaluation)
     markup = render_top_card_html(card)
     assert card.observed_odds == quote.best_odds
-    assert 'Letzte Quote' in markup and 'Stand:' in markup
+    if price_contract == 'gate':
+        assert 'Letzte Quote' in markup and 'Stand:' in markup
+    else:
+        assert 'Letzte Quote' not in markup and 'data-price-code=' not in markup
     assert '>Aktuell<' not in markup
     assert not card.confirmed_tip
 
 
-def test_last_known_low_quote_filters_proposal_without_becoming_executable():
+def test_last_known_low_quote_filters_proposal_without_becoming_executable(price_contract):
     signal = _signal()
     quote = _quote(signal, (1.12,)*3, fetched_at=NOW-timedelta(hours=3))
     assert mc.quote_below_publication_floor(quote, candidate=wettfinder_quote_binding_candidate(signal), now=NOW)
     evaluation = evaluate_reference_price(wettfinder_recommendation_candidate(signal), quote, bankroll=100,
         reference_binding_candidate=wettfinder_quote_binding_candidate(signal), now=NOW)
-    assert evaluation.status.code == 'STALE' and evaluation.decision is None
+    assert evaluation.status.code == ('STALE' if price_contract == 'gate' else 'BELOW_FLOOR')
+    assert evaluation.decision is None
     assert build_wettfinder_card(signal, quote, now=NOW, price_evaluation=evaluation).quote_floor_excluded
 
 
@@ -376,7 +398,7 @@ def test_tennis_price_only_keeps_models_clocks_order_and_other_sports(tmp_path, 
 
 
 @pytest.mark.parametrize('problem', ['none', 'mismatch', 'stale'])
-def test_tennis_cached_quote_preserves_original_clock_and_exact_binding(tmp_path, problem):
+def test_tennis_cached_quote_preserves_original_clock_and_exact_binding(tmp_path, problem, price_contract):
     from copy import deepcopy
     from wettfinder_automation import _apply_reference_quotes, _tennis_price_check_candidates
     _, row, quote = _tennis_price_fixture()
@@ -396,7 +418,8 @@ def test_tennis_cached_quote_preserves_original_clock_and_exact_binding(tmp_path
         assert 'reference_quote' not in after and after['reference_price_status'] == 'UNAVAILABLE'
     else:
         assert after['reference_quote']['fetched_at'] == NOW.isoformat()
-        assert after['reference_price_status'] == ('PLAYABLE' if problem == 'none' else 'STALE')
+        expected = 'STALE' if price_contract == 'gate' and problem == 'stale' else 'PLAYABLE'
+        assert after['reference_price_status'] == expected
 
 
 def test_tennis_price_only_aborts_on_snapshot_change_and_never_runs_a_scan(tmp_path, monkeypatch):
@@ -414,7 +437,7 @@ def test_tennis_price_only_aborts_on_snapshot_change_and_never_runs_a_scan(tmp_p
 
 
 @pytest.mark.parametrize('outcome', ['thin', 'no_coverage', 'failure'])
-def test_tennis_price_only_keeps_coverage_separate_from_safe_provider_failures(tmp_path, outcome):
+def test_tennis_price_only_keeps_coverage_separate_from_safe_provider_failures(tmp_path, outcome, price_contract):
     from wettfinder_automation import refresh_prices_only
     _, row, quote = _tennis_price_fixture(books=1)
     path = tmp_path/'coverage.json'
@@ -429,7 +452,8 @@ def test_tennis_price_only_keeps_coverage_separate_from_safe_provider_failures(t
     after = json.loads(path.read_text(encoding='utf-8'))
     assert summary['operational_errors'] == int(outcome == 'failure')
     assert after['model_candidates'][0]['probability'] == row['probability']
-    assert after['model_candidates'][0]['reference_price_status'] == ('THIN' if outcome == 'thin' else 'UNAVAILABLE')
+    thin = 'THIN' if price_contract == 'gate' else 'PLAYABLE'
+    assert after['model_candidates'][0]['reference_price_status'] == (thin if outcome == 'thin' else 'UNAVAILABLE')
     assert 'private-provider-credential' not in path.read_text(encoding='utf-8')
     assert after['candidates'] == []
 
@@ -477,7 +501,7 @@ def test_tennis_canonical_price_only_requires_idle_before_fetch_and_publish(tmp_
 
 
 @pytest.mark.parametrize('order', [('tennis','football'), ('football','tennis')])
-def test_sequential_price_refresh_uses_independent_row_clocks_in_real_reader(tmp_path, order):
+def test_sequential_price_refresh_uses_independent_row_clocks_in_real_reader(tmp_path, order, price_contract):
     from copy import deepcopy
     from ev_signal_sources import automated_wettfinder_snapshot
     from wettfinder_automation import refresh_prices_only
@@ -514,13 +538,23 @@ def test_sequential_price_refresh_uses_independent_row_clocks_in_real_reader(tmp
             for field, value in before.items():
                 if not field.startswith(('reference_', 'quote_')):
                     assert row[field] == value
-        if sport == 'tennis' and index == 0:
+        if price_contract == 'floor':
+            expected = [football['key']]
+            if 'tennis' in order[:index+1]:
+                expected.append(tennis['key'])
+            assert [r['key'] for r in after['candidates']] == expected
+            assert after['sources']['football']['published_recommendation_count'] == 1
+            assert after['challenge_release_candidates'] == []
+            assert after['sources']['football']['challenge_release_candidate_count'] == 0
+        elif sport == 'tennis' and index == 0:
             assert after['candidates'] == original['candidates']
             assert after['challenge_release_candidates'] == original['challenge_release_candidates']
             assert after['sources']['football'] == original['sources']['football']
-    assert after['candidates'] == after['challenge_release_candidates'] == []
+    if price_contract == 'gate':
+        assert after['candidates'] == []
+        assert after['sources']['football']['published_recommendation_count'] == 0
+    assert after['challenge_release_candidates'] == []
     assert after['sources']['football']['challenge_release_candidate_count'] == 0
-    assert after['sources']['football']['published_recommendation_count'] == 0
     stamps = {r['source']:r['reference_price_evaluated_at'] for r in after['model_candidates']}
     assert stamps[{'football':'football_challenge','tennis':'tennis_shadow'}[order[0]]] == NOW.isoformat()
     assert stamps[{'football':'football_challenge','tennis':'tennis_shadow'}[order[1]]] == (NOW+timedelta(minutes=5)).isoformat()
@@ -541,7 +575,7 @@ def test_explicit_tennis_price_retry_ignores_automatic_gap(tmp_path):
 
 
 @pytest.mark.parametrize('bad_stamp', ['future', 'before_publication', 'naive', 'invalid'])
-def test_actual_reader_rejects_invalid_price_evaluation_clock(tmp_path, bad_stamp):
+def test_actual_reader_rejects_invalid_price_evaluation_clock(tmp_path, bad_stamp, price_contract):
     from ev_signal_sources import automated_wettfinder_snapshot
     from wettfinder_automation import _apply_reference_quotes
     from test_ev_signal_sources import _automatic_document
@@ -556,10 +590,15 @@ def test_actual_reader_rejects_invalid_price_evaluation_clock(tmp_path, bad_stam
         'naive':NOW.replace(tzinfo=None).isoformat(), 'invalid':'not-a-clock'}[bad_stamp]
     path = tmp_path/'bad-price-clock.json'
     path.write_text(json.dumps(document), encoding='utf-8')
-    assert automated_wettfinder_snapshot(path, now=NOW).status is None
+    snapshot = automated_wettfinder_snapshot(path, now=NOW)
+    assert not snapshot.forecasts
+    if price_contract == 'gate':
+        assert snapshot.status is None
+    else:
+        assert snapshot.status is not None and snapshot.status.price_inconsistent_rows == 1
 
 
-def test_real_reader_keeps_model_when_cached_price_genuinely_expires(tmp_path):
+def test_real_reader_keeps_model_when_cached_price_genuinely_expires(tmp_path, price_contract):
     from copy import deepcopy
     from ev_signal_sources import automated_wettfinder_snapshot
     from wettfinder_automation import _apply_reference_quotes
@@ -570,10 +609,15 @@ def test_real_reader_keeps_model_when_cached_price_genuinely_expires(tmp_path):
     _apply_reference_quotes([row], [dict(row)], {quote.candidate_id:quote}, now=NOW, price_evaluated_at=NOW)
     current = NOW+timedelta(minutes=50)
     _apply_reference_quotes([row], [], {}, now=current, previous_rows=[deepcopy(row)], price_evaluated_at=current)
-    assert row['reference_price_status'] == 'STALE'
+    assert row['reference_price_status'] == ('STALE' if price_contract == 'gate' else 'PLAYABLE')
     assert row['reference_quote']['fetched_at'] == NOW.isoformat()
     assert row['reference_price_evaluated_at'] == current.isoformat()
-    assert not any(field.startswith('reference_quote_') for field in row)
+    if price_contract == 'gate':
+        assert not any(field.startswith('reference_quote_') for field in row)
+    else:
+        assert row['reference_quote_observed_at'] == NOW.isoformat()
+        assert row['reference_quote_executable_odds'] == quote.best_odds
+        assert row['reference_quote_source'] == quote.source
     path = tmp_path/'expired-price.json'
     path.write_text(json.dumps(document), encoding='utf-8')
     snapshot = automated_wettfinder_snapshot(path, now=current)

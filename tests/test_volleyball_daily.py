@@ -126,6 +126,22 @@ def provider(tmp_path):
     return Provider(tmp_path)
 
 
+def test_transient_timeout_can_recover_inside_same_worker_and_budget(provider):
+    source = provider.client()
+    requests_seen = []
+    def flaky(url, **kw):
+        requests_seen.append(kw["timeout"])
+        if len(requests_seen) in (1, 3):
+            raise requests.ReadTimeout("private detail")
+        return provider.get(url, **kw)
+    source.get = flaky
+    assert source.rows("games", 63, 2026) == []
+    assert source.rows("odds", 66, 2026) == []
+    assert len(requests_seen) == 4
+    assert provider.governor.recent_request_count(api_key="synthetic", provider="api-sports-volleyball",
+                                                  seconds=60, now=provider.now) == 4
+
+
 def test_nine_calls_per_minute_and_protected_daily_reserve(provider):
     source = provider.client()
     for year in (2026, 2025):

@@ -88,7 +88,9 @@ def test_bad_scheduled_match_is_not_a_successful_empty_day(monkeypatch, change):
 @pytest.mark.parametrize("options", [{"failure": 403}, {"more": True}, {"enabled": False}])
 def test_unavailable_or_incomplete_replacement_does_not_hide_the_original_failure(monkeypatch, options):
     with regular(monkeypatch, [event()], **options), pytest.raises(daily.ProviderFetchError) as failure:
+        run = daily._DAILY_SOURCES.get()
         daily.fetch_fixtures(DAY)
+    assert run.counts["fixtures:SportStatsAPI:not_configured"] == int(options.get("enabled") is False)
     assert not failure.value.fixtures
     assert "ESPN atp: HTTP 403" in str(failure.value)
     assert "offline" not in str(failure.value)

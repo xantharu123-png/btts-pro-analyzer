@@ -106,7 +106,7 @@ def counts(statuses):
     wins, losses = stats["WIN"], stats["LOSS"]
     n = wins + losses
     return dict(games=stats.total(), wins=wins, losses=losses, decided=n, open=stats["UNRESOLVED"],
-                unmatched=stats["UNMATCHED"], voids=stats["VOID"],
+                unmatched=stats["UNMATCHED"], voids=stats["VOID"], superseded=stats["SUPERSEDED"],
                 hit_rate=wins/n if n else None, wilson95=_wilson(wins, n))
 
 def nhl_summary(rows):
@@ -186,6 +186,21 @@ def nhl_report(root, start, stop, cutoff, surface=_DEFAULT):
                                     ZoneInfo("America/New_York"))[1])
 
 
+def _esports_statuses(root, cards, surface, start, stop, cutoff):
+    from esports_shadow import observed_invalidations
+    rows = [r for r in cards if r["sport"] == "esports"]
+    if not rows:
+        return
+    receipts = read_tip_publications(root/"consumer_tips.db", surface=surface, until=cutoff,
+                                     event_window_start=start, event_window_end=stop)
+    ids = {(p["publication_id"], t["tip_id"]): str(t["provider_event_id"])
+           for p in receipts for t in p["tips"] if t.get("fixture_source") == "pandascore"}
+    changed = observed_invalidations(ids.values(), db_path=root.parent/"esports_shadow.db", as_of=cutoff)
+    for row in rows:
+        key = (row["publication_id"], row["tip_id"])
+        yield "SUPERSEDED" if row["status"] == "UNRESOLVED" and ids.get(key) in changed else row["status"]
+
+
 def report(root, first, last, cutoff=None):
     root = Path(root)
     cutoff = _utc(cutoff or datetime.now(timezone.utc))
@@ -196,9 +211,11 @@ def report(root, first, last, cutoff=None):
     b = datetime.combine(last+timedelta(days=1), datetime.min.time(), _ZONE)
     cards, nhl = _period_rows(root, ALL_PAGE_LEADS, a, b, cutoff)
     shown, _ = _period_rows(root, _RENDERED, a, b, cutoff)
-    sports = ("football", "tennis", "ice_hockey", "basketball", "esports", "cricket")
+    sports = ("football", "tennis", "ice_hockey", "basketball", "cricket")
     by_sport = {s: counts(r["status"] for r in cards if r["sport"] == s) for s in sports}
     rendered = {s: counts(r["status"] for r in shown if r["sport"] == s) for s in sports}
+    by_sport["esports"] = counts(_esports_statuses(root, cards, ALL_PAGE_LEADS, a, b, cutoff))
+    rendered["esports"] = counts(_esports_statuses(root, shown, _RENDERED, a, b, cutoff))
     hand_shown = build_handball_display_performance(directory=root, from_day=first, through_day=last,
                                                     as_of=cutoff)
     rendered["handball"] = counts({"win": "WIN", "loss": "LOSS"}.get(r["result"], "UNRESOLVED")

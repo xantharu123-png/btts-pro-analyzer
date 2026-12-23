@@ -38,6 +38,33 @@ def slate(tmp_path, monkeypatch):
     return rows, path
 
 
+def test_pending_nhl_results_settled_without_future_fixture(slate, tmp_path, monkeypatch):
+    import forecast_evidence as evidence
+    from forecast_evidence_settlement import run_forecast_evidence_settlements
+    rows, path = slate
+    db = tmp_path/"evidence.db"
+    monkeypatch.setattr(evidence, "_now", lambda: NOW)
+    assert evidence.record_forecast_run(dict(generated_at=NOW.isoformat(), model_candidates=rows,
+        selection_policy_version="nightly"), db, "nightly")["recorded"] == 2
+    receipt = OVERNIGHT + timedelta(hours=4)
+    monkeypatch.setattr(evidence, "_now", lambda: receipt)
+    page = schedule()
+    final = page["gameWeek"][0]["games"][1]
+    final.update(gameState="FINAL", gameOutcome={"lastPeriodType": "SO"})
+    final["homeTeam"]["score"], final["awayTeam"]["score"] = 2, 3
+    calls = []
+    def get(url, **kwargs):
+        calls.append(url)
+        return SimpleNamespace(status_code=200, json=lambda: page)
+    monkeypatch.setattr("scanners.completed_history.requests.get", get)
+    args = dict(db_path=db, team_history_path=path, now=receipt)
+    assert run_forecast_evidence_settlements(**args)["terminal_results"] == 0
+    assert not calls
+    assert run_forecast_evidence_settlements(**args, collect_nhl=True)["terminal_results"] == 2
+    assert run_forecast_evidence_settlements(**args, collect_nhl=True)["terminal_results"] == 0
+    assert len(calls) == 1
+
+
 def test_finished_previous_game_updates_both_sides_only_once(slate):
     import nhl_refresh
     rows, path = slate

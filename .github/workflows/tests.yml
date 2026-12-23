@@ -70,12 +70,14 @@ jobs:
           tests/test_riskobet_catalog_coherence.py
           tests/test_riskobet_ui.py
           tests/test_tennis_audit_repairs.py
+          tests/test_tennis_sportstats.py
           tests/test_tennis_side_bets.py
           tests/test_n1_import.py
           tests/test_nhl_top_review.py
           tests/test_nhl_top_statistics.py
           tests/test_nhl_entry_capture.py
           tests/test_nhl_refresh.py
+          tests/test_nhl_pending_results.py
           tests/test_nhl_comparison.py
           tests/test_nhl_context_fit.py
           tests/test_nhl_personnel.py
@@ -145,8 +147,6 @@ jobs:
           tests/test_foundation.py::CrossSportMathTests::test_basketball_upcoming_scan_covers_every_selected_day
           tests/test_hockey_daily_source.py::test_default_daily_hockey_hook_uses_both_sources_once_and_keeps_native_publications
           tests/test_team_sport_prices.py::test_forecast_consumer_reuses_exact_cached_price_without_network
-          tests/test_shared_quote_observations.py::test_active_15k_model_surface_obeys_bound_leg_floor_before_slot_selection
-          tests/test_shared_quote_observations.py::test_price_only_refresh_evaluates_at_completion_not_batch_start
           tests/test_wettfinder_match_context.py::test_normal_wettfinder_is_independent_of_doublebet_odds_band
           tests/test_tennis_consumer_binding.py
           tests/test_tennis_fixture_availability.py
@@ -223,6 +223,7 @@ jobs:
           tests/test_daily_accumulator_workflow.py
           tests/test_tip_display_order.py
           tests/test_publication_odds_floor.py
+          tests/test_shared_quote_observations.py
           tests/test_quote_publication_admission.py
           tests/test_highlight_price_checks.py
           tests/test_quality_cached_prices.py

@@ -896,6 +896,8 @@ def fetch_fixtures(date: str, *, observe_status=None) -> list:
     except ProviderFetchError as exc:
         issues = primary_issues + exc.issues
         run = _DAILY_SOURCES.get()
+        if run is not None and run.alternative is None and not exc.fixtures:
+            run.counts["fixtures:SportStatsAPI:not_configured"] += 1
         if run is None or run.alternative is None or exc.fixtures:
             raise ProviderFetchError(issues, fixtures=exc.fixtures) from None
     fixtures = []
