@@ -1044,7 +1044,7 @@ def evaluate_candidate_price(
         # Owner decision 23.10.2026: the only price rule is the 1.20 floor; the
         # value margin and Kelly never block a released tip.
         reasons = []
-        if metrics.market_odds + 1e-9 < MINIMUM_RECOMMENDED_DECIMAL_ODDS:
+        if metrics.market_odds < MINIMUM_RECOMMENDED_DECIMAL_ODDS:
             reasons.append(f"Quote {metrics.market_odds:.2f} liegt unter 1,20.")
 
     price_passed = not reasons

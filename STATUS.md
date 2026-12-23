@@ -12,7 +12,8 @@ NHL-Endstände unabhängig vom nächsten Spiel im regulären Lauf, getrennte
 E-Sport-Verlegungen, NBA-Datei und begrenzte Volleyball-Wiederholungen.
 Statistisch geprüfte Hauptkarten ab 70 % hellgrün, ab 80 % stärker grün;
 keine Änderung der Prognosen, der Reihenfolge oder der Preisregel.
-591 gezielte Tests je Preisregel. Keine Extrascans oder Backups.
+591 gezielte Tests je Preisregel, 363 angrenzende Tests und 150 Preistests
+je Preisregel. Keine Vollsuite, keine Extrascans oder Backups.
 
 Nächster regulärer Quotenlauf: nhl_finals, tatsächliche Endstände der 11
 offenen Partien vom 23.12. und überholte E-Sport-Belege prüfen. Die getrennte
@@ -24,8 +25,8 @@ Zugriff Euro-Hockey weiterhin anbieterseitig eingeschränkt.
 [RisikoBet v4](docs/audits/2026-12-22-risikobet-auswahl.md): beide Arme erst
 nach FT vergleichen. [Abrechnung #234](docs/audits/2026-12-22-risikobet-heimvorteil.md):
 offene Zuordnungen prüfen. Heimvorteil in 897 Spielen getestet, keine Änderung.
-17 schon auf #234 reproduzierte Fehler im zusätzlichen floor-Quotentest
-separat klären.
+17 frühere floor-Fehler geklärt: direkte 1,20-Grenze ohne Toleranz,
+abweichende Preisverträge separat geprüft. CI führt das ganze Modul aus.
 
 ### Weiterhin offen aus dem Volleyball-Release
 

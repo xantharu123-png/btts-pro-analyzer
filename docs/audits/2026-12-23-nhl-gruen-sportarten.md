@@ -74,3 +74,20 @@ der vorab festgelegten NHL-Studie (06–06 Uhr) vermischen.
   Fehlender SportStatsAPI-Ersatz wird separat in der Quelldiagnose gezählt.
   Keine Umgehung, kein Schlüssel im Projekt. Fehlende Saisonberechtigungen
   europäischer Hockeyligen ebenfalls nicht durch Modellwerte ersetzbar.
+
+## Preisregression aus #235
+
+Die 17 Fehler in `test_shared_quote_observations.py` unter floor wurden
+reproduziert. Fünf Sportfälle betrafen dieselbe Rundungstoleranz: 1,19999999999
+wurde bei der Einzelentscheidung angenommen. Auch der direkte Median ließ
+diesen Wert durch. Beide vergleichen jetzt ohne Zuschlag gegen 1,20;
+die unveränderte strenge Prüfung für die Veröffentlichung dient als
+Gegenprobe. Keine Änderung an Modellwahrscheinlichkeiten oder Rangfolge.
+
+Zwölf Fälle setzten die alten gate-Regeln voraus. Dieselben Fixtures
+prüfen nun beide Verträge ausdrücklich: Frische gegenüber 24-Stunden-Beleg,
+Preisfelder, Auffüllung der Liste und Rückhalt von Zeilen mit ungültiger
+Bewertungszeit. Ein Preisbeleg ist keine ausführbare aktuelle Quote.
+Die CI führt die gesamte Datei unter beiden Regeln aus statt zwei Einzeltests.
+Offline: 150 Preistests je Vertrag bestanden, einschließlich 15K mit temporärem
+Testledger außerhalb der Windows-Sandbox (dort Dateilink gesperrt).
