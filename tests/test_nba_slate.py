@@ -536,6 +536,35 @@ def test_current_eastern_slate_after_expired_schedule_uses_one_live_date_slot(tm
     assert not store.reserve(nba.PROVIDER, "fifth", ttl=timedelta(hours=12), daily_limit=4)
 
 
+@pytest.mark.parametrize("expired", [False, True])
+def test_dated_refresh_uses_documented_file_slot_for_previous_preview(tmp_path, monkeypatch, expired):
+    from scanners import nba_slate as nba
+    from scanners.completed_history import CompletedHistoryStore
+
+    store = CompletedHistoryStore(tmp_path/"history.db", clock=lambda: NOW-timedelta(days=1))
+    assert store.reserve(nba.PROVIDER, "20261214", ttl=timedelta(hours=12), daily_limit=4)
+    store.record(nba.PROVIDER, "20261214", [])
+    store.clock = lambda: NOW
+    calls = []
+
+    def page(url, params, limit):
+        calls.append(params)
+        day = params["date"]
+        if day != "20261214":
+            return payload(day, [])
+        assert params["download"] == 1
+        doc = payload(day, [game(start="2026-12-14T20:00Z")])
+        if expired:
+            doc["generated_at"] = (NOW-timedelta(days=1)).isoformat()
+        return doc
+
+    monkeypatch.setattr(nba, "_json_page", page)
+    owner = nba.ScheduledNBA(NOW.date(), store)
+    assert len(owner.upcoming(NOW.date())) == int(not expired)
+    assert len(calls) == 4
+    assert ("slate_clock_expired" in owner.errors.values()) == expired
+
+
 def test_daily_nba_errors_do_not_poison_another_zurich_day(tmp_path, monkeypatch):
     from scanners import nba_slate as nba
     from scanners.completed_history import CompletedHistoryStore

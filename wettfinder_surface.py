@@ -171,6 +171,7 @@ class WettfinderCard:
     stakes: tuple[str, ...] = ()
     # Only for model cards. None means an alternative, not an automatic lead.
     volleyball_priority: int | None = None
+    statistically_verified: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, 'selection_rank', validated_selection_rank(self.selection_rank))
@@ -801,6 +802,7 @@ def build_wettfinder_card(
         selection_rank=signal.selection_rank,
         model_eligible=not forecast_highlight_reason(signal, now=now, analysis=analysis, check_context=False),
         highlight_eligible=not highlight_reason,
+        statistically_verified=released and signal.statistical_release_passed is True,
         price_check_completed=has_current_price_check(signal, now=now, quote=normalized_quote),
         highlight_reason=highlight_reason,
         analysis_data_age=analysis.data_age,
@@ -1572,10 +1574,18 @@ def render_wettfinder_row_html(card: WettfinderCard, *, competition: object = No
         reasons += '<span class="rb-row-missing">Kontext: ' + escape(card.context_label) + "</span>"
     football_80 = (event_lead and _token(card.sport) in {"fussball", "football"}
                    and 0.80 <= card.model_probability <= 1.0)
+    # Rank and confidence are independent. Use the original model probability, never a quote.
+    confidence = ""
+    if (event_lead and card.statistically_verified and card.model_eligible and card.highlight_eligible
+            and not (card.display_only or card.next_day_preview or card.quote_floor_excluded
+                     or card.unvalidated_league_transfer)
+            and 0.70 <= card.model_probability <= 1.0):
+        confidence = "strong" if card.model_probability >= 0.80 else "good"
     return (
         f'<article class="rb-row wf-rb-row" data-key="{escape(card.key, quote=True)}" '
         + ('data-event-lead="true" ' if event_lead else '')
         + ('data-football-80="true" ' if football_80 else '')
+        + (f'data-confidence="{confidence}" ' if confidence else '')
         + ('data-featured="true" ' if featured else '')
         + f'aria-label="Modellprognose für {escape(event_label, quote=True)}">'
         '<div class="rb-row-event">'

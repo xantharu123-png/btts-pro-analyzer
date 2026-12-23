@@ -6321,7 +6321,8 @@ def _settle_forecast_evidence(evidence_path, *, config=None, now=None, runner=No
     with (capture_football_worker(provider) if provider is not None else nullcontext()) as result_capture:
         summary = settle(db_path=evidence_path, football_provider=provider, now=now,
                          tennis_db_path=TENNIS_DB, esports_db_path=ESPORTS_DB,
-                         **({"form_comparison_path": Path(evidence_path).with_name(_FORM_COMPARISON_DB)}
+                         **({"form_comparison_path": Path(evidence_path).with_name(_FORM_COMPARISON_DB),
+                             "collect_nhl": now is None and bool(os.getenv("INVOCATION_ID"))}
                             if production and runner is None else {}))
     if result_capture is not None:
         summary.update(capture_report_fields({"context_capture": result_capture.report()}))
@@ -6342,6 +6343,10 @@ def _quotes_run_settlement(evidence_path, *, config, now, runner, production):
     compact = {'status': 'completed', **{key: int(full.get(key) or 0) for key in (
         'due_forecasts', 'checked_events', 'terminal_results', 'unresolved_forecasts', 'operational_error_count')}}
     compact['diagnostics'] = dict(Counter(str(item) for item in full.get('errors') or ()))
+    if full.get('nhl_finals'):
+        compact['nhl_finals'] = full['nhl_finals']
+    if full.get('superseded_esports'):
+        compact['superseded_esports'] = full['superseded_esports']
     capture = full.get('context_capture')
     if isinstance(capture, Mapping):
         compact['context_capture'] = {'status': capture.get('status'),

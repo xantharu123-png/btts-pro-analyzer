@@ -274,7 +274,7 @@ class CompletedHistoryStore:
 
 
 def fetch_page(store, provider, key, url, parser, *, params=None, headers=None, ttl=timedelta(hours=12), daily_limit=48,
-               cache_http_400=False):
+               cache_http_400=False, event_ids=None):
     if not store.reserve(provider, key, ttl=ttl, daily_limit=daily_limit, cache_http_400=cache_http_400):
         return False, store.request_error(provider, key)
     try:
@@ -291,6 +291,8 @@ def fetch_page(store, provider, key, url, parser, *, params=None, headers=None, 
         # Contradictory copies in one page cannot restore a final while that
         # same response explicitly withdraws it. No payload-order guessing.
         rows = [row for row in parsed if row["event_id"] not in withdrawn_ids] + withdrawals
+        if event_ids is not None:
+            rows = [row for row in rows if row["event_id"] in event_ids]
         store.record(provider, key, rows)
         return True, None
     except (requests.RequestException, ValueError, TypeError, KeyError) as exc:

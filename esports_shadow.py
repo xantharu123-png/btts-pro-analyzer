@@ -159,6 +159,29 @@ def invalidated_esports_matches(match_ids, *, db_path=DEFAULT_DB_PATH):
         return ids  # don't display these rows if their active truth cannot be checked
 
 
+def observed_invalidations(match_ids, *, db_path, as_of):
+    """Only proven revisions by this cutoff; a missing ledger is not a cancellation."""
+    path = Path(db_path)
+    ids = sorted({i for key in match_ids if (i := _pandascore_id(key)) is not None})
+    if not ids or not path.is_file():
+        return {}
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND "
+                            "name='esports_shadow_fixture_invalidations'").fetchone():
+            return {}
+        found = {}
+        for offset in range(0, len(ids), 500):
+            chunk = ids[offset:offset + 500]
+            marks = ','.join('?' for _ in chunk)
+            for ident, stamp, reason in conn.execute(
+                    f"SELECT match_id,observed_at,reason FROM esports_shadow_fixture_invalidations "
+                    f"WHERE match_id IN ({marks})", chunk):
+                if (reason in ('kickoff', 'participants', 'series_format')
+                        and (seen := _aware_start(stamp)) is not None and seen <= as_of):
+                    found[str(ident)] = reason
+        return found
+
+
 def _aware_start(value):
     if not isinstance(value, str) or len(value) > 40:
         return None

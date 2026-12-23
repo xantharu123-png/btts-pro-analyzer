@@ -70,12 +70,14 @@ jobs:
           tests/test_riskobet_catalog_coherence.py
           tests/test_riskobet_ui.py
           tests/test_tennis_audit_repairs.py
+          tests/test_tennis_sportstats.py
           tests/test_tennis_side_bets.py
           tests/test_n1_import.py
           tests/test_nhl_top_review.py
           tests/test_nhl_top_statistics.py
           tests/test_nhl_entry_capture.py
           tests/test_nhl_refresh.py
+          tests/test_nhl_pending_results.py
           tests/test_nhl_comparison.py
           tests/test_nhl_context_fit.py
           tests/test_nhl_personnel.py

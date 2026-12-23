@@ -309,10 +309,12 @@ def league_finals(doc, events, known, now, rejected):
     return finals
 
 
-def _download(day):
+def _download(day, *, as_file=False):
     params = {"league": "nba"}
     if day is not None:
         params["date"] = day
+        if as_file:
+            params["download"] = 1
     return _json_page(URL, params, 262144)
 
 
@@ -408,6 +410,11 @@ class ScheduledNBA:
                     day = "nba.com-"+day
             if slate_blocked and not independent:
                 continue
+            # A dated preview can still return yesterday's cached generation at the
+            # next daily run. Use the documented file view in the same date slot.
+            # Never retry a denial or relax generated_at, stale or identity checks.
+            refresh_date = not independent and (delta != -2 or frozen) and self.store.request_error(PROVIDER, day) in (
+                None, "slate_clock_expired", "slate_stale")
             if not self.store.reserve(PROVIDER, day, ttl=timedelta(hours=12), daily_limit=4):
                 self.errors[day] = "day budget"
                 continue
@@ -420,7 +427,10 @@ class ScheduledNBA:
                     finals = league_finals(data, bindings, known, self.store.clock(), rejected)
                 else:
                     use_current = current_page and delta != -2 and day == eastern.strftime("%Y%m%d")
-                    data = _download(None if use_current else day)
+                    if refresh_date and not use_current:
+                        data = _download(day, as_file=True)
+                    else:
+                        data = _download(None if use_current else day)
                     events, finals = parse(data, day, self.store.clock(), rejected=rejected)
                     if frozen is not None:
                         events = []

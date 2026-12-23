@@ -608,6 +608,29 @@ def test_tennis_missing_or_mismatched_real_observation_stays_unresolved(tmp_path
     assert run(db, tennis_db_path=source)["terminal_results"] == 0
 
 
+def test_changed_esport_schedule_not_in_pending_budget_or_hit_rate(tmp_path, monkeypatch):
+    from esports_shadow import _INVALIDATION_SCHEMA
+    from sport_page_report import counts, _esports_statuses
+    db, source = tmp_path / "evidence.db", tmp_path / "esports_shadow.db"
+    record(db, monkeypatch, [h2h_row("esports")])
+    with sqlite3.connect(source) as con:
+        con.execute(_INVALIDATION_SCHEMA)
+        con.execute("insert into esports_shadow_fixture_invalidations values (55,?,'kickoff')",
+                    (NOW.isoformat(),))
+    summary = run(db, esports_db_path=source)
+    assert summary["checked_events"] == 0 and not results(db)
+    assert summary["superseded_esports"] == 1
+    tip = dict(fixture_source="pandascore", provider_event_id="55", tip_id="t")
+    rows = [dict(sport="esports", status="UNRESOLVED", publication_id="p", tip_id="t")]
+    monkeypatch.setattr("sport_page_report.read_tip_publications", lambda *a, **kw: [
+        dict(publication_id="p", tips=[tip])])
+    def states(asof):
+        return counts(_esports_statuses(tmp_path/"runtime_state", rows, "test", START, NOW, asof))
+    assert states(NOW-timedelta(seconds=1))["open"] == 1
+    assert states(NOW)["superseded"] == 1 and states(NOW)["open"] == states(NOW)["decided"] == 0
+    assert rows[0]["status"] == "UNRESOLVED"
+
+
 def test_esports_h2h_uses_real_winner_and_exact_competitor_ids(tmp_path, monkeypatch):
     db, source = tmp_path / "evidence.db", tmp_path / "esports.db"
     record(db, monkeypatch, [h2h_row("esports")])
