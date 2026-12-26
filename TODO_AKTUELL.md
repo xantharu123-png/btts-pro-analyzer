@@ -1,5 +1,145 @@
 # BetBoy – aktuelle To-dos und Account-Übergabe
 
+## 26.12.2026 · Modellaudit umgesetzt – Stand der Arbeitskopie
+
+[Ergebnisse, Testgrenzen und Reproduktion](docs/audits/2026-12-26-modellaudit.md). Branch
+`codex/modellaudit-20261225` in `C:/Projekt/BetBoy/betboy-app/.worktrees/modellaudit-20261225`.
+Basis GitHub und VPS `fd2e54e` (#236). Dieser Stand ist lokal und nicht veröffentlicht.
+Die vorherigen Übergaben stehen darunter als Historie, nicht als offene Doppelaufträge.
+
+- Fallenfilter bestanden (140/291). Keine Aktivierung; dafür wären eigener PR und ausdrückliche
+  Entscheidung nötig. Formstärke drei von vier Bedingungen erfüllt (40 statt 41/61 Ligen).
+  Alte und neue Zahlen nicht mit den 973 Endständen des Formmischungsarchivs verwechseln.
+- E-Sport: gemeinsame Korrektur für die Vergleichspaare ergänzt, Prognose bleibt bestehen.
+  Nach Freigabe nur echte Paare mit Originalhash und Zeit getrennt je Titel/Position vergleichen.
+  Besonders die Prognosen auf die zweite Mannschaft liegen weiterhin deutlich zu hoch.
+- Live: historische Torbasis und Nachspielzeit, xG-Zahlen sowie Phase zum bestehenden Ticker
+  ergänzt. Nach Freigabe nur am normalen offenen Tab auf neue Paare prüfen. Bericht
+  `python -B -m live_phase_probe`. Keine älteren xG-Verfügbarkeitsbits als Zahl ausgeben.
+  Belege zum 1. Markt je Wettart und weiterem Tor sind keine angezeigten Tipps.
+  Kein Eingriff in die unabhängige Prüfung ohne xG / für Ecken oder in das 500er-Budget.
+- Tageskombis: vor Spielbeginn geschätzte Gesamtchance zusätzlich zum bisherigen Ø;
+  keine Änderung an Doublebet, der Auswahl oder der getrennten 3er-Studie.
+- NHL: Fenster bis 26.12. 06:00 Zürich abgeschlossen. 22.12. alle elf zugeordnet,
+  Dallas richtig und Minnesota falsch. 23.–25.12. keine neuen Karten im Prüffenster.
+  3/7 Spieltage, A und B je 5/10, kein Unterschied. Vorhandenen Termin beibehalten.
+- Fußball ab 80 % weiter auf neuen Tagen prüfen: 23.–25.12. kein entschiedener Fall.
+  Bei RisikoBet 3/55 entschieden, alle drei mit Marktwechsel. Volleyball am 26.12.
+  sechs Spielpläne ok und 20 Karten, noch kein Nachweis für die offenen französischen Endstände.
+  Keine pauschalen Ausschlüsse oder Preisänderungen. Alle Modellprozente bleiben sichtbar.
+
+## 23.12.2026 · Nach dem Claude-/Codex-Audit – jetzt bauen, parallel prüfen
+
+**Owner-Entscheidung:** Keine Sportart pauschal ausschließen oder pausieren.
+E-Sport bleibt für Haupttipps und Kombis zugelassen, Live-Tipps und ihre
+Modellprozente bleiben sichtbar. Bestehende Datenprüfungen gelten weiter.
+Verbesserungen jetzt entwickeln und am bisherigen Modell messen, nicht erst
+auf mehr Daten warten. Nur eine Person bearbeitet denselben Code.
+**Arbeitsauftrag vorgemerkt, noch nicht umgesetzt oder veröffentlicht.**
+
+1. **Fallenfilter und Formstärke jetzt auswerten.** November-Regeln und
+   Stichtage beibehalten. [Fallenfilter](docs/audits/2026-11-09-fallenfilter-vorab.md):
+   291 von 2.320 Fällen als Fallen gezählt (Minimum 150), Ergebnis noch offen.
+   Formstärke: Claudes 970 Ergebnisse zuerst auf passende Vergleichspaare
+   prüfen. Skripte: `scripts/trap_filter_measurement.py` und
+   `scripts/form_strength_measurement.py`. Keine nachträgliche Schwellenwahl.
+2. **E-Sport:** Gemeinsame Wahrscheinlichkeitskorrektur entwickeln, dann
+   auf späteren Spielen je Titel und Teamposition prüfen. Gegen das aktuelle
+   Modell und „immer Team 1“ auf denselben Spielen vergleichen. Seit 20.11.
+   25/63 Haupttreffer statt 58,2 % erwartet (Team 1: 15/31, Team 2: 10/32).
+   Reihenfolge ist keine Tippregel. Keine Sperre als Ersatz für die Reparatur.
+3. **Live:** Historische Torbasis passend zu Liga, Minute, Spielstand und
+   Platzverweisen sowie erwartete Nachspielzeit einbauen. Aktuelle Spielphase
+   berücksichtigen, keine Pflicht zur Vorabprognose. Numerische xG je Team
+   mit Zeit und Spiel-ID aus regulären Daten versioniert speichern; fehlend
+   ist nicht null. Schüsse, Schüsse aufs Tor und Druck im Vergleich einzeln
+   prüfen. Stand 23.12.: 31 Spiele, 14 verifizierte Endstände. Die getrennte
+   [Prüfung Tore ohne xG und Ecken](docs/audits/2026-12-05-live-tore-ecken-datenerfassung.md)
+   unverändert lassen. Nicht auf deren Trainingsschnitt warten, um den
+   übrigen Live-Umbau zu beginnen.
+4. **Tageskombis:** Gesamtchance ergänzend zum bisherigen Ø je Einzeltipp
+   vorsehen, beides eindeutig unterscheiden. Produkt nur als Schätzung bei
+   unabhängigen Spielen. Öffentliche Scheine: 16/47 komplett richtig,
+   Ø je Leg 76,6 %, Produkt im Mittel 39,2 %. Separate 3er-Studie nicht öffnen.
+5. **NHL und Fußball:** Laufende NHL-Prüfung über sieben Spieltage fortsetzen
+   (Details unten), keine pauschale Sperre unter 60 %. Fußball auf getrennten
+   späteren Spieltagen prüfen, besonders ab 80 % (181/231 vs. 83,0 % erwartet).
+   Auch RisikoBet und Volleyball nach Kalibrierung, Brier und Log-Loss auf
+   vergleichbaren Märkten beurteilen, nicht nach Trefferquote allein.
+
+**Quoten nur separat bewerten:** Bei 1.069 Haupttipps mit Preis waren 998
+Quoten als veraltet markiert, 71 frisch. −2,8 % ist eine historische Rechnung,
+keine belegte Einsatzbilanz. Keine Quoten ins Modell, keine Extrascans,
+Backups oder DB-Kopien. Die reguläre NHL-Kontrolle unten bleibt fällig.
+
+## 23.12.2026 · 09:57 Zürich – PR #236 live, Ergebnisnachweis ausstehend
+
+**Zuerst nach dem regulären 12:15-Lauf die NHL-Abrechnung prüfen.**
+Der Lauf um 09:15 endete mit Exit 0, war aber **vor** dem Deploy. Die letzte
+NHL-Ergebnisseite im Archiv stammte vom 22.12. um 03:43. Alle elf Spiele der
+Nacht (IDs 2026020590–2026020600, 22 Modellseiten) waren um 09:57 noch offen.
+Keine Niederlagen daraus ableiten. Keine manuellen Jobs, externen Abrufe,
+Datenkopien oder Backups; vorhandene Produktionsdaten nur lesend (SQLite `mode=ro`).
+
+### Nächste Prüfungen
+
+1. **NHL:** Bei `betboy-quotes.service` den tatsächlichen Laufzeitpunkt und Exit
+   prüfen, dann `evidence_settlement.nhl_finals` (pending, requested, error).
+   In `sports_completed_history.db` und `forecast_evidence.db` Endstände und
+   Abrechnung je Spiel abgleichen: ID, beide Teams, Start, REG/OT/SO.
+   Bei Lücken Quelle, Zuordnung und Verbuchung getrennt prüfen. Der neue
+   Pfad nutzt höchstens eine gemeinsame Ergebnisseite für offene Spiele
+   3–72 Stunden nach Beginn, auch ohne zukünftige NHL-Partie.
+2. **NHL-Studie – 3/7 Spieltage, keine Regeländerung.** Nur die erste vollständige
+   vor Spielbeginn veröffentlichte H2H-Hauptkarte je Spiel aus
+   `wettfinder_default_event_leads` (`consumer_tips.db`). Start 20.12. 09:46,
+   dann 06:00 bis vor 06:00 Zürich. A = ungerundet ≥ 60 %; B = A plus stärkerer
+   Angriff und bessere Abwehr auf der Tippseite. Fehlende Stärke separat.
+   Nur belegte Endstände, keine Doppelzählung mit den 9er-/5er-Sonderlisten,
+   allen Seiten, gerenderten Karten oder dem früheren 145er-Rückblick.
+
+   | Fenster ab | Hauptkarten | A und B jeweils | Treffer REG / OT / SO |
+   |---|---:|---|---|
+   | 20.12. 09:46 | 8 | 3/5 (60 %), 0 offen | 2 / 1 / 0 |
+   | 21.12. 06:00 | 5 | 1/3 (33,3 %), 0 offen | 1 / 0 / 0 |
+   | 22.12. 06:00 | 11 | 0 entschieden, 2 offen | – |
+   | Gesamt | 24 | 4/8 (50 %), 2 offen | 3 / 1 / 0 |
+
+   Offen in A und B: Dallas Stars (2026020597, 70,23 %) und Minnesota Wild
+   (2026020598, 65,85 %). Keine fehlenden Stärkenbelege in A. B hat bislang
+   0 Fehler vermieden und 0 Treffer verloren. Bestehende Morgenprüfung
+   weiterlaufen lassen, keinen zweiten Termin anlegen. Nach sieben Spieltagen
+   mit gleich vielen Top-Chancen je Tag aus A vergleichen; offene Fälle
+   nachziehen, spätestens 10.01.2027 mit Restliste abschließen.
+3. **Nächster regulärer Nachtlauf:** NBA-Dateien für 21./23.12. waren zu alt
+   (`slate_clock_expired`). Frische, Folgetag und Endstände innerhalb der vier
+   Abrufplätze prüfen. Volleyball: sechs Ligen einzeln nachsehen, vor allem
+   französische Endstände (6 offen) und deutsche Preisantwort. Wiederholungen
+   nur bei vorübergehenden Transportfehlern. Handball-Linienvergleich bei
+   neuen Spielen fortsetzen. RisikoBet v4: 8 Paare, alle offen, erst nach
+   bestätigten Ergebnissen vergleichen.
+4. **Quellen:** Tennis-Spielplan bisher SofaScore, ersatzweise ESPN ATP/WTA;
+   alle drei Zugriffe zuletzt HTTP 403. The Odds API liefert separat Quoten.
+   Optionaler Ersatz SportStatsAPI noch nicht eingerichtet; Zugang nur über
+   geschützte Konfiguration. API-Hockey meldet für Liga 19 und 51
+   `api_plan_error`. Keine Buchung oder Schlüsseländerung ohne Auftrag.
+
+### Erledigt und überprüft
+
+- [PR #236](https://github.com/xantharu123-png/btts-pro-analyzer/pull/236),
+  [Prüfbericht](docs/audits/2026-12-23-nhl-gruen-sportarten.md): GitHub main
+  und VPS `fd2e54e`; Branch `ace459a` mit identischem Tree vor dieser lokalen Doku.
+  Beide Healthchecks ok, sieben Timer aktiv. Kein Workerstart, keine geänderten
+  Veröffentlichungen. 6 CI-Prüfungen grün, lokal 591 Tests pro Preisregel,
+  363 angrenzende und 150 Preistests pro Regel; keine Vollsuite.
+- Erste Karte ≠ Qualitätsurteil. Grün nur bei statistisch geprüften, zugelassenen
+  Hauptkarten: ab 70 % hell, ab 80 % kräftiger. Dubai Basketball 50,4 % im
+  Produktionsrender neutral. Direkte Mindestquote 1,20 ohne Rundungstoleranz.
+- 22.12., alle Seiten: NHL 1/4; Form/Belastung hätte nur Philadelphia zu
+  Columbus gedreht (2/4). E-Sport 1/3, zwei Startverlegungen jetzt separat
+  ausgewiesen. Volleyball 10/10 entschieden (7/7 gerendert), sechs offen:
+  alte +2,5-Satz-Auswahl, kein Nachweis für die neue Auswahlregel.
+
 ## 26.11.2026 – Live ohne Vorabprognose
 
 - Automatischer Live-Ticker vergleicht die vorhandenen offenen Tormärkte aus

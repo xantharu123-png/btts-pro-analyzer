@@ -83,6 +83,12 @@ def test_first_frozen_pair_once_only_after_native_result_and_not_in_a_pre_result
     assert stats['by_side']['home']['settled'] == 1
     assert stats['new']['brier'] == pytest.approx(.35**2)
     assert stats['old']['brier'] == pytest.approx(.25**2)
+    from math import log
+    assert stats['new']['log_loss'] == pytest.approx(-log(.65))
+    assert stats['old']['gap_pp'] == pytest.approx(25)
+    assert stats['old']['markets']['draw_90_minutes']['log_loss'] == pytest.approx(-log(.75))
+    assert stats['same_market']['settled'] == 0
+    assert stats['same_market']['brier'] is None
     assert stats['new']['markets']['underdog_team_over_0_5_90_minutes']['expected'] == .65
     assert report(tmp_path, now) == stats
 
@@ -110,6 +116,7 @@ def test_same_market_is_a_pair_not_a_change_and_missing_archive_is_not_created(t
     stats = report(tmp_path, now)
     assert stats['different'] == 0 and stats['settled'] == 1
     assert stats['new']['expected'] == stats['old']['expected'] == .19
+    assert stats["same_market"]["settled"] == 1 and stats["same_market"]["expected"] == .19
 
 
 @pytest.mark.parametrize('changes', [

@@ -28,6 +28,7 @@ class _Scored:
     best_of: int
     p: float
     hit: int
+    position: str
 
 
 def _parse_clock(value):
@@ -67,7 +68,7 @@ def _prematch_result(row, start, as_of):
     if (row["termination"] != "normal" or type(winner) is not int or winner not in (home, away)
             or type(hit) is not int or hit != int(winner == selected)):
         return "invalid_result", None
-    return "scored", _Scored(title, row["series_type"], p / 100.0, hit)
+    return "scored", _Scored(title, row["series_type"], p / 100.0, hit, "team1" if selected == home else "team2")
 
 
 def _wilson(hits, n):
@@ -92,7 +93,8 @@ def _evaluate(rows, constant, alpha):
     if constant is not None:
         strategies["earlier_hit_rate"] = lambda p: constant
     if alpha is not None:
-        strategies["earlier_fit_shrink_to_50"] = lambda p: 0.5 + alpha * (p-0.5)
+        from esports_pair_capture import shrink_probability
+        strategies["earlier_fit_shrink_to_50"] = lambda p: shrink_probability(p, alpha)
     models = {}
     for label, prediction in strategies.items():
         points = [(prediction(row.p), row.hit) for row in rows]
@@ -102,6 +104,7 @@ def _evaluate(rows, constant, alpha):
             "log_loss": fsum(_log_loss(p, hit) for p, hit in points) / n,
         }
     return {"n": n, "hits": hits, "hit_rate": hits/n, "hit_rate_wilson95": _wilson(hits, n),
+            "first_team_wins": sum(row.hit if row.position == "team1" else 1-row.hit for row in rows),
             "models": models}
 
 
@@ -119,6 +122,9 @@ def _paired_scores(pairs):
     hits = sum(row.hit for row, _ in pairs)
     return {
         "n": n, "hits_original_side": hits, "hit_rate_wilson95": _wilson(hits, n),
+        "first_team_wins": sum(row.hit if row.position == "team1" else 1-row.hit for row, _ in pairs),
+        "raw_mean": fsum(row.p for row, _ in pairs) / n,
+        "comparison_mean": fsum(p for _, p in pairs) / n,
         "brier_raw": base, "brier_comparison": comparison,
         "brier_delta_comparison_minus_raw": comparison - base,
         "log_loss_raw": fsum(_log_loss(row.p, row.hit) for row, _ in pairs) / n,
@@ -128,6 +134,7 @@ def _paired_scores(pairs):
 
 
 def _paired_report(connection, holdout):
+    from esports_pair_capture import CALIBRATION_VERSION, shrink_probability
     table = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='esports_shadow_pairs'"
     ).fetchone()
@@ -154,6 +161,7 @@ def _paired_report(connection, holdout):
         logged, scored = holdout[row["match_id"]]
         p, variant, digest = row["probability"], row["variant"], row["source_input_hash"]
         if (row["logged_at"] != logged or type(p) not in (int, float) or not isfinite(p) or not 0 <= p <= 1
+                or (variant == CALIBRATION_VERSION and p != shrink_probability(scored.p))
                 or not isinstance(variant, str) or not 0 < len(variant) <= 96 or not variant.isascii()
                 or not all(c.isalnum() or c in "-_." for c in variant)
                 or not isinstance(digest, str) or len(digest) != 64
@@ -164,11 +172,16 @@ def _paired_report(connection, holdout):
     variants = {}
     for version, pairs in sorted(grouped.items()):
         titles, formats = defaultdict(list), defaultdict(list)
+        positions, combinations = defaultdict(list), defaultdict(list)
         for row, p in pairs:
             titles[row.title].append((row, p))
+            positions[row.position].append((row, p))
+            combinations[f"{row.title} {row.position}"].append((row, p))
             formats[f"BO{row.best_of}"].append((row, p))
         variants[version] = {
             "same_matches": _paired_scores(pairs),
+            "by_position": {key: _paired_scores(group) for key, group in sorted(positions.items())},
+            "by_title_position": {key: _paired_scores(group) for key, group in sorted(combinations.items())},
             "by_title": {title: _paired_scores(group) for title, group in sorted(titles.items())},
             "by_format": {fmt: _paired_scores(group) for fmt, group in sorted(formats.items())},
         }
@@ -244,6 +257,8 @@ def audit(
         "fit": {"n": len(train), "earlier_hit_rate": constant, "shrink_alpha": alpha},
         "holdout": _evaluate(test, constant, alpha),
         "holdout_by_title": _groups(test, lambda row: row.title, constant, alpha),
+        "holdout_by_position": _groups(test, lambda row: row.position, constant, alpha),
+        "holdout_by_title_position": _groups(test, lambda row: f"{row.title} {row.position}", constant, alpha),
         "holdout_by_format": _groups(test, lambda row: f"BO{row.best_of}", constant, alpha),
         "holdout_by_title_format": _groups(test, lambda row: f"{row.title} BO{row.best_of}", constant, alpha),
         "holdout_raw_70_plus": _evaluate(high, constant, alpha),

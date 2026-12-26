@@ -50,6 +50,39 @@ def _select(path, sql):
         return conn.execute(sql).fetchall()
 
 
+def test_xg_extension_keeps_zero_null_identity_and_first_clock_separate(tmp_path):
+    from live_stat_archive import record_live_batch
+
+    path = tmp_path / "archive.db"
+    row = packet()
+    for team, value in zip(row["statistics"], ("0.45", 0)):
+        team["statistics"].append({"type": "expected_goals", "value": value})
+    assert record_live_batch([row], received_at=_at(75), db_path=path) == 1
+    row["statistics"][0]["statistics"][-1]["value"] = "0.65"
+    record_live_batch([row], received_at=_at(75.5), db_path=path)
+    row["fixture"]["status"]["elapsed"] = 60
+    row["statistics"][1]["statistics"][-1]["value"] = "nan"
+    record_live_batch([row], received_at=_at(76), db_path=path)
+    assert _select(path, """SELECT fixture_id, minute, home_xg, away_xg, observed_at, xg_revised_at, revised
+                        FROM live_samples JOIN live_xg_v1 USING(fixture_id,phase,minute,extra)
+                        ORDER BY minute""") == [
+        (501, 59, 0., .45, _at(75).isoformat(timespec="microseconds"),
+         _at(75.5).isoformat(timespec="microseconds"), 0),
+        (501, 60, None, .65, _at(76).isoformat(timespec="microseconds"), None, 0)]
+
+
+def test_xg_extension_never_reconstructs_past_measurements(tmp_path):
+    from live_stat_archive import record_live_batch
+
+    path = tmp_path / "archive.db"
+    record_live_batch([packet()], received_at=_at(75), db_path=path)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("DROP TABLE IF EXISTS live_xg_v1")
+    record_live_batch([packet()], received_at=_at(75.5), db_path=path)
+    record_live_batch([packet(60)], received_at=_at(76), db_path=path)
+    assert _select(path, "SELECT minute FROM live_xg_v1") == [(60,)]
+
+
 def test_normal_ticker_records_team_counters_and_ft_without_a_tip_or_extra_request(tmp_path):
     from live_stat_archive import record_live_batch
 

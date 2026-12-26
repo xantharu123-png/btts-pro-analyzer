@@ -18,6 +18,28 @@ def test_no_receipts_never_mean_a_loss_or_backfill(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+def test_quality_uses_first_cards_not_just_hits_and_keeps_volley_lines_separate():
+    import math
+    from sport_page_report import probability_quality
+
+    cards = [dict(sport='football', market_key='RESULT_HOME', probability=p, status=s)
+             for p, s in [(.80, 'LOSS'), (.79, 'WIN'), (.98, 'UNRESOLVED')]]
+    cards.append(dict(sport='basketball', market_key='H2H', probability=.95, status='WIN'))
+    volleyball = [dict(market=['handicap', side, line], probability=p, result=result)
+                  for side, line, p, result in [('home', 1.5, .9, 'win'), ('away', -1.5, .6, 'loss'),
+                                                ('away', 1.5, .7, 'open')]]
+    quality = probability_quality(cards, volleyball)
+    high = quality['football_80_plus']
+    assert high['settled'] == 1 and high['hits'] == 0 and high['gap_pp'] == pytest.approx(80)
+    assert high['brier'] == pytest.approx(.64) and high['log_loss'] == pytest.approx(-math.log(.2))
+    assert quality['football']['settled'] == 2
+    assert quality['football_by_market']['RESULT_HOME'] == quality['football']
+    assert len(quality['volleyball_by_market']) == 2
+    assert quality['volleyball_by_market']['handicap:1.5']['settled'] == 1
+    assert quality['volleyball_by_market']['handicap:-1.5']['hits'] == 0
+    assert probability_quality([], [])['football']['log_loss'] is None
+
+
 def _tip():
     return dict(provider_event_id="123", competitor_a="AAA", competitor_b="BBB", competitor_a_id="11",
                 competitor_b_id="12", starts_at=START, selection="BBB", probability=.60,

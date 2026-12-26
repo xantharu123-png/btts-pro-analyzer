@@ -124,6 +124,9 @@ def render_daily_accumulators(st, *, as_of=None, directory=None):
             percent = round(100 * math.fsum(leg["probability"] for leg in card["legs"]) / card["size"])
             display = "<1" if percent == 0 else ">99" if percent == 100 else str(percent)
             st.progress(max(1, min(99, percent)), text=f"Ø Modellchance je Einzeltipp: {display} %")
+            joint = round(100 * card["chance"], 1)
+            label = "<0,1" if joint == 0 else ">99,9" if joint == 100 else str(joint).replace(".", ",")
+            st.caption(f"Gesamter Schein vor Spielbeginn: {label} % · Schätzung bei unabhängigen Spielen")
             for leg in card["legs"]:
                 start = _time(leg["starts_at"]).astimezone(ZURICH).strftime("%H:%M")
                 st.text(f"{start}  {leg['event_label']}\n{_selection_label(leg)}")

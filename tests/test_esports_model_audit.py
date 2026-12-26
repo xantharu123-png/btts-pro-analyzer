@@ -76,7 +76,24 @@ def test_empty_training_does_not_invent_a_fitted_strategy(tmp_path):
     assert set(result["holdout"]["models"]) == {"raw_elo", "chance_50"}
 
 
+def test_first_team_benchmark_is_scored_on_same_held_out_games(tmp_path):
+    file = tmp_path / "ledger.db"
+    with sqlite3.connect(file) as db:
+        db.executescript(_SCHEMA)
+        _pick(db, 1, "2026-09-01T18:00:00+02:00", 80, 1)
+        _pick(db, 2, "2026-11-05T00:05:00+01:00", 78, 1)
+        _pick(db, 3, "2026-11-06T00:05:00+01:00", 63, 0,
+              selected_team_id=12, winner_team_id=11, selection="B", title="LoL")
+    r = audit(file, as_of=_REPORT_TIME)
+    assert r["holdout"]["first_team_wins"] == 2
+    assert r["holdout"]["hits"] == 1
+    assert r["holdout_by_position"]["team2"]["hits"] == 0
+    assert r["holdout_by_title"]["LoL"]["first_team_wins"] == 1
+    assert r["holdout_by_position"]["team1"]["n"] == 1
+
+
 def test_pairs_match_the_exact_published_clock_and_only_score_normal_settlements(tmp_path):
+    from esports_pair_capture import CALIBRATION_VERSION
     file = tmp_path / "ledger.db"
     with sqlite3.connect(file) as db:
         db.executescript(_SCHEMA)
@@ -97,16 +114,22 @@ def test_pairs_match_the_exact_published_clock_and_only_score_normal_settlements
             (2, "2026-11-05T04:04:00+01:00", "a"*64, RECENCY_VERSION, 0.40),
             (3, observed, "a"*64, RECENCY_VERSION, 0.40),
             (4, observed, "b"*64, RECENCY_VERSION, 0.99),
+            (1, observed, "a"*64, CALIBRATION_VERSION, .33),
         ])
     pair_report = audit(file, as_of=_REPORT_TIME)["prospective_pairs_in_holdout"]
     assert pair_report["status"] == "scored"
-    assert pair_report["invalid_holdout_rows"] == 2
+    assert pair_report["invalid_holdout_rows"] == 3
+    assert CALIBRATION_VERSION not in pair_report["variants"]
     result = pair_report["variants"][RECENCY_VERSION]
     stats = result["same_matches"]
     assert stats["n"] == result["by_title"]["CS2"]["n"] == result["by_format"]["BO3"]["n"] == 1
     assert stats["brier_raw"] == pytest.approx(0.74**2)
     assert stats["brier_comparison"] == pytest.approx(0.40**2)
     assert stats["comparison_picks_other_side"] == 1
+    assert result["by_position"]["team1"] == result["by_title_position"]["CS2 team1"] == stats
+    assert stats["first_team_wins"] == 0
+    assert stats["raw_mean"] == .74
+    assert stats["comparison_mean"] == .40
 
 
 def test_legacy_optional_pairs_table_without_contract_is_not_scored(tmp_path):

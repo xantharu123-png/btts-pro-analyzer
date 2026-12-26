@@ -13,6 +13,7 @@ from consumer_tip_performance import build_consumer_tip_performance_report
 from handball_display_history import build_handball_display_performance, _wilson
 from team_customer_facts import _joint_strength_reason
 from volleyball_history import performance
+from forecast_quality import add_score, empty_scores
 
 _DEFAULT = "wettfinder_default_event_leads"
 _RENDERED = EVENT_LEAD_SURFACES["wettfinder_automatic"]
@@ -201,6 +202,28 @@ def _esports_statuses(root, cards, surface, start, stop, cutoff):
         yield "SUPERSEDED" if row["status"] == "UNRESOLVED" and ids.get(key) in changed else row["status"]
 
 
+def probability_quality(cards, volleyball):
+    """One original offered lead per game. Never pool materially different set lines."""
+    football, high = empty_scores(), empty_scores()
+    football_markets, volley_markets = {}, {}
+    for row in cards:
+        if row["sport"] == "football" and row["status"] in ("WIN", "LOSS"):
+            p, hit = row["probability"], row["status"] == "WIN"
+            add_score(football, p, hit)
+            add_score(football_markets.setdefault(row["market_key"], empty_scores()), p, hit)
+            if p >= .8:
+                add_score(high, p, hit)
+    for row in volleyball:
+        if row["result"] in ("win", "loss"):
+            kind, side, line = row["market"]
+            key = f"{kind}:{line}" if line is not None else kind
+            if kind == "total_sets":
+                key += ":" + side
+            add_score(volley_markets.setdefault(key, empty_scores()), row["probability"], row["result"] == "win")
+    return dict(football=football, football_80_plus=high, football_by_market=football_markets,
+                volleyball_by_market=volley_markets)
+
+
 def report(root, first, last, cutoff=None):
     root = Path(root)
     cutoff = _utc(cutoff or datetime.now(timezone.utc))
@@ -229,4 +252,5 @@ def report(root, first, last, cutoff=None):
         by_sport[name] = counts({"win": "WIN", "loss": "LOSS"}.get(r["result"], "UNRESOLVED") for r in model)
     return dict(surface=ALL_PAGE_LEADS, from_day=str(first), through_day=str(last), as_of=cutoff.isoformat(),
                 scope="prospective_offers_not_renders", model_only=["handball", "volleyball"],
-                offered=by_sport, rendered=rendered, nhl=nhl_summary(nhl))
+                offered=by_sport, rendered=rendered, nhl=nhl_summary(nhl),
+                quality=probability_quality(cards, volley))

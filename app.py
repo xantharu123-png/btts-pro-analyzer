@@ -3298,6 +3298,7 @@ def _render_live_football(analyzer, *, viewer_active):
     games = games_in_start_order(view.rows)
     admitted, reasons = {}, {}
     study, paired_observations = _live_pressure_study_on(), []
+    phase_probes = []
     now = datetime.now(timezone.utc)
     for game in games:
         age = fresh_age(game.detailed_at, now)
@@ -3328,6 +3329,8 @@ def _render_live_football(analyzer, *, viewer_active):
                 game.fixture, ordinary, dismissal, age=age, freemode=config.freemode,
                 recent_window=window, phase_status=phase_status,
             )
+            if window and phase_status == "ready":
+                phase_probes.append((game, ordinary, window, received))
         except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError):
             # Malformed data in one game cannot erase the rest of the scoreboard.
             reasons[game.id] = "Kein verlässlicher Live-Tipp"
@@ -3367,6 +3370,14 @@ def _render_live_football(analyzer, *, viewer_active):
     for game, ordinary, history, received in paired_observations:
         _record_ticker_pressure_study(feed, game, ordinary, history, received_at=received,
                                      now=datetime.now(timezone.utc), viewer_active=viewer_active)
+    for game, ordinary, window, received in phase_probes:
+        try:
+            import live_phase_probe
+            live_phase_probe.record(feed, game, ordinary, window, received,
+                                    now=datetime.now(timezone.utc), viewer_active=viewer_active)
+        except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError,
+                OSError, RuntimeError, StopIteration, sqlite3.Error) as exc:
+            logging.getLogger(__name__).warning("Live phase comparison skipped: %s", type(exc).__name__)
 
 
 def _red_card_entry(

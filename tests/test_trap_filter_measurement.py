@@ -3,6 +3,8 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from scripts import trap_filter_measurement as tfm
 
 T0 = datetime(2026, 11, 10, tzinfo=timezone.utc)
@@ -99,7 +101,10 @@ def test_verdict_needs_enough_traps_and_both_conditions():
     assert not weak_rest["conditions"][1]["met"]
 
 
-def test_load_reads_both_databases_read_only(tmp_path):
+@pytest.mark.parametrize("folder", ["", "Test #1 %20 Zürich"])
+def test_load_reads_both_databases_read_only(tmp_path, folder):
+    tmp_path = tmp_path / folder
+    tmp_path.mkdir(exist_ok=True)
     tips, evidence = tmp_path / "consumer_tips.db", tmp_path / "forecast_evidence.db"
     with sqlite3.connect(tips) as conn:
         conn.execute("create table consumer_tip_publications (publication_id text, surface text, "
@@ -128,6 +133,10 @@ def test_load_reads_both_databases_read_only(tmp_path):
         conn.execute("insert into forecast_results values ('football:7', 'OVER_2_5', 'Over 2.5', 'LOSS', "
                      "'2026-11-11T00:00:00+00:00')")
     first, quotes, results, forecast_quotes = tfm.load(tips, evidence)
+    missing = tmp_path / "missing.db"
+    with pytest.raises(sqlite3.OperationalError):
+        tfm.load(str(tips), str(missing))
+    assert not missing.exists()
     records = tfm.tip_records(first, quotes, results, T0, T1, forecast_quotes)
     assert records == [
         {"sport": "football", "surface": "app", "published": T0 + timedelta(hours=9), "p": 0.66, "odds": 1.95,
