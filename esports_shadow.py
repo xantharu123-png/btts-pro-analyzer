@@ -410,6 +410,7 @@ class EsportsShadowLog:
                         (match_id, now, last_five[2], last_five[0], last_five[1]),
                     )
                     record_pair(connection, match_id=match_id, logged_at=now,
+                                selected_probability=float(candidate.model_probability) / 100,
                                 source_input_hash=last_five[2], original=captured["original"])
                     recent = esports_recent_facts(match, original)
                     if recent is not None:

@@ -1,5 +1,57 @@
 # BetBoy - Übergabe auf einen neuen PC
 
+## 26.12.2026 · Weiter nach lokaler Umsetzung des Modellaudits
+
+**Hier weiterlesen:** `C:/Projekt/BetBoy/betboy-app/.worktrees/modellaudit-20261225`,
+Branch `codex/modellaudit-20261225`. [Prüfbericht](docs/audits/2026-12-26-modellaudit.md) und
+[oberster Arbeitsstand](TODO_AKTUELL.md). Die lokalen Texte des 23.12. wurden
+in die Historie übernommen; die vorherige Arbeitskopie selbst blieb unverändert.
+
+- GitHub main und VPS bei der Kontrolle am 26.12. identisch `fd2e54e` (#236).
+  Neue Änderungen lokal. Kein PR, kein Push und kein Deployment für das Modellaudit.
+- Nach ausdrücklicher Veröffentlichung: erst grüne CI, dann die regulären, nicht
+  erzwungenen E-Sport- und Live-Messungen kontrollieren. Die Tabelle der Live-Paare
+  ist `live_phase_pairs_v2`; xG-Historie `live_xg_v1`. Nicht nachträglich befüllen.
+- Spielergebnis, Auswahl, Preis und Rendite getrennt halten. Die drei automatischen
+  Prüfungen (Gasttor, Live ohne xG/Ecken und NHL) nicht verdoppeln. Gasttorbericht
+  als betboy im App-Verzeichnis mit `python -B -m scripts.away_shadow_report`;
+  solange collecting keine Zwischenbilanz. Keine zusätzlichen Abrufe oder Backups.
+
+## 23.12.2026 · Weiter nach dem Modellaudit
+
+Arbeitskopie: `C:\Projekt\BetBoy\betboy-app\.worktrees\nhl-ergebnisse-20261223`.
+Die drei lokalen Dokuänderungen bewahren. [Oberster To-do-Block](TODO_AKTUELL.md)
+ist maßgeblich: **jetzt bauen und parallel prüfen, nichts pauschal abschalten**.
+E-Sport bleibt in Haupttipps und Kombis, Live-Prozente bleiben sichtbar.
+Zuerst Fallenfilter und Formstärke auswerten, dann die Modellverbesserungen
+umsetzen. Nur ein Bearbeiter je Änderung. Die reguläre NHL-Kontrolle nach
+12:15 Zürich bleibt separat bestehen. Kein neuer Code oder Deploy seit dem
+unten dokumentierten Stand durch diese Übergabe.
+
+## 23.12.2026 – BetBoy nach PR #236 · Stand 09:57 Europe/Zurich
+
+**Hier weiterlesen:** `C:\Projekt\BetBoy\betboy-app\.worktrees\nhl-ergebnisse-20261223`.
+Maßgeblich sind die obersten Abschnitte von [TODO_AKTUELL.md](TODO_AKTUELL.md)
+und [STATUS.md](STATUS.md) in genau dieser Arbeitskopie. Diese Übergabe ist
+lokal, nicht auf GitHub. Änderungen in anderen Worktrees unangetastet lassen.
+
+- **Live:** [PR #236](https://github.com/xantharu123-png/btts-pro-analyzer/pull/236)
+  gemergt, GitHub main und VPS `fd2e54e`. Branch `codex/nhl-ergebnisse-20261223`
+  mit `50f76cb` und `ace459a`, vor diesen drei lokalen Markdown-Änderungen
+  identischer Dateibaum. Kein weiterer Deploy nötig. Der abschließende
+  CR-Zeilenfehler im Übertragungsskript trat nach erfolgreicher Prüfung auf;
+  VPS-Commit, App, Caddy, sieben Timer und beide Healthchecks separat bestätigt.
+- **Zuerst:** nach 12:15 Uhr Zürich nur die Belege des regulären Quotenlaufs
+  lesen. Die elf offenen Spiele der Nacht stammen noch aus der Zeit vor
+  dem Fix. Details und IDs in der To-do-Liste. Keine Sportabrufe, manuellen
+  Jobs, Backups oder DB-Kopien. Keine Schlüsselwerte in Doku oder Chat.
+- **Studie:** laufende NHL-Nachprüfung nicht doppelt anlegen. 3/7 Fenster,
+  A und B jeweils 4/8, Dallas und Minnesota offen. Erstseiten-Bilanz getrennt
+  von den tatsächlich gerenderten Karten und den Angeboten über alle Seiten.
+- **Danach:** NBA und Volleyball erst anhand des nächsten regulären Laufs
+  bestätigen. Tennis-Ersatz nicht konfiguriert, europäische Hockey-Zugriffe
+  tarifbedingt eingeschränkt. Keine neuen Abos. [Prüfbericht und Grenzen](docs/audits/2026-12-23-nhl-gruen-sportarten.md).
+
 ## 11.11.2026 10:00 – Übergabe an Codex: Stand 09.–11.11. (Releases 20261110-1 bis 20261111-2)
 
 - **Ausführlich:** `docs/handoffs/2026-11-11-claude-uebergabe-codex.md`. Dort stehen Release-Verfahren, Termine,

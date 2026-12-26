@@ -327,7 +327,17 @@ def paired_live_market_probabilities(ordinary, window):
     return tuple((market, side, base[market, side], probe[market, side]) for market, side in sorted(base))
 
 
-def _compare_live_markets(ordinary, *, study, phase_window=None):
+def compare_anchored_phase_markets(ordinary, window, *, league):
+    """Paired research only: all open markets, including the other side."""
+    from live_phase_anchor import COUNTS, profile
+
+    if (type(league) is not int or league not in COUNTS or not isinstance(window, dict)
+            or not isinstance(ordinary, dict) or ordinary.get("model_version") != LIVE_ONLY_MODEL_VERSION):
+        return None
+    return _compare_live_markets(ordinary, study=True, phase_window=window, anchor=profile(league))
+
+
+def _compare_live_markets(ordinary, *, study, phase_window=None, anchor=None):
     from scanners.ultra_live_scanner_v3 import UltraLiveScanner
 
     if not isinstance(ordinary, dict):
@@ -412,7 +422,7 @@ def _compare_live_markets(ordinary, *, study, phase_window=None):
             earlier_xg = tuple(total - latest for total, latest in zip(observed, latest_xg, strict=True))
             measured = tuple((earlier_value * duration, latest_value * earlier)
                              for earlier_value, latest_value in zip(earlier_xg, latest_xg, strict=True))
-            if all(abs(old - new) <= 8 * max(math.ulp(old), math.ulp(new)) for old, new in measured):
+            if not study and all(abs(old - new) <= 8 * max(math.ulp(old), math.ulp(new)) for old, new in measured):
                 return []  # No measured pace or side change, even when earlier xG was unbalanced.
 
             # Hold the score, horizon, dismissal factors and exposure fixed.
@@ -421,6 +431,18 @@ def _compare_live_markets(ordinary, *, study, phase_window=None):
             prior_pace = sum(earlier_xg) / (2 * earlier)
             pseudo = tuple(_LIVE_ONLY_PSEUDO_MINUTES * prior_pace * factor for factor in factors)
             exposure = earlier + 2 * duration + _LIVE_ONLY_PSEUDO_MINUTES
+            if anchor is not None:
+                first, second, added = anchor
+                # A half includes its stoppage goals already. Spread second-half
+                # goals over 45 + allowance, not 45 plus extra goals on top.
+                # Dismissals modify only the prior, not observed on-field xG.
+                remaining += added
+                future = tuple(
+                    b + a * max(45 - minute, 0) / 45 if first_half
+                    else b * remaining / (45 + added)
+                    for a, b in zip(first, second, strict=True))
+                pseudo = tuple(_LIVE_ONLY_PSEUDO_MINUTES * mean / remaining * factor
+                               for mean, factor in zip(future, factors, strict=True))
             reference = tuple((xg + 2 * duration * (xg / earlier) + prior) / exposure * remaining
                               for xg, prior in zip(earlier_xg, pseudo, strict=True))
             rates = tuple((xg + 2 * latest + prior) / exposure * remaining

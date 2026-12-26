@@ -141,6 +141,9 @@ render_daily_accumulators(st, as_of='2030-01-07T12:00:00+00:00')
     bar, = app.get('progress')
     assert (bar.proto.value, bar.proto.text) == (fill, f'Ø Modellchance je Einzeltipp: {percent} %')
     other_text = ' '.join(el.value for el in [*app.caption, *app.markdown])
+    joint = round(100 * prod(probabilities), 1)
+    label = '<0,1' if joint == 0 else '>99,9' if joint == 100 else str(joint).replace('.', ',')
+    assert f'Gesamter Schein vor Spielbeginn: {label} % · Schätzung bei unabhängigen Spielen' in other_text
     assert 'Alle ' + str(len(probabilities)) + ' richtig' not in other_text
     assert 'multipliziert' not in other_text
 

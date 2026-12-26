@@ -34,6 +34,34 @@ def _pick(picks, market, side):
     return next(row for row in picks if (row.market, row.side) == (market, side))
 
 
+def test_anchored_phase_limits_quiet_start_and_does_not_replace_the_public_model():
+    current = _snapshot((.07, .04), minute=20, phase="1H")
+    window = _window((0., 0.), minute=20, duration=5)
+    original = comparison.compare_recent_phase_markets(current, window)
+    assert _pick(original, "ft_total", "under_0_5").probability > .65
+    candidate = comparison.compare_anchored_phase_markets(current, window, league=39)
+    assert _pick(candidate, "ft_total", "under_0_5").probability < .4
+    assert comparison.compare_recent_phase_markets(current, window) == original
+    assert comparison.compare_anchored_phase_markets(current, window, league=None) is None
+    assert comparison.compare_anchored_phase_markets(current, window, league=9999999) is None
+    assert comparison.compare_anchored_phase_markets(current, {}, league=39) is None
+
+
+def test_anchored_phase_uses_added_time_score_and_verified_dismissal_only_once():
+    late = _snapshot((1., .8), minute=89, score=(1, 0))
+    window = _window((.10, .04), minute=89)
+    probe = comparison.compare_anchored_phase_markets
+    picks = probe(late, window, league=39)
+    assert _pick(picks, "ft_total", "over_1_5").probability > .07
+    assert _pick(picks, "ft_result", "home").probability > .8
+    ten = _snapshot((1., .8), minute=89, score=(1, 0), red=1)
+    assert (_pick(probe(ten, window, league=39), "team_scores", "away").probability
+            < _pick(picks, "team_scores", "away").probability)
+    assert not any(p.has_clear_lift for p in probe(
+        _snapshot((2., 1.), minute=64, red=1), _window((.25, .125), minute=64), league=39))
+    assert probe(dict(late, prematch_prior_source="forbidden"), window, league=39) is None
+
+
 def test_latest_verified_acceleration_can_support_overall_goal_market():
     current = _snapshot((1.1, 1.1), score=(1, 1))
     recent = _window((.95, .95))

@@ -150,6 +150,14 @@ def test_board_publishes_only_a_phase_bound_to_the_current_detail_receipt(monkey
     from datetime import timedelta
     from test_live_ticker_live_only import recent_uefa
 
+    probes = []
+
+    def unavailable(feed, game, current, window, received_at, **_):
+        probes.append((game.id, window["minutes"], received_at))
+        raise OSError("offline archive unavailable")
+
+    monkeypatch.setattr("live_phase_probe.record", unavailable)
+
     now = datetime.now(timezone.utc) - timedelta(seconds=3)
     received = now + timedelta(seconds=receipt_offset)
     prior, fixture = recent_uefa()
@@ -165,6 +173,7 @@ def test_board_publishes_only_a_phase_bound_to_the_current_detail_receipt(monkey
     monkeypatch.setattr(app, "record_visible_analysis", lambda c, row, **kw: recorded.append((c, row, kw)))
     app._render_live_football(object(), viewer_active=lambda: True)
     if expect_pick:
+        assert probes == [(fid, 5, received)]
         [(candidate, row, receipt)] = recorded
         assert row["model_version"] == "live-restspiel-recent-phase-v3"
         assert receipt["snapshot_at"] == received.isoformat()
@@ -172,6 +181,7 @@ def test_board_publishes_only_a_phase_bound_to_the_current_detail_receipt(monkey
         assert any(kind == "markdown" and "Letzte 5 Spielminuten" in val for kind, val in ui.messages)
     else:
         assert not recorded
+        assert not probes
         assert any(kind == "button" and "Live-Daten passen nicht zusammen" in val[0] for kind, val in ui.messages)
 
 

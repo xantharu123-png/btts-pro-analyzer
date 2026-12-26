@@ -4,29 +4,28 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 23.12.2026 – codex/nhl-ergebnisse-20261223
+## Stand: 26.12.2026 – codex/modellaudit-20261225
 
-Basis e175497 (#235, live verifiziert). [NHL-Abrechnung, Haupttipps und
-Sportartenvergleich](docs/audits/2026-12-23-nhl-gruen-sportarten.md).
-NHL-Endstände unabhängig vom nächsten Spiel im regulären Lauf, getrennte
-E-Sport-Verlegungen, NBA-Datei und begrenzte Volleyball-Wiederholungen.
-Statistisch geprüfte Hauptkarten ab 70 % hellgrün, ab 80 % stärker grün;
-keine Änderung der Prognosen, der Reihenfolge oder der Preisregel.
-591 gezielte Tests je Preisregel, 363 angrenzende Tests und 150 Preistests
-je Preisregel. Keine Vollsuite, keine Extrascans oder Backups.
+[Modellaudit: Ergebnisse, Messgrenzen und Prüfschritte](docs/audits/2026-12-26-modellaudit.md).
+Lokal auf Basis von fd2e54e (#236, GitHub main und VPS verifiziert). Kein PR,
+Push oder Deployment für dieses Paket. Keine Extrascans, Datenkopien oder Backups.
+Keine Sperren, keine geänderte Auswahl oder Preisregel. E-Sport und Live mit
+zusätzlicher Parallelrechnung. Tageskombis mit Gesamtchance und Einzelmittel.
+Fallenfilter erfüllt seine Kriterien, keine Aktivierung. Formstärke 3/4 erfüllt.
+Nachtest 935 bestanden, ein Skip je Preisregel, Ruff grün, keine Vollsuite.
 
-Nächster regulärer Quotenlauf: nhl_finals, tatsächliche Endstände der 11
-offenen Partien vom 23.12. und überholte E-Sport-Belege prüfen. Die getrennte
-NHL-Studie nur in den festgelegten 06–06-Uhr-Fenstern fortschreiben.
-Im Nachtlauf NBA-Frische und Volleyball insbesondere Frankreich prüfen.
-Tennis: 403 bei SofaScore und ESPN, SportStatsAPI nicht eingerichtet.
-Zugriff Euro-Hockey weiterhin anbieterseitig eingeschränkt.
+Nächster Schritt: gesonderte Veröffentlichung nach Freigabe und grüner CI.
+Erst danach echte E-Sport- und Live-Paare aus regulären Läufen kontrollieren.
+Unabhängige Gasttor-, 3er- und Live-Studien nicht vorzeitig öffnen. Alle elf
+NHL-Spiele vom 22./23.12. zugeordnet; 3/7 Spieltage, Vergleich weiterführen.
+Fußball ab 80 % an neuen Tagen prüfen. Im Nachtlauf NBA-Frische und Volleyball
+insbesondere Frankreich kontrollieren. Tennis: zuletzt 403 bei SofaScore und ESPN,
+SportStatsAPI nicht eingerichtet. Zugriff Euro-Hockey weiter eingeschränkt.
 
-[RisikoBet v4](docs/audits/2026-12-22-risikobet-auswahl.md): beide Arme erst
-nach FT vergleichen. [Abrechnung #234](docs/audits/2026-12-22-risikobet-heimvorteil.md):
+[RisikoBet v4](docs/audits/2026-12-22-risikobet-auswahl.md): drei von 55 Paaren
+entschieden, alle mit Marktwechsel. Identische Märkte gesondert auswerten.
+[Abrechnung #234](docs/audits/2026-12-22-risikobet-heimvorteil.md):
 offene Zuordnungen prüfen. Heimvorteil in 897 Spielen getestet, keine Änderung.
-17 frühere floor-Fehler geklärt: direkte 1,20-Grenze ohne Toleranz,
-abweichende Preisverträge separat geprüft. CI führt das ganze Modul aus.
 
 ### Weiterhin offen aus dem Volleyball-Release
 

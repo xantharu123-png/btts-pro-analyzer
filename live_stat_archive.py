@@ -42,6 +42,32 @@ CREATE TABLE IF NOT EXISTS live_samples (
 PRAGMA user_version = 1;
 """
 
+# Additive schema. The native sample owns the clock; old availability bits
+# never become numeric values. xG-only corrections do not change the original
+# (shots/corners) study's eligibility or timestamps.
+_XG_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_xg_v1 (
+    fixture_id INTEGER NOT NULL, phase TEXT NOT NULL, minute INTEGER NOT NULL, extra INTEGER NOT NULL,
+    home_xg REAL CHECK (home_xg BETWEEN 0 AND 20), away_xg REAL CHECK (away_xg BETWEEN 0 AND 20),
+    xg_revised_at TEXT,
+    PRIMARY KEY(fixture_id,phase,minute,extra),
+    FOREIGN KEY(fixture_id,phase,minute,extra) REFERENCES live_samples(fixture_id,phase,minute,extra)
+) WITHOUT ROWID
+"""
+
+_PAIR_SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_phase_pairs_v2 (
+    fixture_id INTEGER PRIMARY KEY, phase TEXT NOT NULL, minute INTEGER NOT NULL, extra INTEGER NOT NULL,
+    start_minute INTEGER NOT NULL, start_extra INTEGER NOT NULL, recorded_at TEXT NOT NULL,
+    v3 REAL NOT NULL CHECK(v3 BETWEEN 0 AND 1), anchor REAL NOT NULL CHECK(anchor BETWEEN 0 AND 1),
+    shots_up INTEGER NOT NULL CHECK(shots_up IN (0,1)), target_up INTEGER NOT NULL CHECK(target_up IN (0,1)),
+    pressure_up INTEGER NOT NULL CHECK(pressure_up IN (0,1)),
+    matched TEXT NOT NULL CHECK(length(matched) <= 2048),
+    FOREIGN KEY(fixture_id,phase,minute,extra) REFERENCES live_xg_v1(fixture_id,phase,minute,extra),
+    FOREIGN KEY(fixture_id,phase,start_minute,start_extra) REFERENCES live_xg_v1(fixture_id,phase,minute,extra)
+)
+"""
+
 
 def _mapping(value):
     return value if isinstance(value, Mapping) else {}
@@ -108,14 +134,15 @@ def _count(values, key):
     return n if type(n) is int and 0 <= n <= 5000 else None
 
 
-def _has_xg(fields):
+def _numeric_xg(fields):
     raw = fields.get("expected_goals")
     if type(raw) not in (int, float, str):
-        return False
+        return None
     try:
-        return 0 <= float(raw) <= 20
+        value = float(raw)
+        return value if 0 <= value <= 20 else None
     except (ValueError, OverflowError):
-        return False
+        return None
 
 
 def _verified_regime(row, names, clock, reds):
@@ -161,8 +188,9 @@ def _sample(row, identity, names, received):
         digest, home_own, away_own = _verified_regime(row, names, clock, reds)
     except (ValueError, TypeError, KeyError, AttributeError):
         digest = home_own = away_own = None
+    xg = (_numeric_xg(home), _numeric_xg(away))
     return (*clock[1:], phase, *score, *shots, *targets, *corners, *reds,
-            home_own, away_own, digest, int(_has_xg(home) and _has_xg(away)))
+            home_own, away_own, digest, int(None not in xg), xg)
 
 
 def _store_sample(conn, identity, sample, received):
@@ -175,7 +203,7 @@ def _store_sample(conn, identity, sample, received):
     elif not _same_fixture(started, identity) or started["result_at"] is not None or started["result_conflict"]:
         return False
 
-    minute, extra, phase, *facts = sample
+    minute, extra, phase, *facts, xg = sample
     prior = conn.execute(
         "SELECT * FROM live_samples WHERE fixture_id=? ORDER BY phase DESC,minute DESC,extra DESC LIMIT 1", (fid,),
     ).fetchone()
@@ -187,6 +215,10 @@ def _store_sample(conn, identity, sample, received):
         if started["season"] is None and identity[5] is not None:
             conn.execute("UPDATE fixtures SET season=? WHERE id=?", (identity[5], fid))
         if (phase, minute, extra) == previous_clock:
+            conn.execute("""UPDATE live_xg_v1 SET xg_revised_at=?
+                         WHERE fixture_id=? AND phase=? AND minute=? AND extra=?
+                         AND xg_revised_at IS NULL AND (home_xg IS NOT ? OR away_xg IS NOT ?)""",
+                         (stamp, fid, phase, minute, extra, *xg))
             if tuple(facts) == tuple(prior)[5:-2] or prior["revised"]:
                 return False
             conn.execute("""UPDATE live_samples SET revised=1,revised_at=?
@@ -197,6 +229,7 @@ def _store_sample(conn, identity, sample, received):
         return False
     conn.execute("INSERT INTO live_samples VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,NULL)",
                  (fid, phase, minute, extra, stamp, *facts))
+    conn.execute("INSERT INTO live_xg_v1 VALUES (?,?,?,?,?,?,NULL)", (fid, phase, minute, extra, *xg))
     return True
 
 
@@ -287,6 +320,9 @@ def _ingest(rows, received_at, db_path, *, only_terminal=False, statistics=None)
             conn.execute(f"PRAGMA max_page_count={MAX_PAGES}")
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("BEGIN IMMEDIATE")
+            if not only_terminal:
+                conn.execute(_XG_SCHEMA)
+                conn.execute(_PAIR_SCHEMA)
             source = ("forecast_stats" if statistics is not None else "forecast_inline") if only_terminal else "ticker"
             return sum(_terminal(conn, row, identity, names, received, statistics, source=source) if sample is None
                        else _store_sample(conn, identity, sample, received)

@@ -22,6 +22,7 @@ import math
 import sqlite3
 import sys
 from collections import Counter
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -150,9 +151,10 @@ def verdict(records, min_traps=MIN_TRAPS):
 
 
 def load(tips_db, evidence_db):
-    tips = sqlite3.connect(f"file:{tips_db}?mode=ro", uri=True)
-    evidence = sqlite3.connect(f"file:{evidence_db}?mode=ro", uri=True)
-    try:
+    def readonly(path):
+        return closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True))
+
+    with readonly(tips_db) as tips, readonly(evidence_db) as evidence:
         publications = []
         for publication_id, surface, observed in tips.execute(
                 "select publication_id, surface, first_observed_at from consumer_tip_publications"):
@@ -165,9 +167,6 @@ def load(tips_db, evidence_db):
             "select forecast_id, event_key, market_key, selection from forecast_rows"))
         results = latest_results(evidence.execute(
             "select event_key, market_key, selection, outcome, observed_at from forecast_results"))
-    finally:
-        tips.close()
-        evidence.close()
     return first_publications(publications), quotes, results, forecast_quotes
 
 

@@ -8,6 +8,7 @@ from football_form_comparison import _check_schema, _clock, _integer, _open, _pa
 from riskobet_domain import stable_event_key
 from riskobet_settlement import FootballResult, settle_football
 from riskobet_store import RiskBetStore
+from forecast_quality import add_score, empty_scores
 
 
 POLICY = "riskobet-football-probability-v4"
@@ -100,14 +101,10 @@ def _score(stats, row, result):
             raise ValueError("nonfinal comparison outcome")
         hits[arm] = int(hit == "WIN")
         totals = stats[arm]
-        totals["hits"] += hits[arm]
-        totals["expected"] += row["p"][market]
-        error = (row["p"][market] - hits[arm]) ** 2
-        totals["brier"] = ((totals["brier"] or 0.) * stats["settled"] + error) / (stats["settled"] + 1)
-        bucket = totals["markets"].setdefault(market, dict(settled=0, hits=0, expected=0.))
-        bucket["settled"] += 1
-        bucket["hits"] += hits[arm]
-        bucket["expected"] += row["p"][market]
+        add_score(totals, row["p"][market], hits[arm])
+        add_score(totals["markets"].setdefault(market, empty_scores()), row["p"][market], hits[arm])
+    if row["old"] == row["new"]:
+        add_score(stats["same_market"], row["p"][row["old"]], hits["old"])
     stats["settled"] += 1
     stats["different"] += int(row["old"] != row["new"])
     stats["new_only"] += int(hits["new"] > hits["old"])
@@ -126,8 +123,8 @@ def report(directory, as_of):
     first = _first_pairs(risks, clock) if risks else {}
     stats = dict(policy=POLICY, generated_at=clock, paired=len(first), pending=0, unmatched=0,
                  settled=0, different=0, new_only=0, old_only=0, by_league={}, by_side={},
-                 old=dict(hits=0, expected=0., brier=None, markets={}),
-                 new=dict(hits=0, expected=0., brier=None, markets={}))
+                 same_market=empty_scores(),
+                 old=dict(**empty_scores(), markets={}), new=dict(**empty_scores(), markets={}))
     forms = _path(directory / "football_form_comparison.db")
     if not forms or not first:
         stats["pending"] = len(first)
