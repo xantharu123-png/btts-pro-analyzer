@@ -53,6 +53,12 @@ def test_regular_today_scan_writes_study_without_adding_forecasts(tmp_path, monk
     assert shadow_calls == ([] if forced else [(tmp_path, True, NOW)])
     assert {row["fixture_id"] for row in result["model_candidates"]} == {1, 2}
     report = tmp_path / "football_form_comparison_latest.json"
+    review = tmp_path / "football_1x_review_latest.json"
+    assert review.exists() is not forced
+    if not forced:
+        current = json.loads(review.read_text(encoding="utf-8"))
+        assert current["comparison"]["status"] == "missing"
+        assert current["diagnostics"] == {}
     if forced:
         assert not report.exists()
     else:

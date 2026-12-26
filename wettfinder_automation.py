@@ -2669,6 +2669,7 @@ def _default_football_scan(
     original_capture_limits=None,
     original_capture_budget=None,
     form_comparison_capture=None,
+    one_x_capture=None,
     supplemental_capture=None,
 ) -> dict[str, Any]:
     if not config.api_football_key:
@@ -2692,6 +2693,7 @@ def _default_football_scan(
             candidate_profile="wettfinder",
             **({"original_publication": publication} if publication is not None else {}),
             **({"form_comparison_capture": form_comparison_capture} if form_comparison_capture is not None else {}),
+            **({"one_x_capture": one_x_capture} if one_x_capture is not None else {}),
             **({"supplemental_capture": supplemental_capture} if supplemental_capture is not None else {}),
         )
     if capture is not None:
@@ -4454,7 +4456,14 @@ def run_wettfinder(
         if production_state and not force_football and football_scanner is None else {}
     )
     away_study = None
+    one_x_study = None
     if form_comparison_options and due.due:
+        try:
+            from football_1x_review import Trace
+            one_x_study = Trace()
+            form_comparison_options["one_x_capture"] = one_x_study.capture
+        except Exception as exc:
+            logging.getLogger(__name__).warning("1X study unavailable: %s", type(exc).__name__)
         try:
             from football_away_shadow import Collector
             away_study = Collector(form_comparison_pairs)
@@ -5767,6 +5776,12 @@ def run_wettfinder(
             print(json.dumps({"diagnostic": "away_goal_shadow", **counts}), file=sys.stderr, flush=True)
         except Exception as exc:
             logging.getLogger(__name__).warning("Away study unavailable: %s", type(exc).__name__)
+    if one_x_study is not None:
+        try:
+            one_x_study.publish(Path(state_path).parent, current if fixed_now else _utc(runtime_clock()),
+                                form_comparison_pairs, football_model_rows, forecast_catalog, document)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("1X study unavailable: %s", type(exc).__name__)
     return document
 
 
