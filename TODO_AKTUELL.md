@@ -1,5 +1,35 @@
 # BetBoy – aktuelle To-dos und Account-Übergabe
 
+## 26.12.2026 – Reguläre Messung vorbereiten
+
+[Diagnose und Vertrag](docs/audits/2026-12-26-fussball-belastung-messung.md):
+35/772 vollständige Teamseiten, 3/386 Spielpaare, 0/386 rechtzeitige
+Startelfen im bisherigen Kalender. Shadow-Belege, gezieltere 20er-Auswahl
+und kumulativer interner Vergleich implementiert, keine Modellfreigabe.
+Nach CI und ausdrücklichem Release-OK nur die Messung veröffentlichen.
+Nach regulären Läufen: week_capture im Shadow und football_week_latest.json
+im Tageslauf prüfen. Nur prospective_score als rechtzeitig berechnet berichten.
+Keine separaten Anbieterabrufe oder Backups.
+
+## 26.12.2026 – Kaderbreite und Spielbelastung (lokal, nicht live)
+
+[Zweiter Vergleich](docs/audits/2026-12-26-fussball-kaderbreite.md) auf
+codex/spielbelastung-20261226: alle Katalogwettbewerbe technisch geprüft,
+571 frühere und 386 spätere echte 1X2-Fälle. Produktion 205, Erweiterung 203
+Treffer; Brier und Log-Loss nicht besser. Nur 3 Paare mit belegter Stammlast,
+keine vergleichbare aktuelle Rotation. Nicht aktivieren. Keine Extraabfragen,
+keine Kopien. Nächste Voraussetzung: zeitgerechte Belege aus normalen Läufen
+für Spielplan und Startelf; nicht die Dezember-Diagnose als neue Prüfung verwenden.
+
+## 26.12.2026 – Spielwoche (lokal, nicht aktivieren)
+
+PR #237 live als a3995b1. Der separate [Spielwochen-Vergleich](docs/audits/2026-12-26-fussball-spielwoche.md)
+auf codex/spielbelastung-20261226 hat die Kriterien nicht bestanden. 571 Trainingsspiele,
+386 spätere Spiele in 39 Wettbewerben. Je 205 richtige 1X2-Prognosen. Kein Push
+oder Deploy der Spielwoche. Falls freigegeben: erst Kalendererfassung im bestehenden
+Tageslauf und belastbare Aufstellungsbelege prüfen; keine Extraabrufe, keine
+Wiederverwendung der Testtage als unabhängiger Nachweis.
+
 ## 26.12.2026 · Modellaudit umgesetzt – Stand der Arbeitskopie
 
 [Ergebnisse, Testgrenzen und Reproduktion](docs/audits/2026-12-26-modellaudit.md). Branch

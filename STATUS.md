@@ -4,18 +4,42 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 26.12.2026 – codex/modellaudit-20261225
+## Stand: 26.12.2026 – codex/spielbelastung-20261226
+
+[Reguläre Messung von Belastung und Rotation](docs/audits/2026-12-26-fussball-belastung-messung.md)
+für Integration vorbereitet, kein Modellwechsel und noch nicht live. Fehlende
+Belege der 386 Prüfspiele nachgezählt. Bestehende Shadow- und Tagesantworten
+für Startelf und Minuten nutzen, Morgen- und späteren Vergleich trennen.
+752 Regressionstests, 203 Nachtests unter floor, 33 abschließende Tests;
+Ruff grün. Keine Vollsuite, keine Zusatzscans oder Sicherungen. Ausstehend:
+grüne PR-Prüfungen, ausdrückliches Merge-/Release-OK für die Messung, danach
+erste reguläre Erfassung kontrollieren. Ausgangsstand main a3995b1.
+
+[Kaderbreite und individuelle Belastung](docs/audits/2026-12-26-fussball-kaderbreite.md)
+als zweiter lokaler Versuch für alle Fußballwettbewerbe. Auf 386 echten
+Prüfspielen aus 39 Wettbewerben 203 statt 205 Treffer (1X2), Brier und
+Log-Loss nicht verbessert. Keine Freigabe; VPS a3995b1 unverändert.
+Code lokal 923ef9f. 674 Regressionstests und 66 separate Wettbewerbstests je
+Preisregel bestanden, Ruff grün. Keine Vollsuite.
+Nächster fachlicher Schritt: rechtzeitige Startelf- und Kalenderbelege
+aus regulären Läufen, danach neuer zeitlich getrennter Prüfblock.
+Kein Zusatzzugriff auf Sportanbieter, keine Sicherung, kein Push/Deploy.
+
+[Spielwoche ±7 Tage](docs/audits/2026-12-26-fussball-spielwoche.md): Vergleich lokal
+umgesetzt. Kein nachgewiesener Fortschritt (205/386 beide); Vorab-Startelfwechsel
+und Folgetermine nicht paarweise belegt. 494 Tests + 32 Untertests je Preisregel.
+Keine Freigabe des Kandidaten. Kalendererfassung in der Messänderung für
+den normalen Tagesvergleich vorgesehen.
 
 [Modellaudit: Ergebnisse, Messgrenzen und Prüfschritte](docs/audits/2026-12-26-modellaudit.md).
-Lokal auf Basis von fd2e54e (#236, GitHub main und VPS verifiziert). Kein PR,
-Push oder Deployment für dieses Paket. Keine Extrascans, Datenkopien oder Backups.
+PR #237 auf GitHub main und VPS a3995b1. Beide Healthchecks ok, sieben Kerntimer
+aktiv. Keine Extrascans, Datenkopien oder Backups.
 Keine Sperren, keine geänderte Auswahl oder Preisregel. E-Sport und Live mit
 zusätzlicher Parallelrechnung. Tageskombis mit Gesamtchance und Einzelmittel.
 Fallenfilter erfüllt seine Kriterien, keine Aktivierung. Formstärke 3/4 erfüllt.
 Nachtest 935 bestanden, ein Skip je Preisregel, Ruff grün, keine Vollsuite.
 
-Nächster Schritt: gesonderte Veröffentlichung nach Freigabe und grüner CI.
-Erst danach echte E-Sport- und Live-Paare aus regulären Läufen kontrollieren.
+Echte E-Sport- und Live-Paare aus regulären Läufen kontrollieren.
 Unabhängige Gasttor-, 3er- und Live-Studien nicht vorzeitig öffnen. Alle elf
 NHL-Spiele vom 22./23.12. zugeordnet; 3/7 Spieltage, Vergleich weiterführen.
 Fußball ab 80 % an neuen Tagen prüfen. Im Nachtlauf NBA-Frische und Volleyball

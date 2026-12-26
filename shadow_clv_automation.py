@@ -420,6 +420,34 @@ class ShadowProvider:
         self.headers = {"x-apisports-key": api_key}
         self.weather_key = weather_key
         self._last_request = 0.0
+        self.collect_week = False
+        self._context_capture = None
+        self.week_capture = {"batches": 0, "receipts": 0, "failed": 0}
+
+    def _capture_details(self, params, payload, response):
+        """Observe this response only. Never retry a shadow request for research."""
+        self.week_capture["batches"] += 1
+        try:
+            observed = datetime.now(timezone.utc)
+            from context_sources.football_capture import _ids, capture_football_worker
+
+            # The common observer verifies identities and duplicates but permits
+            # partial batches. Require a full ID set for these supplemental reads.
+            rows = payload["response"]
+            if len(rows) != len(_ids(params, "id")) or any(
+                row["fixture"]["status"]["short"] in {"NS", "TBD", "PST"}
+                and _fixture_kickoff(row) <= observed for row in rows
+            ):
+                self.week_capture["failed"] += 1
+                return
+            with capture_football_worker(self) as capture:
+                capture.record("fixtures", params, payload, observed_at=observed,
+                               status=response.status_code)
+            self.week_capture["receipts"] += len(capture.refs)
+            self.week_capture["failed"] += int(bool(capture.errors))
+        except Exception:
+            # Keep research diagnostics separate from operational shadow errors.
+            self.week_capture["failed"] += 1
 
     def _get(
         self,
@@ -433,10 +461,12 @@ class ShadowProvider:
         if elapsed < 0.5:
             time.sleep(0.5 - elapsed)
         self._last_request = time.monotonic()
+        capture = self.collect_week and path == "fixtures" and set(params) in ({"id"}, {"ids"})
         try:
             response = api_football_get(
                 f"{self.base_url}/{path}", headers=self.headers,
                 params=params, timeout=20, priority=priority, label=label,
+                **({"allow_redirects": False} if capture else {}),
             )
             response.raise_for_status()
             payload = response.json()
@@ -456,6 +486,8 @@ class ShadowProvider:
         if not isinstance(data, list):
             errors.append(f"{label}: ungültige Provider-Antwort")
             return None
+        if capture:
+            self._capture_details(params, payload, response)
         return data
 
     def fixtures_by_date(self, league_id: int, season: int, day: date):
@@ -2438,6 +2470,11 @@ def run(ctx):
     if not config.api_football_key:
         raise SystemExit("API-Football-Schlüssel fehlt in config.ini")
     provider = ShadowProvider(config.api_football_key, config.weather_key)
+    provider.collect_week = (
+        bool(os.getenv("INVOCATION_ID"))
+        and not force_schedule
+        and os.getenv("BETBOY_FOOTBALL_WEEK_CAPTURE", "1") == "1"
+    )
     tracker = CLVTracker(db_path=str(SHADOW_DB))
 
     now = datetime.now(timezone.utc)
@@ -2551,6 +2588,8 @@ def run(ctx):
         "no_vig_clv": _no_vig_clv_statistics(),
         "published_tips": _published_statistics(),
     }
+    if provider.collect_week:
+        artifact["week_capture"] = provider.week_capture
     wrapper = {"artifact": artifact}
     output_file = os.environ.get("DAIMON_BLUEPRINT_AUTOMATION_OUTPUT_FILE")
     if output_file:

@@ -2679,6 +2679,14 @@ def _default_football_scan(
     )
     from context_sources.football_capture import capture_football_worker
     with capture_football_worker(provider, baseline_enabled=original_capture_limits is not None) as capture:
+        if (capture is not None and form_comparison_capture is not None
+                and os.environ.get("BETBOY_FOOTBALL_WEEK_CAPTURE", "1") == "1"):
+            # Native observations already belong to this capture. The flag
+            # retains scheduled rows only; no new detail or price requests.
+            def retain_week(rows, observed_at):
+                capture.wanted.update(row["fixture"]["id"] for row in rows)
+
+            provider.week_calendar_sink = retain_week
         publication = None
         if original_capture_limits is not None:
             from context_models.football_original_publication import publication_for_worker
@@ -5744,19 +5752,36 @@ def run_wettfinder(
     # its report reaches the file with one more write.
     if production_state:
         from context_sources.football_appearances import refresh_football_appearances
+        week = None
         try:
             app_config = config or load_app_config()
             if app_config.api_football_key:
                 appearance_provider = _worker_football_provider(app_config.api_football_key, app_config.weather_key)
+                if (form_comparison_options and os.getenv("INVOCATION_ID")
+                        and os.getenv("BETBOY_FOOTBALL_WEEK_CAPTURE", "1") == "1"):
+                    try:
+                        from football_week_measurement import Collector as WeekCollector
+                        week = WeekCollector(Path(state_path).parent, current if fixed_now else _utc(runtime_clock()))
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning("Week study unavailable: %s", type(exc).__name__)
                 document["football_context_history"] = stage('football_appearances', refresh_football_appearances,
-                    appearance_provider, now=current if fixed_now else None)
+                    appearance_provider, now=current if fixed_now else None,
+                    **({"on_fixture": week.observe} if week is not None else {}))
             else:
                 document["football_context_history"] = {"status": "missing_api_key", "requested_count": 0}
         except Exception as exc:
+            week = None
             document["football_context_history"] = {"status": "failed", "failure_type": type(exc).__name__}
             document["run_status"] = "degraded"
             document["operational_error_count"] += 1
         stage('forecast_publication_final', write_state, document, state_path)
+        if week is not None:
+            try:
+                from runtime_paths import CONTEXT_MODEL_DB_PATH
+                counts = week.publish(CONTEXT_MODEL_DB_PATH, clock=None if fixed_now else runtime_clock)
+                print(json.dumps({"diagnostic": "football_week", **counts}), file=sys.stderr, flush=True)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Week comparison unavailable: %s", type(exc).__name__)
     if receipt_failures:
         _log_held_receipts_failure(receipt_failures[0], 'failed_raised')
         raise receipt_failures[0]

@@ -53,6 +53,17 @@ jobs:
           tests/test_football_joint_calibration.py
           tests/test_football_form_comparison.py
           tests/test_football_form_comparison_capture.py
+          tests/test_football_week.py
+          tests/test_football_week_calendar.py
+          tests/test_football_week_fit.py
+          tests/test_football_week_report.py
+          tests/test_football_week_roster.py
+          tests/test_football_week_phase.py
+          tests/test_football_week_exposure.py
+          tests/test_football_week_squad.py
+          tests/test_football_week_measurement.py
+          tests/test_football_week_priority.py
+          tests/test_football_week_shadow_capture.py
           tests/test_home_advantage_review.py
           tests/test_football_away_zero.py
           tests/test_football_away_opponents.py

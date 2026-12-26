@@ -1,5 +1,31 @@
 # BetBoy - Übergabe auf einen neuen PC
 
+## 26.12.2026 – Messbetrieb für Kadervergleich vorbereitet
+
+Arbeitskopie C:/Projekt/BetBoy/betboy-app/.worktrees/spielbelastung-20261226
+auf codex/spielbelastung-20261226. [Messprotokoll](docs/audits/2026-12-26-fussball-belastung-messung.md).
+Nur nach grüner CI und Owner-OK mergen und freigeben. Keine Änderung der
+öffentlichen Wahrscheinlichkeiten; der letzte Versuch bleibt 203 statt 205.
+Anschließend die ersten echten Startelfen aus regulären Shadow-Antworten und
+den getrennten Vergleich des Tageslaufs kontrollieren. Keine Rückdatierung
+und keine Testscans. Der separate Server-Lasttest wurde nicht ausgeführt.
+
+## 26.12.2026 – Neuer lokaler Kadervergleich
+
+Weiterhin C:/Projekt/BetBoy/betboy-app/.worktrees/spielbelastung-20261226,
+Branch codex/spielbelastung-20261226. VPS unverändert a3995b1. Kein Push oder
+Deploy des [Kadervergleichs](docs/audits/2026-12-26-fussball-kaderbreite.md):
+203 statt 205 Treffer, kein Vorteil. Ausführung mit vorhandenen Archiven:
+`python -B -m scripts.football_week_report --squad`. Keine fehlenden
+Aufstellungen rückwirkend ergänzen und die Datenerfassung nicht still aktivieren.
+
+## 26.12.2026 – Spielwoche ±7
+
+Arbeitskopie C:/Projekt/BetBoy/betboy-app/.worktrees/spielbelastung-20261226,
+Branch codex/spielbelastung-20261226. PR #237 ist live (a3995b1). Neuer Versuch
+nur lokal: [Prüfbericht](docs/audits/2026-12-26-fussball-spielwoche.md). Keine
+Aktivierung ohne besseren Test. Historische Release-Aufgaben darunter nicht wiederholen.
+
 ## 26.12.2026 · Weiter nach lokaler Umsetzung des Modellaudits
 
 **Hier weiterlesen:** `C:/Projekt/BetBoy/betboy-app/.worktrees/modellaudit-20261225`,

@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
+import logging
 import math
 from pathlib import Path
 import re
@@ -896,6 +897,7 @@ class ChallengeDataProvider:
         # Only explicit background/manual workers enable immutable B1 capture.
         # Default providers (including 15K display/price paths) remain unchanged.
         self._context_capture = None
+        self.week_calendar_sink = None
         self.last_request_budget_deferred = False
         # True when the last request ended in a provider rate limit (HTTP 429).
         self.last_request_rate_limited = False
@@ -952,9 +954,15 @@ class ChallengeDataProvider:
                 self.errors.append(f"{label}: {exc}")
                 return None
             break
+        calendar = (self.week_calendar_sink is not None and path == "fixtures"
+                    and params.get("status") == "NS" and "from" in params and "to" in params)
+        if self._context_capture is not None or calendar:
+            observed = self._context_received_at()
         if self._context_capture is not None:
             self._context_capture.record(path, params, payload,
-                observed_at=self._context_received_at(), status=response.status_code)
+                observed_at=observed, status=response.status_code)
+        if calendar and response.status_code == 200:
+            self._record_week_calendar(params, payload, observed)
         if not isinstance(payload, dict):
             self.errors.append(f"{label}: ungültige Provider-Antwort")
             return None
@@ -982,7 +990,40 @@ class ChallengeDataProvider:
             return None
         return data
 
+    def _record_week_calendar(self, params, payload, observed):
+        """Independent research copy; never turn a partial page into an empty week."""
+        from context_sources.football_provider import _response
+
+        try:
+            rows, _ = _response({"payload": payload, "observed_at": observed})
+            seen = set()
+            for row in rows:
+                if not _valid_upcoming_fixture(row, params["league"]):
+                    raise ValueError("invalid fixture")
+                native, kickoff = row["fixture"], _fixture_kickoff(row)
+                day = kickoff.astimezone(CHALLENGE_TIMEZONE).date().isoformat()
+                if (native["id"] in seen or not params["from"] <= day <= params["to"]
+                        or _positive_integer(row["league"].get("season")) != params["season"]
+                        or native["status"]["short"] != "NS" or native["status"].get("elapsed") is not None
+                        or any(row["goals"][side] is not None for side in ("home", "away"))
+                        or "timestamp" in native and (type(native["timestamp"]) is not int
+                                                     or native["timestamp"] != kickoff.timestamp())):
+                    raise ValueError("inconsistent calendar")
+                seen.add(native["id"])
+            self.week_calendar_sink(deepcopy([r for r in rows if _fixture_kickoff(r) > observed]), observed)
+        except (KeyError, TypeError, ValueError, OverflowError, RuntimeError, OSError) as exc:
+            logging.getLogger(__name__).warning("Week calendar unavailable for league %s: %s",
+                                                params["league"], type(exc).__name__)
+
     def upcoming_fixtures(self, league_id: int, season: int, search_date: date) -> Optional[list[dict[str, Any]]]:
+        if self.week_calendar_sink is not None:
+            # Only the first season segment: never add another provider call.
+            _, _, last = _league_season_segments(league_id, search_date, search_date + timedelta(days=7))[0]
+            rows = self.upcoming_fixtures_range(league_id, season, search_date, last)
+            if rows is None:
+                return None
+            return [row for row in rows if (at := _fixture_kickoff(row)) is not None
+                    and at.astimezone(CHALLENGE_TIMEZONE).date() == search_date]
         return self._football_get(
             "fixtures",
             {
