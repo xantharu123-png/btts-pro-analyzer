@@ -28,6 +28,7 @@ EXPECTED_TIMERS = (
     "betboy-wettfinder.timer",
     "betboy-quotes.timer",
     "betboy-football-shadow.timer",
+    "betboy-live-stats.timer",
     "betboy-tennis.timer",
     "betboy-esports.timer",
     "betboy-redcard-settlement.timer",
@@ -101,6 +102,7 @@ def test_daily_sport_scans_catch_up_while_shadow_and_red_card_checks_do_not():
     schedules = {
         "betboy-wettfinder.timer": "*-*-* 03:35:00 Europe/Zurich",
         "betboy-football-shadow.timer": "*-*-* *:02,12,22,32,42,52:00",
+        "betboy-live-stats.timer": "*-*-* *:01/2:15 UTC",
         "betboy-tennis.timer": "*-*-* 00:05:00 Europe/Zurich",
         "betboy-esports.timer": "*-*-* 03:10:00 Europe/Zurich",
         "betboy-redcard-history.timer": "*-*-* 05:41:00",
@@ -128,6 +130,18 @@ def test_daily_sport_scans_catch_up_while_shadow_and_red_card_checks_do_not():
         timer = timer_path.read_text(encoding="utf-8")
         if "Type=oneshot" in service:
             assert "OnUnitActiveSec=" not in timer
+
+
+def test_live_stats_every_two_minutes_without_catchup_or_overlapping_runs():
+    systemd = Path(__file__).resolve().parents[1] / "deploy" / "systemd"
+    timer = (systemd / "betboy-live-stats.timer").read_text(encoding="utf-8").splitlines()
+    service = (systemd / "betboy-live-stats.service").read_text(encoding="utf-8").splitlines()
+    assert "AccuracySec=1s" in timer and "Persistent=false" in timer
+    assert "Type=oneshot" in service and "TimeoutStartSec=55s" in service
+    assert "Restart=always" not in service and "RemainAfterExit=yes" not in service
+    assert [line for line in service if line.startswith("ExecStart")] == [
+        "ExecStart=/opt/betboy/venv/bin/python scripts/run_live_stats.py"
+    ]
 
 
 def test_tennis_timer_has_only_one_local_calendar_trigger_with_catchup():

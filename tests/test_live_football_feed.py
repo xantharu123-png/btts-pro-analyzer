@@ -716,7 +716,10 @@ def test_ticker_daily_limit_is_atomic_and_separate_from_priority_reserve(tmp_pat
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(last_permit, (1, 2))) == [False, True]
     assert reserve(gov, endpoint="regular").remaining_after == 6999
-    assert reserve(gov, key="b").remaining_after == 7499
+    with pytest.raises(api_budget.APIBudgetExceeded) as blocked:
+        reserve(gov, key="b")
+    assert blocked.value.reason == "ticker_limit"
+    assert reserve(gov, key="b", endpoint="regular").remaining_after == 7499
     assert reserve(gov, now=at(36000)).remaining_after == 7499  # UTC midnight
     gov.reconcile_usage(api_key="b", used=5000, daily_limit=7500, now=START)
     with pytest.raises(api_budget.APIBudgetExceeded):

@@ -732,12 +732,14 @@ def test_actual_recovery_stops_exact_reviewed_units_and_refuses_live_quotes(quot
     assert (result.returncode == 0) is (not quotes_still_active), result.stderr
     lines = result.stdout.splitlines()
     assert [line for line in lines if line.startswith("systemctl:stop ")] == [
-        "systemctl:stop betboy-wettfinder.timer betboy-quotes.timer betboy-football-shadow.timer betboy-tennis.timer betboy-esports.timer betboy-redcard-settlement.timer betboy-redcard-history.timer betboy-backup.timer",
-        "systemctl:stop betboy-wettfinder.service betboy-quotes.service betboy-football-shadow.service betboy-tennis.service betboy-esports.service betboy-redcard-settlement.service betboy-redcard-history.service betboy-backup.service",
+        "systemctl:stop betboy-wettfinder.timer betboy-quotes.timer betboy-football-shadow.timer betboy-live-stats.timer betboy-tennis.timer betboy-esports.timer betboy-redcard-settlement.timer betboy-redcard-history.timer betboy-backup.timer",
+        "systemctl:stop betboy-wettfinder.service betboy-quotes.service betboy-football-shadow.service betboy-live-stats.service betboy-tennis.service betboy-esports.service betboy-redcard-settlement.service betboy-redcard-history.service betboy-backup.service",
         "systemctl:stop betboy-app.service",
     ]
     assert "systemctl:is-active --quiet betboy-quotes.timer" in lines
     assert "systemctl:is-active --quiet betboy-quotes.service" in lines
+    assert "systemctl:is-active --quiet betboy-live-stats.timer" in lines
+    assert "systemctl:is-active --quiet betboy-live-stats.service" in lines
     if quotes_still_active:
         assert "log:Recovery could not stop betboy-quotes.service." in lines
 

@@ -4,18 +4,18 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 26.12.2026 – codex/modellaudit-20261225
+## Stand: 26.12.2026 – codex/live-hintergrund-20261226
 
-[Modellaudit: Ergebnisse, Messgrenzen und Prüfschritte](docs/audits/2026-12-26-modellaudit.md).
-Lokal auf Basis von fd2e54e (#236, GitHub main und VPS verifiziert). Kein PR,
-Push oder Deployment für dieses Paket. Keine Extrascans, Datenkopien oder Backups.
-Keine Sperren, keine geänderte Auswahl oder Preisregel. E-Sport und Live mit
-zusätzlicher Parallelrechnung. Tageskombis mit Gesamtchance und Einzelmittel.
-Fallenfilter erfüllt seine Kriterien, keine Aktivierung. Formstärke 3/4 erfüllt.
-Nachtest 935 bestanden, ein Skip je Preisregel, Ruff grün, keine Vollsuite.
+[Live-Statistik ohne Zuschauer](docs/audits/2026-12-26-live-hintergrund.md)
+auf Basis von #237 (`a3995b1`, GitHub main und VPS vor Release geprüft).
+Hintergrund nur für bekannte Spiele im Zeitfenster, Zweiminutentakt.
+Zusammen mit dem Live-Tab 500 Abrufe je UTC-Tag. Keine Tipps ohne Zuschauer
+verbuchen. 309 Tests je Preisregel, Ruff grün. Veröffentlichung nur bei
+grüner CI; Abnahme nach dem regulären Timer anhand Journal und Archiv.
+Keine Extrascans, Datenkopien oder Backups.
 
-Nächster Schritt: gesonderte Veröffentlichung nach Freigabe und grüner CI.
-Erst danach echte E-Sport- und Live-Paare aus regulären Läufen kontrollieren.
+[Modellaudit](docs/audits/2026-12-26-modellaudit.md): E-Sport und Live
+weiter parallel prüfen, Fallenfilter nicht aktiviert, Formstärke 3/4.
 Unabhängige Gasttor-, 3er- und Live-Studien nicht vorzeitig öffnen. Alle elf
 NHL-Spiele vom 22./23.12. zugeordnet; 3/7 Spieltage, Vergleich weiterführen.
 Fußball ab 80 % an neuen Tagen prüfen. Im Nachtlauf NBA-Frische und Volleyball
@@ -460,10 +460,10 @@ PR #157): Ohne gültigen Spielstand zeigt die Oberfläche beim Abruf „Live-Spi
 werden geladen …“. Eine leere Liste ist erst nach einer erfolgreichen Suche
 ein Ergebnis. Gleichzeitige Zuschauer teilen sich denselben Abruf.
 
-Fußball-Liveticker: Nur ein
-geöffneter, berechtigter Live-Tab stößt die Spielsuche (5 Minuten) und gruppierte
-Spielstände (1 Minute) an. Höchstens 500 zusätzliche Abrufe je Anbieterkonto
-und UTC-Tag; laufende Sportjobs und die Kontingentreserve gehen vor.
+Fußball-Liveticker: Ein geöffneter, berechtigter Live-Tab stößt die Spielsuche
+(5 Minuten) und gruppierte Spielstände (1 Minute) an. Ohne Zuschauer erfasst
+der Statistikdienst alle zwei Minuten nur bereits bekannte Paarungen.
+Zusammen höchstens 500 Live-Abrufe pro UTC-Tag; Sportjobs und Reserve gehen vor.
 Score und Modellbeleg werden getrennt: unpassende oder alte Daten erzeugen keinen
 Tipp. [Plan und Abnahme](docs/superpowers/plans/2026-11-22-live-ticker.md).
 Ein synthetischer Test ist kein Nachweis für einen echten laufenden Anbieterstand.

@@ -1,5 +1,14 @@
 # BetBoy - Übergabe auf einen neuen PC
 
+## 26.12.2026 · Live-Statistik ohne offenen Tab
+
+Arbeitskopie `C:/Projekt/BetBoy/betboy-app/.worktrees/live-hintergrund-20261226`,
+Branch `codex/live-hintergrund-20261226` auf `a3995b1`. Nicht mit der
+separaten Spielbelastungsarbeit vermischen. [Prüfweg](docs/audits/2026-12-26-live-hintergrund.md).
+Zwei-Minuten-Timer, kein manueller Jobstart. App und Sammler teilen die
+500 Live-Abrufe je UTC-Tag. Für die Abnahme nur vorhandene Journale und
+Archivdaten lesen; keine Extrascans, Backups oder Produktionsdatenkopien.
+
 ## 26.12.2026 · Weiter nach lokaler Umsetzung des Modellaudits
 
 **Hier weiterlesen:** `C:/Projekt/BetBoy/betboy-app/.worktrees/modellaudit-20261225`,

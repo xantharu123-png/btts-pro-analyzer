@@ -859,6 +859,17 @@ def test_frozen_reviewed_preflight_algorithms_are_copied_without_drift():
     previous_helper = b"6a58f24766d84624c13c4a0fa1b4a01de0318aaa9899f9361550029e49cbe0dd"
     assert raw.count(reviewed_helper) == 1 and previous_helper not in raw
     raw = raw.replace(reviewed_helper, previous_helper)
+    # 26.12.2026: undo only the exact live statistics inventory and pins.
+    # Keep the preflight algorithms and all earlier byte checks frozen.
+    for addition in (
+        b"    betboy-live-stats.timer\n",
+        b"    betboy-live-stats.service\n",
+        b'        "deploy/systemd/betboy-live-stats.service",\n',
+        b"        deploy/systemd/betboy-live-stats.service) printf '%s\\n' ec614f27eed4f714d117b257b9b382908815eb147e81ed18b8bddc1053c80237 ;;\n",
+        b"        deploy/systemd/betboy-live-stats.timer) printf '%s\\n' 5ab4d42d74c83f1a58e62b3ef462a4ce331d0f8ceeb2fe14c2c5207d731152a3 ;;\n",
+    ):
+        assert raw.count(addition) == 1
+        raw = raw.replace(addition, b"")
     # Owner 25.10.2026 (Gesamtaudit D5, docs/audits/2026-10-25-betrieb-massnahme-3.md):
     # the failure alert (helper, template, separate pin) and the timer catch-up
     # change only unit byte pins and add installs. Reconstruct the reviewed

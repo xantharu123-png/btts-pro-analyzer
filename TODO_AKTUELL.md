@@ -1,5 +1,14 @@
 # BetBoy – aktuelle To-dos und Account-Übergabe
 
+## 26.12.2026 · Statistik ohne Live-Tab
+
+Siehe [Betrieb und Abnahme](docs/audits/2026-12-26-live-hintergrund.md).
+Owner ersetzt die Tab-Pflicht nur für die Datensammlung. Kein neuer Spielscan.
+Hintergrund alle zwei Minuten, aktiver Tab jede Minute, zusammen höchstens
+500 Live-Abrufe je UTC-Tag. Keine Modelländerung. Nach Freigabe Journal,
+HTTP-Zähler und echte Messpunkte prüfen, später Endstand und Endecken.
+Keine Beobachtung rückdatieren; unabhängige Studien geschlossen lassen.
+
 ## 26.12.2026 · Modellaudit umgesetzt – Stand der Arbeitskopie
 
 [Ergebnisse, Testgrenzen und Reproduktion](docs/audits/2026-12-26-modellaudit.md). Branch

@@ -26,6 +26,7 @@ readonly -a BETBOY_TIMERS=(
     betboy-wettfinder.timer
     betboy-quotes.timer
     betboy-football-shadow.timer
+    betboy-live-stats.timer
     betboy-tennis.timer
     betboy-esports.timer
     betboy-redcard-settlement.timer
@@ -36,6 +37,7 @@ readonly -a BETBOY_WORKERS=(
     betboy-wettfinder.service
     betboy-quotes.service
     betboy-football-shadow.service
+    betboy-live-stats.service
     betboy-tennis.service
     betboy-esports.service
     betboy-redcard-settlement.service
@@ -394,6 +396,8 @@ expected_unit_sha256() {
         deploy/systemd/betboy-esports.timer) printf '%s\n' 09da4e166e6c5198ab014212353a8e0dc393750f09f1f46af723a9ae0f50a77c ;;
         deploy/systemd/betboy-football-shadow.service) printf '%s\n' d4996811605d08de78ee6a92bda70fab2425663a7518d14ba15571fe27fa65f9 ;;
         deploy/systemd/betboy-football-shadow.timer) printf '%s\n' ee402db87bc5d57fbf640f3ef390c5945b4c2667009c428eb4e28dc83f69a84d ;;
+        deploy/systemd/betboy-live-stats.service) printf '%s\n' ec614f27eed4f714d117b257b9b382908815eb147e81ed18b8bddc1053c80237 ;;
+        deploy/systemd/betboy-live-stats.timer) printf '%s\n' 5ab4d42d74c83f1a58e62b3ef462a4ce331d0f8ceeb2fe14c2c5207d731152a3 ;;
         deploy/systemd/betboy-redcard-history.service) printf '%s\n' a063bd88657bfbcffe804732c48c5302b98c3fd869864383a62f6b2f1daa8795 ;;
         deploy/systemd/betboy-redcard-history.timer) printf '%s\n' 8e888c84244bda2868962831f7106c1ebbcaacc5dd54071004452b05c1d53920 ;;
         deploy/systemd/betboy-redcard-settlement.service) printf '%s\n' f2bdb5ed768012258ecec20f3ba91c0f8290853218f26842524a210aa1ba767a ;;
@@ -1480,6 +1484,7 @@ def configuration(app, env_path, target, previous, app_uid, app_gid, target_mani
         "deploy/systemd/betboy-wettfinder.service",
         "deploy/systemd/betboy-quotes.service",
         "deploy/systemd/betboy-football-shadow.service",
+        "deploy/systemd/betboy-live-stats.service",
         "deploy/systemd/betboy-tennis.service",
         "deploy/systemd/betboy-esports.service",
         "deploy/systemd/betboy-redcard-settlement.service",
