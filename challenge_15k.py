@@ -2581,6 +2581,7 @@ def scan_daily_challenge(
     original_publication=None,
     capture_live_goal_priors: bool = True,
     form_comparison_capture=None,
+    one_x_capture=None,
     supplemental_capture=None,
 ) -> dict[str, Any]:
     """Run one explicit, quota-aware scan over at most fourteen days."""
@@ -3234,6 +3235,12 @@ def scan_daily_challenge(
     # Separate full pool for the normal Wettfinder. Existing 15K shortlist,
     # featured and ticket fields below deliberately keep their prior contract.
     wettfinder_candidates = select_wettfinder_catalog(contextualized, avoid_conflicts=False)
+    if one_x_capture is not None:
+        try:
+            one_x_capture(all_candidates, wettfinder_candidates)
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("1X capture unavailable: %s", type(exc).__name__)
     price_candidates = _price_candidate_pool(contextualized)
     challenge_model_candidates = _challenge_model_candidate_pool(contextualized)
     forecast_shortlist = select_forecast_shortlist(

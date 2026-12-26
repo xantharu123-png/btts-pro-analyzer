@@ -4,7 +4,18 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 26.12.2026 – codex/live-stat-nachweis-20261226
+## Stand: 27.12.2026 – codex/doppelchance-auswahl-20261226
+
+[Doppelchance gegen Haupttipp](docs/audits/2026-12-26-doppelchance-auswahl.md):
+Vergleich 27.11.–25.12., ohne 26.12.: 73:73 auf 104 Spielen (1X +3, X2 −3).
+144 fehlende 1X: 31 logisch mit dem damaligen Katalog unvereinbar, 113
+vereinbar. Die früheren Einzelgründe fehlen. Regulärer Tageslauf protokolliert
+ab jetzt die Stufen und prüft 1X separat ab 27.12. rollierend über 28 Tage.
+Sichtbare Tipps und Preisregel unverändert. Nach dem ersten regulären Lauf
+`football_1x_review_latest.json` und Journal `football_1x` prüfen, später
+die gepaarten Ergebnisse auswerten. Keine Extrascans oder Backups.
+
+### Vorheriger Produktionsstand und weitere Prüfungen
 
 [Live-Statistik ohne Zuschauer](docs/audits/2026-12-26-live-hintergrund.md)
 live als #239 (`32743cd`). Erster regulärer Lauf 11:05 MEZ: drei Messpunkte

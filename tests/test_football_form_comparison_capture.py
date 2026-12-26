@@ -175,7 +175,11 @@ def test_scan_passes_the_comparison_to_the_same_final_calc_without_extra_calls(m
     options = {"candidate_profile": engine.CANDIDATE_PROFILE_WETTFINDER, "capture_live_goal_priors": False}
     plain = scan.scan_daily_challenge(plain_provider, [39], day, 20, **options)
     pairs = []
-    paired = scan.scan_daily_challenge(paired_provider, [39], day, 20, form_comparison_capture=pairs.append, **options)
+    from football_1x_review import Trace
+    trace = Trace()
+    paired = scan.scan_daily_challenge(paired_provider, [39], day, 20,
+                                       form_comparison_capture=pairs.append, one_x_capture=trace.capture, **options)
+    assert 'validation' in trace.gates[9001]
     pair, = pairs
     assert pair["fixture_id"] == 9001
     # Controlled equal all-venue forms: the baseline leagues' 2:1 goal rate
