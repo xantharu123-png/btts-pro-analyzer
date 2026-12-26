@@ -156,34 +156,62 @@ def profile(team, history, current, start, cutoff, source):
     values["observed_xi"] = eligible
     week = [s for s in samples if start - s[0] <= WEEK]
     week_ids = {binding(g)[0] for g in history[: len(week)]}
-    if today and week and week[0][1]:
-        values["changes"] = len(today - week[0][1])
+    # Comparing lineups across a longer break measures rotation, not fatigue.
+    # Never skip the latest match if its XI is missing.
+    latest = samples[0][1] if samples else set()
+    values["rotation_since_last"] = len(today - latest) if today and latest else None
+    if week:
+        values["changes"] = values["rotation_since_last"]
+
+    extra_minutes = {}
 
     def workload(players, weighted):
-        if not players:
-            return None
+        """Coverage only: never replace missing minutes with zero or extrapolate."""
         total = 0.0
+        observed = 0
         for pid in sorted(players):
+            if any(minutes.get(pid) is None for _, _, minutes, _ in week):
+                continue
+            key = pid, weighted
+            if key not in extra_minutes:
+                extra_minutes[key] = source.other_minutes(
+                    pid,
+                    team,
+                    start,
+                    cutoff,
+                    weighted=weighted,
+                    exclude_club_games=week_ids,
+                )
+            extra = extra_minutes[key]
+            if extra is None or (not week and not extra):
+                continue
+            observed += 1
             for at, _, minutes, _ in week:
-                if minutes.get(pid) is None:
-                    return None
                 distance = (start - at) / timedelta(days=1)
                 total += minutes[pid] / (1 + distance if weighted else 1)
-            extra = source.other_minutes(
-                pid, team, start, cutoff, weighted=weighted, exclude_club_games=week_ids
-            )
-            if extra is None or (not week and not extra):
-                return None
             total += extra
-        return total / (90 * len(players))
+        return observed, total / (90 * observed) if observed else None
 
-    values["starter_load"] = workload(today, False)
+    # Partial averages remain separate from the strict, replayed model inputs.
+    values["previous_xi_observed"], values["previous_xi_load"] = workload(
+        latest if week else set(), True
+    )
+    count, load = workload(today, False)
+    values.update(starter_observed=count, starter_observed_load=load)
+    if count == len(today):
+        values["starter_load"] = load
+    values.update(core_size=None, core_observed=0, core_observed_load=None)
     if eligible >= 3:
         regulars = {p for p, n in counts.items() if n * 2 >= eligible}
         values["concentration"] = sum(n * n for n in counts.values()) / (
             11 * eligible**2
         )
-        values["core_load"] = workload(regulars, True)
+        count, load = workload(regulars, True)
+        values.update(
+            core_size=len(regulars), core_observed=count, core_observed_load=load
+        )
+        if count == len(regulars):
+            values["core_load"] = load
         values["depth_gap"] = _gap(samples, regulars)
         if values["changes"] is not None:
             previous = week[0][1]

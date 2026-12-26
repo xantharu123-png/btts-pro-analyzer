@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from context_models.contracts import ContextContractError, ContextIntegrityError, canonical_timestamp, digest, require_digest
 from context_models.dataset import _reader
@@ -32,29 +33,53 @@ def _identity(detail):
         detail['fixture']['status']['short'], detail['goals']['home'], detail['goals']['away'])
 
 
-def _pending_identities(path: Path, *, now: datetime):
-    """Selected source rows are fully validated; this is not a full DB audit.
-
-    Missing/altered lookup indexes cannot certify coverage or a model here.
-    Every actual request still needs an owning, hash-validated native receipt.
-    The read transaction closes BEFORE validation, networking or publication.
-    """
-    decision = canonical_timestamp(now)
-    path = Path(path)
+def _receipts(path, decision):
+    """Freeze the append-only upper bound; release SQLite before each decode."""
     if not os.path.lexists(path):
-        return ()
-    latest, details = {}, {}
+        return
     with _reader(path) as connection:
         tables = {row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table' "
             "AND name IN ('context_observations','context_contents')")}
         if not tables:
-            return ()
+            return
         if tables != {'context_observations', 'context_contents'}:
             raise ContextIntegrityError('incomplete context observation tables')
-        frozen = connection.execute(_SELECT +
-            " WHERE r.source='api-football' AND r.kind='base_fixture'").fetchall()
-    for stored in frozen:
+        identity = connection._verified_reader_identity
+        end = connection.execute("SELECT MAX(rowid) FROM context_observations").fetchone()[0]
+    after = 0
+    query = _SELECT.replace("SELECT ", "SELECT r.rowid, ", 1) + """
+        WHERE r.rowid > ? AND r.rowid <= ? AND r.observed_at <= ?
+        AND r.source='api-football' AND r.kind='base_fixture'
+        ORDER BY r.rowid LIMIT 512"""
+    while end and after < end:
+        with _reader(path) as connection:
+            if connection._verified_reader_identity != identity:
+                raise ContextIntegrityError('appearance source identity changed between batches')
+            batch = connection.execute(query, (after, end, decision)).fetchall()
+        if not batch:
+            return
+        for row in batch:
+            yield row[1:]
+        after = batch[-1][0]
+
+
+def _starter_minutes(raw):
+    """Recheck priority only. Never fill unknown bench minutes or certify load."""
+    reported = {group['team']['id']: {p['player']['id'] for p in group['players']
+                if p['statistics'][0]['games'].get('minutes') is not None}
+                for group in raw['players']}
+    lineups = raw.get('lineups', [])
+    return len(lineups) == 2 and all(
+        all(p['player']['id'] in reported.get(group['team']['id'], ()) for p in group['startXI'])
+        for group in lineups)
+
+
+def _pending_identities(path: Path, *, now: datetime, on_fixture=None):
+    """Validate source identity before scheduling, independently of price or picks."""
+    decision = canonical_timestamp(now)
+    latest, details = {}, {}
+    for stored in _receipts(Path(path), decision):
         row = _decode_receipt(stored)
         if row['observed_at'] > decision:
             continue
@@ -65,27 +90,74 @@ def _pending_identities(path: Path, *, now: datetime):
             raise ContextIntegrityError('invalid native appearance source receipt') from exc
         raw = row['payload']['detail']
         key, clock = row['event_key'], row['observed_at']
+        if on_fixture is not None:
+            on_fixture(raw, clock)
         identity = _identity(raw)
         previous = latest.get(key)
         if previous is None or clock > previous[0]:
             latest[key] = (clock, {identity})
         elif clock == previous[0]:
             previous[1].add(identity)
-        if 'players' in raw:
-            details[identity] = max(details.get(identity, clock), clock)
+        if identity[6] == 'FT' and 'players' in raw:
+            stamp, covered = details.get(identity, ('', False))
+            if clock >= stamp:
+                details[identity] = clock, _starter_minutes(raw) and (clock > stamp or covered)
     cutoff = canonical_timestamp(datetime.fromisoformat(decision) - DETAIL_RECHECK)
-    pending = []
-    for _, identities in latest.values():
+    pending, rechecks, upcoming = [], [], []
+    zone = ZoneInfo('Europe/Zurich')
+    today = now.astimezone(zone).date()
+    until = canonical_timestamp(now + timedelta(days=7))
+    for clock, identities in latest.values():
         if len(identities) != 1:
             continue  # Unresolved concurrent native identities are not a fetch plan.
         identity = next(iter(identities))
+        if (identity[6] == 'NS' and decision < identity[1] <= until
+                and datetime.fromisoformat(clock).astimezone(zone).date() == today):
+            upcoming.append(identity)
         if identity[6] != 'FT' or identity[1] >= decision:
             continue
-        if details.get(identity, '') > cutoff:
+        stamp, covered = details.get(identity, ('', False))
+        if stamp > cutoff:
             continue  # Empty supplied players are a checked gap, not a healthy squad.
-        pending.append(identity)
-    pending.sort(key=lambda item: (item[1], item[0]))
-    return pending
+        (rechecks if covered else pending).append(identity)
+    for pool in (pending, rechecks, upcoming):
+        pool.sort(key=lambda item: (item[1], item[0]))
+    return pending, rechecks, upcoming
+
+
+def _plan(pending, rechecks, upcoming, attempts, *, now, limit):
+    """First cover both sides of imminent games, then use the old rotating pool."""
+    from collections import defaultdict
+    from itertools import zip_longest
+
+    chosen = _choose(pending, attempts, now=now, limit=limit)
+    if len(chosen) < limit:
+        return chosen + _choose(rechecks, attempts, now=now, limit=limit-len(chosen))
+    if not upcoming or len(pending) <= limit:
+        return chosen
+    # Replace only recent slots. Do not starve the historical rotation.
+    recent_since = canonical_timestamp(now - timedelta(days=14))
+    selected = {item[0]: item for item in chosen if item[1] < recent_since}
+    if len(selected) == limit:
+        return chosen
+    prior = defaultdict(list)
+    earliest = canonical_timestamp(now - timedelta(days=7))
+    for item in reversed(pending):
+        if item[1] < earliest:
+            break
+        if not attempts or _attempt_key(item) not in attempts:
+            for team in item[4:6]:
+                prior[team].append(item)
+    for future in upcoming:
+        lower = canonical_timestamp(datetime.fromisoformat(future[1]) - timedelta(days=7))
+        for pair in zip_longest(prior[future[4]], prior[future[5]]):
+            for item in pair:
+                if item and item[1] >= lower:
+                    selected[item[0]] = item
+                    if len(selected) == limit:
+                        return list(selected.values())
+    selected.update((item[0], item) for item in chosen)
+    return list(selected.values())[:limit]
 
 
 def _attempt_state_path(path):
@@ -160,23 +232,24 @@ def _choose(pending, attempts, *, now, limit):
 def pending_appearance_ids(path: Path, *, now: datetime, limit: int = MAX_FIXTURES) -> tuple[int, ...]:
     _choose([], {}, now=now, limit=limit)
     pending = _pending_identities(path, now=now)
-    chosen = _choose(pending, _recent_attempts(_attempt_state_path(path), now=now), now=now, limit=limit)
+    chosen = _plan(*pending, _recent_attempts(_attempt_state_path(path), now=now), now=now, limit=limit)
     return tuple(sorted(item[0] for item in chosen))
 
 
 def refresh_football_appearances(provider, *, path: Path | None = None,
-                               now: datetime | None = None, limit: int = MAX_FIXTURES) -> dict:
+                               now: datetime | None = None, limit: int = MAX_FIXTURES,
+                               on_fixture=None) -> dict:
     """No fallback fan-out, no extra timer, no database read during the GET."""
     if path is None:
         from runtime_paths import CONTEXT_MODEL_DB_PATH
         path = CONTEXT_MODEL_DB_PATH
     now = now or datetime.now(timezone.utc)
     _choose([], {}, now=now, limit=limit)
-    pending = _pending_identities(path, now=now)
+    pending = _pending_identities(path, now=now, on_fixture=on_fixture)
     report = {'schema': 1, 'scope': 'observed-football-result-player-details',
               'status': 'no_request_due', 'requested_count': 0, 'capture': None,
               'player_fixture_count': 0, 'player_record_count': 0}
-    if not pending:
+    if not pending[0] and not pending[1]:
         return report
     from context_snapshots import _compute_lock
     # Reserve BEFORE networking, while holding only a short local file lock.
@@ -184,7 +257,7 @@ def refresh_football_appearances(provider, *, path: Path | None = None,
     # fake provider receipt is appended, and concurrent workers cannot retry.
     with _compute_lock(_attempt_state_path(path)) as (attempt_path, check):
         attempts = _recent_attempts(attempt_path, now=now)
-        chosen = _choose(pending, attempts, now=now, limit=limit)
+        chosen = _plan(*pending, attempts, now=now, limit=limit)
         if not chosen:
             return report
         for item in chosen:

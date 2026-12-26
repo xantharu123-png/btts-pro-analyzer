@@ -61,6 +61,9 @@ jobs:
           tests/test_football_week_phase.py
           tests/test_football_week_exposure.py
           tests/test_football_week_squad.py
+          tests/test_football_week_measurement.py
+          tests/test_football_week_priority.py
+          tests/test_football_week_shadow_capture.py
           tests/test_home_advantage_review.py
           tests/test_football_away_zero.py
           tests/test_football_away_opponents.py

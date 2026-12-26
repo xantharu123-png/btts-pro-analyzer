@@ -189,6 +189,11 @@ def load_exposure(db, start, end):
         ORDER BY r.event_key, r.observed_at"""
     )
     rows = db.execute(sql, (canonical_timestamp(start), canonical_timestamp(end)))
+    _add_rows(index, rows)
+    return index
+
+
+def _add_rows(index, rows):
     for (key, _), group in groupby(rows, key=lambda r: (r[2], r[3])):
         rev = _revision([_decode_receipt(row) for row in group])
         fid = int(key.split(":")[-1])
@@ -201,4 +206,62 @@ def load_exposure(db, start, end):
             index.by_team[tid].add(fid)
             if pid is not None:
                 index.by_player[pid].add(fid)
+
+
+def load_recent_exposure(path, start, end, event_ids):
+    """All recent receipts plus the full earlier revisions of selected games.
+
+    Freeze event keys and the append-only high-water mark together. No payload
+    is validated while a DB reader is held and each event stays in one batch.
+    """
+    from context_models.dataset import _reader
+
+    _validate(start, end, *event_ids)
+    if start > end:
+        raise ValueError("invalid exposure window")
+    first, stop = canonical_timestamp(start), canonical_timestamp(end)
+    history = {f"api-football:football:{fid}" for fid in event_ids}
+    with _reader(path) as db:
+        identity = db._verified_reader_identity
+        limit = db.execute("SELECT max(rowid) FROM context_observations").fetchone()[0]
+        if limit is None:
+            return Exposure()
+        # The partial player index is created only on the first player write.
+        # Both variants discover keys using a covering index, not content BLOBs.
+        player_index = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='context_football_player_games'"
+        ).fetchone()
+        scope = (
+            "context_football_player_games WHERE source='api-football' AND kind='appearance' AND"
+            if player_index
+            else "context_event_receipts WHERE"
+        )
+        keys = db.execute(
+            f"""SELECT DISTINCT event_key FROM context_observations INDEXED BY {scope}
+            observed_at >= ? AND observed_at < ?
+            AND event_key >= 'api-football:football:'
+            AND event_key < 'api-football:football;'""",
+            (first, stop),
+        )
+        recent = {key for (key,) in keys} - history
+
+    index = Exposure()
+    for events, lower in ((sorted(history), None), (sorted(recent), first)):
+        for pos in range(0, len(events), 64):
+            batch = events[pos : pos + 64]
+            marks = ",".join("?" for _ in batch)
+            sql = (
+                _SELECT
+                + f" WHERE r.event_key IN ({marks}) AND r.rowid <= ?"
+                + " AND r.source='api-football' AND r.kind='appearance'"
+                + " AND r.observed_at < ?"
+                + (" AND r.observed_at >= ?" if lower else "")
+                + " ORDER BY r.event_key, r.observed_at"
+            )
+            params = (*batch, limit, stop, lower) if lower else (*batch, limit, stop)
+            with _reader(path) as db:
+                if db._verified_reader_identity != identity:
+                    raise ValueError("exposure store changed during read")
+                rows = db.execute(sql, params).fetchall()
+            _add_rows(index, rows)
     return index

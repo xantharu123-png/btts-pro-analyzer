@@ -164,3 +164,92 @@ def test_conflicting_additional_fixture_fails_closed_even_for_unlisted_player(tm
     ledger = _read(path)
     assert ledger.bound_team(7, START, 39, 1, NOW) == {}
     assert ledger.other_minutes(99, 1, NOW, NOW, exclude_club_games=set()) is None
+
+
+def test_recent_exposure_uses_only_recent_and_selected_older_receipts(
+    tmp_path, monkeypatch
+):
+    import football_week_exposure as module
+
+    path = tmp_path / "evidence.db"
+    old = START - 40 * DAY
+    _put(path, detail(1, old), old + 2 * HOUR)
+    _put(path, detail(1, old, minutes=45), START)
+    _put(path, detail(2, old), old + 2 * HOUR)
+    _put(path, detail(3, old), START - HOUR)  # not requested
+    _put(path, detail(4, START - DAY), START)
+    cup = detail(5, START + DAY, minutes=114)
+    cup["fixture"]["status"]["short"] = "AET"
+    cup["league"]["id"] = 900
+    _put(path, cup, NOW - DAY)
+    _put(path, {**cup, "players": []}, NOW)  # right boundary is excluded
+    _put(path, detail(1, old, minutes=10), NOW)
+    seen = []
+    original = module._decode_receipt
+
+    def decode(row):
+        seen.append(row[0])
+        return original(row)
+
+    monkeypatch.setattr(module, "_decode_receipt", decode)
+    before = path.stat().st_mtime_ns
+    index = module.load_recent_exposure(path, START, NOW, {1, 2, *range(1000, 2100)})
+    assert path.stat().st_mtime_ns == before
+    assert len(seen) == len(set(seen)) == 5 * 22
+    assert set(index.revisions) == {1, 2, 4, 5}
+    assert index.team(1, old, 39, 1, START - DAY)[1] == (True, 60)
+    assert index.team(1, old, 39, 1, NOW)[1] == (True, 45)
+    assert index.team(2, old, 39, 1, NOW)[1] == (True, 60)
+    assert index.other_minutes(1, 3, NOW, NOW) == 114
+
+
+def test_recent_only_keeps_revocations_and_integrity_checks(tmp_path):
+    from football_week_exposure import load_recent_exposure
+
+    path = tmp_path / "evidence.db"
+    _put(path, detail(1, START), START + DAY)
+    _put(path, detail(1, START, minutes=77), START + 2 * DAY, partial=True)
+    ledger = load_recent_exposure(path, START, NOW, set())
+    assert ledger.team(1, START, 39, 1, START + DAY)[1] == (True, 60)
+    assert ledger.other_minutes(1, 3, NOW, NOW) is None
+    for ids in ({True}, {0}, {"2"}):
+        with pytest.raises(ValueError):
+            load_recent_exposure(path, START, NOW, ids)
+    with pytest.raises(ValueError):
+        load_recent_exposure(path, NOW, START, set())
+
+
+def test_fresh_context_with_no_player_index_is_read_only(tmp_path):
+    from context_sources.outcomes import normalize_football_base_input
+    from football_week_exposure import load_recent_exposure
+
+    path = tmp_path / "evidence.db"
+    row = normalize_football_base_input(
+        detail(3, NOW, terminal="NS"), observed_at=START
+    )
+    append_observation_batch(path, ((row, START),))
+    before = path.stat().st_mtime_ns
+    assert not load_recent_exposure(path, START, NOW, {3}).revisions
+    assert path.stat().st_mtime_ns == before
+
+
+def test_reader_releases_lock_before_validation_and_freezes_late_commits(
+    tmp_path, monkeypatch
+):
+    import football_week_exposure as module
+
+    path = tmp_path / "evidence.db"
+    for fid in (1, 2):
+        _put(path, detail(fid, START), START + DAY)
+    original = module._decode_receipt
+
+    def append_during_decode(row):
+        monkeypatch.setattr(module, "_decode_receipt", original)
+        _put(path, detail(2, START, minutes=87), NOW - HOUR)
+        return original(row)
+
+    monkeypatch.setattr(module, "_decode_receipt", append_during_decode)
+    first = module.load_recent_exposure(path, START, NOW, {1})
+    second = module.load_recent_exposure(path, START, NOW, {1})
+    assert first.team(2, START, 39, 1, NOW)[1] == (True, 60)
+    assert second.team(2, START, 39, 1, NOW)[1] == (True, 87)

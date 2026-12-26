@@ -6,6 +6,15 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 26.12.2026 – codex/spielbelastung-20261226
 
+[Reguläre Messung von Belastung und Rotation](docs/audits/2026-12-26-fussball-belastung-messung.md)
+für Integration vorbereitet, kein Modellwechsel und noch nicht live. Fehlende
+Belege der 386 Prüfspiele nachgezählt. Bestehende Shadow- und Tagesantworten
+für Startelf und Minuten nutzen, Morgen- und späteren Vergleich trennen.
+752 Regressionstests, 203 Nachtests unter floor, 33 abschließende Tests;
+Ruff grün. Keine Vollsuite, keine Zusatzscans oder Sicherungen. Ausstehend:
+grüne PR-Prüfungen, ausdrückliches Merge-/Release-OK für die Messung, danach
+erste reguläre Erfassung kontrollieren. Ausgangsstand main a3995b1.
+
 [Kaderbreite und individuelle Belastung](docs/audits/2026-12-26-fussball-kaderbreite.md)
 als zweiter lokaler Versuch für alle Fußballwettbewerbe. Auf 386 echten
 Prüfspielen aus 39 Wettbewerben 203 statt 205 Treffer (1X2), Brier und
@@ -19,7 +28,8 @@ Kein Zusatzzugriff auf Sportanbieter, keine Sicherung, kein Push/Deploy.
 [Spielwoche ±7 Tage](docs/audits/2026-12-26-fussball-spielwoche.md): Vergleich lokal
 umgesetzt. Kein nachgewiesener Fortschritt (205/386 beide); Vorab-Startelfwechsel
 und Folgetermine nicht paarweise belegt. 494 Tests + 32 Untertests je Preisregel.
-Keine Veröffentlichung der Änderung. Kalendererfassung standardmäßig aus.
+Keine Freigabe des Kandidaten. Kalendererfassung in der Messänderung für
+den normalen Tagesvergleich vorgesehen.
 
 [Modellaudit: Ergebnisse, Messgrenzen und Prüfschritte](docs/audits/2026-12-26-modellaudit.md).
 PR #237 auf GitHub main und VPS a3995b1. Beide Healthchecks ok, sieben Kerntimer

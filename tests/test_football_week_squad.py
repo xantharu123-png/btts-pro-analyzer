@@ -81,6 +81,55 @@ def test_fresh_elf_and_international_minutes_are_not_assumed_at_night():
     assert calc(games(), today, source)["core_load"] is None
 
 
+def test_partial_minutes_only_measure_fully_observed_players_not_strict_load():
+    rows = games()
+    today = detail(42, NOW, terminal="NS")
+    rows[0]["players"][0]["players"][0]["statistics"][0]["games"]["minutes"] = None
+    rows[1]["players"][0]["players"][1]["statistics"][0]["games"]["minutes"] = 0
+    source = Evidence()
+    source.other_minutes = lambda p, *a, **kw: None if p == 3 else 0
+    p = calc(rows, today, source)
+    assert p["core_size"] == 11
+    assert p["core_load"] is p["starter_load"] is None
+    assert p["core_observed"] == p["starter_observed"] == p["previous_xi_observed"] == 9
+    assert p["starter_observed_load"] == pytest.approx(1 + 8 / 9)
+    assert p["core_observed_load"] == pytest.approx(1 / 3 + 8 / (7 * 9))
+    assert p["previous_xi_load"] == p["core_observed_load"]
+    assert not set(NAMES).intersection(
+        {
+            "rotation_since_last",
+            "previous_xi_load",
+            "starter_observed_load",
+            "core_observed_load",
+        }
+    )
+
+
+def test_last_xi_load_needs_one_recent_xi_not_a_core_or_a_target_lineup():
+    source = Evidence()
+    source.other_minutes = lambda p, *a, **kw: 0
+    p = calc(games()[:1], evidence=source)
+    assert p["core_size"] is None and p["core_load"] is None
+    assert p["starter_observed"] == p["core_observed"] == 0
+    assert p["starter_observed_load"] is p["core_observed_load"] is None
+    assert p["previous_xi_observed"] == 11
+    assert p["previous_xi_load"] == pytest.approx(1 / 3)
+
+
+def test_rotation_after_a_long_break_is_not_a_week_change_or_workload():
+    today = detail(42, NOW, terminal="NS")
+    change(today)
+    rows = games()[2:]
+    p = calc(rows, today)
+    assert p["rotation_since_last"] == 1
+    assert p["changes"] is p["previous_xi_load"] is None
+    assert p["previous_xi_observed"] == 0
+    rows[0].pop("lineups")
+    rows[0].pop("players")
+    assert calc(rows, today)["rotation_since_last"] is None
+    assert calc([], today)["rotation_since_last"] is None
+
+
 @pytest.mark.parametrize("bad", ["nan", "11", True, "-1", None])
 def test_unknown_or_impossible_rating_is_not_a_zero(bad):
     rows = games()

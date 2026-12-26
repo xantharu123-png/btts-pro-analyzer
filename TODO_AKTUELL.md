@@ -1,5 +1,16 @@
 # BetBoy – aktuelle To-dos und Account-Übergabe
 
+## 26.12.2026 – Reguläre Messung vorbereiten
+
+[Diagnose und Vertrag](docs/audits/2026-12-26-fussball-belastung-messung.md):
+35/772 vollständige Teamseiten, 3/386 Spielpaare, 0/386 rechtzeitige
+Startelfen im bisherigen Kalender. Shadow-Belege, gezieltere 20er-Auswahl
+und kumulativer interner Vergleich implementiert, keine Modellfreigabe.
+Nach CI und ausdrücklichem Release-OK nur die Messung veröffentlichen.
+Nach regulären Läufen: week_capture im Shadow und football_week_latest.json
+im Tageslauf prüfen. Nur prospective_score als rechtzeitig berechnet berichten.
+Keine separaten Anbieterabrufe oder Backups.
+
 ## 26.12.2026 – Kaderbreite und Spielbelastung (lokal, nicht live)
 
 [Zweiter Vergleich](docs/audits/2026-12-26-fussball-kaderbreite.md) auf

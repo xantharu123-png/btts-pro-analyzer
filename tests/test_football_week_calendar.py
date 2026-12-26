@@ -152,7 +152,10 @@ def test_only_normal_rate_limit_retry_and_no_calendar_fallback(monkeypatch):
     p.week_calendar_sink.assert_called_once_with([later], NOW)
 
 
-@pytest.mark.parametrize("enabled,normal", [(False, True), (True, False), (True, True)])
+@pytest.mark.parametrize(
+    "enabled,normal",
+    [(False, True), (True, False), (True, True), (None, True), (None, False)],
+)
 def test_only_day_worker_can_retain_calendar_without_extra_calls(
     monkeypatch, tmp_path, enabled, normal
 ):
@@ -163,8 +166,13 @@ def test_only_day_worker_can_retain_calendar_without_extra_calls(
     path = tmp_path / "facts.db"
     today = game(11, "2026-12-26T16:00:00+00:00")
     later = game(12, "2026-12-30T16:00:00+00:00")
-    p, get = provider(monkeypatch, [today, later] if enabled and normal else [today])
-    monkeypatch.setenv("BETBOY_FOOTBALL_WEEK_CAPTURE", "1" if enabled else "0")
+    p, get = provider(
+        monkeypatch, [today, later] if enabled is not False and normal else [today]
+    )
+    if enabled is None:
+        monkeypatch.delenv("BETBOY_FOOTBALL_WEEK_CAPTURE", raising=False)
+    else:
+        monkeypatch.setenv("BETBOY_FOOTBALL_WEEK_CAPTURE", "1" if enabled else "0")
     monkeypatch.setattr("runtime_paths.CONTEXT_MODEL_DB_PATH", path)
     monkeypatch.setattr(worker, "_worker_football_provider", lambda *_: p)
 
@@ -179,7 +187,7 @@ def test_only_day_worker_can_retain_calendar_without_extra_calls(
         form_comparison_capture=[].append if normal else None,
     )
     assert get.call_count == 1
-    if enabled and normal:
+    if enabled is not False and normal:
         cal = load_calendar(path, NOW, datetime(2027, 1, 1, tzinfo=timezone.utc))
         assert set(cal.revisions) == {11, 12}
     else:
