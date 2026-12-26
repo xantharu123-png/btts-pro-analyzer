@@ -49,6 +49,27 @@ def test_split_is_by_knowledge_not_fixture_day():
         partition(SPLIT, END, END + timedelta(hours=1), window=(SPLIT, END, END))
 
 
+def test_post_window_revisions_do_not_remove_training_examples():
+    from scripts.football_week_report import frozen_rows
+
+    def example(fid, at):
+        return (fid,) + (None,) * 13 + (at,)
+
+    early = example(1, SPLIT - timedelta(days=2))
+    later = example(1, SPLIT)
+    tester = example(2, SPLIT)
+    future = example(2, END)
+    assert list(frozen_rows([early, later, tester, future], SPLIT, END)) == [
+        (early, False),
+        (later, True),
+        (tester, False),
+    ]
+    assert list(frozen_rows([tester, tester], SPLIT, END)) == [
+        (tester, True),
+        (tester, True),
+    ]
+
+
 def test_full_report_on_verified_receipts_and_saved_predictions(tmp_path):
     import football_form_comparison as form
 
@@ -93,6 +114,14 @@ def test_full_report_on_verified_receipts_and_saved_predictions(tmp_path):
     assert late["decision"] == "kickoff_minus_1min" and not late["approved"]
     assert late["support"]["next"] == 1
     assert late["teams"]["total"] == late["teams"]["next"] == 2
+    squad = evaluate(tmp_path, squad=True)
+    assert not squad["approved"]
+    assert squad["support"]["next"] == 1
+    assert squad["support"]["concentration"] == 0
+    assert squad["test"]["n"] == 1 and squad["train"] == 1
+    assert squad["coverage"]["starter_load"] == 1
+    assert "depth_gap" in squad["coefficients"]
+    assert "starter_load" not in report["coefficients"]
     assert before == (context.stat().st_mtime_ns, path.stat().st_mtime_ns)
 
 
@@ -103,6 +132,27 @@ def test_no_false_pass_via_single_metric_or_sparse_support():
     fit["log_loss"]["high"] = -0.00001
     assert approved(fit, support)
     assert not approved(fit, {**support, "rotation": 29})
+
+
+def test_separate_forward_validation_needs_full_coverage_and_future_days():
+    from scripts.football_week_report import squad_approved
+
+    support = dict(
+        next=30,
+        rotation=30,
+        cross=30,
+        core_load=30,
+        decision=30,
+        concentration=30,
+        depth_gap=30,
+    )
+    metrics = dict(n=210, days=11, brier={"high": -0.001}, log_loss={"high": -0.0001})
+    assert not squad_approved(metrics, support, support, SPLIT)
+    future = END + timedelta(days=1)
+    assert not squad_approved(metrics, support, support, END)
+    assert squad_approved(metrics, support, support, future)
+    assert not squad_approved(metrics, support, {**support, "core_load": 29}, future)
+    assert not squad_approved(metrics, {**support, "depth_gap": 29}, support, future)
 
 
 def test_calendar_missing_is_not_silent(tmp_path):

@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from itertools import groupby
 from zoneinfo import ZoneInfo
 import re
 
@@ -10,6 +11,7 @@ from football_week_roster import roster_features
 
 
 WEEK = timedelta(days=7)
+HISTORY = timedelta(days=70)
 ZURICH = ZoneInfo("Europe/Zurich")
 FEATURES = (
     "recent_tempo",
@@ -90,27 +92,33 @@ class Calendar:
         when, key, current = known[0]
         status = current["fixture"]["status"]["short"]
         # Preserve richer evidence only within the same uninterrupted revision.
-        rich = None
-        for at, k, d in known:
-            if (
+        for at, entries in groupby(known, key=lambda item: item[0]):
+            batch = list(entries)
+            if any(
                 k != key
                 or d["fixture"]["status"]["short"] != status
                 or d["goals"] != current["goals"]
+                or d["league"].get("season") != current["league"].get("season")
+                or d["league"].get("round") != current["league"].get("round")
+                for _, k, d in batch
             ):
                 if at == when:
                     raise ValueError("conflicting calendar revision")
                 break
-            if d.get("lineups"):
-                if not rich:
-                    rich = (at, d)
-                elif at == rich[0] and (
-                    d["lineups"] != rich[1]["lineups"]
-                    or d.get("players") != rich[1].get("players")
+            # A schedule row omits the key; an explicit [] withdraws both XIs.
+            roster = [d for _, _, d in batch if "lineups" in d]
+            if roster:
+                first = roster[0]
+                if any(
+                    d["lineups"] != first["lineups"]
+                    or d.get("players") != first.get("players")
+                    for d in roster[1:]
                 ):
                     raise ValueError("conflicting starting XI")
-        return rich[1] if rich else current
+                return first
+        return current
 
-    def sides(self, target):
+    def sides(self, target, *, squad=False):
         start, cutoff = utc(target["kickoff"]), utc(target["captured_at"])
         fid, league = target["fixture_id"], target["league_id"]
         home, away = target["home_id"], target["away_id"]
@@ -130,6 +138,9 @@ class Calendar:
 
         def side(team):
             past, future = [], []
+            history = {}
+            # A gap truncates the roster history, not just the disputed row.
+            blocked_through = datetime.min.replace(tzinfo=timezone.utc)
             unresolved = False
             unknown_next = False
             seen = {start}
@@ -139,17 +150,29 @@ class Calendar:
                 except ValueError:
                     # Never promote a different appointment over a disputed one.
                     for when, key, _ in self.revisions[other]:
-                        if when <= cutoff and abs(key[1] - start) <= WEEK:
+                        if when > cutoff or team not in key[3:]:
+                            continue
+                        if squad and key[1] <= start:
+                            blocked_through = max(blocked_through, key[1])
+                        if abs(key[1] - start) <= WEEK:
                             unresolved |= key[1] <= start
                             unknown_next |= key[1] >= start
                     continue
                 if d is None:
                     continue
                 _, at, _, h, a = binding(d)
-                if team not in (h, a) or abs(at - start) > WEEK:
+                if team not in (h, a):
                     continue
                 short = d["fixture"]["status"]["short"]
-                if at < start and short in ("FT", "PEN", "AET"):
+                completed = short in ("FT", "PEN", "AET")
+                if squad and start - HISTORY <= at < start:
+                    if completed and at not in history:
+                        history[at] = d
+                    elif short != "CANC":
+                        blocked_through = max(blocked_through, at)
+                if abs(at - start) > WEEK:
+                    continue
+                if at < start and completed:
                     past.append((at, d))
                 elif at < start and short not in ("PST", "TBD", "CANC"):
                     unresolved = True
@@ -159,7 +182,8 @@ class Calendar:
                     # have vanished from today's NS list after a postponement.
                     if not any(
                         when <= cutoff
-                        and when.astimezone(ZURICH).date() == cutoff.astimezone(ZURICH).date()
+                        and when.astimezone(ZURICH).date()
+                        == cutoff.astimezone(ZURICH).date()
                         and key == binding(d)
                         for when, key, _ in self.revisions[other]
                     ):
@@ -179,6 +203,12 @@ class Calendar:
                 future = []
             result = roster_features(team, [d for _, d in past], current)
             result.update(past=len(past), future=len(future), decider=today)
+            if squad:
+                result["history"] = [
+                    history[at]
+                    for at in sorted(history, reverse=True)[:10]
+                    if at > blocked_through
+                ]
             for games, label, prefix in (
                 (past, "last", "prior"),
                 (future, "next", "next"),
@@ -189,15 +219,16 @@ class Calendar:
                 result[prefix + "_switch"] = (
                     games[0][1]["league"]["id"] != league if games else None
                 )
-                result[prefix + "_decider"] = (
-                    phase(games[0][1]["league"].get("round")) if games else None
-                )
+                stages = [phase(d["league"].get("round")) for _, d in games]
+                result[prefix + "_decider"] = stages[0] if stages else None
                 # Additional games count, with closer appointments weighted more.
-                result[prefix + "_tempo"] = (
-                    sum(
-                        1 / (1 + abs(at - start) / timedelta(days=1)) for at, _ in games
-                    )
-                    if games
+                weights = [
+                    1 / (1 + abs(at - start) / timedelta(days=1)) for at, _ in games
+                ]
+                result[prefix + "_tempo"] = sum(weights) if weights else None
+                result[prefix + "_decider_tempo"] = (
+                    sum(w for w, stage in zip(weights, stages, strict=True) if stage)
+                    if stages and None not in stages
                     else None
                 )
             return result

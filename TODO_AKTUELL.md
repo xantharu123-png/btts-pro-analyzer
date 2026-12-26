@@ -1,5 +1,15 @@
 # BetBoy – aktuelle To-dos und Account-Übergabe
 
+## 26.12.2026 – Kaderbreite und Spielbelastung (lokal, nicht live)
+
+[Zweiter Vergleich](docs/audits/2026-12-26-fussball-kaderbreite.md) auf
+codex/spielbelastung-20261226: alle Katalogwettbewerbe technisch geprüft,
+571 frühere und 386 spätere echte 1X2-Fälle. Produktion 205, Erweiterung 203
+Treffer; Brier und Log-Loss nicht besser. Nur 3 Paare mit belegter Stammlast,
+keine vergleichbare aktuelle Rotation. Nicht aktivieren. Keine Extraabfragen,
+keine Kopien. Nächste Voraussetzung: zeitgerechte Belege aus normalen Läufen
+für Spielplan und Startelf; nicht die Dezember-Diagnose als neue Prüfung verwenden.
+
 ## 26.12.2026 – Spielwoche (lokal, nicht aktivieren)
 
 PR #237 live als a3995b1. Der separate [Spielwochen-Vergleich](docs/audits/2026-12-26-fussball-spielwoche.md)

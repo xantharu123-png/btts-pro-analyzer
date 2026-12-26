@@ -6,6 +6,14 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 
 ## Stand: 26.12.2026 – codex/spielbelastung-20261226
 
+[Kaderbreite und individuelle Belastung](docs/audits/2026-12-26-fussball-kaderbreite.md)
+als zweiter lokaler Versuch für alle Fußballwettbewerbe. Auf 386 echten
+Prüfspielen aus 39 Wettbewerben 203 statt 205 Treffer (1X2), Brier und
+Log-Loss nicht verbessert. Keine Freigabe; VPS a3995b1 unverändert.
+Nächster fachlicher Schritt: rechtzeitige Startelf- und Kalenderbelege
+aus regulären Läufen, danach neuer zeitlich getrennter Prüfblock.
+Kein Zusatzzugriff auf Sportanbieter, keine Sicherung, kein Push/Deploy.
+
 [Spielwoche ±7 Tage](docs/audits/2026-12-26-fussball-spielwoche.md): Vergleich lokal
 umgesetzt. Kein nachgewiesener Fortschritt (205/386 beide); Vorab-Startelfwechsel
 und Folgetermine nicht paarweise belegt. 494 Tests + 32 Untertests je Preisregel.

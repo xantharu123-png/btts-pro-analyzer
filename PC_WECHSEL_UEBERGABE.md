@@ -1,5 +1,14 @@
 # BetBoy - Übergabe auf einen neuen PC
 
+## 26.12.2026 – Neuer lokaler Kadervergleich
+
+Weiterhin C:/Projekt/BetBoy/betboy-app/.worktrees/spielbelastung-20261226,
+Branch codex/spielbelastung-20261226. VPS unverändert a3995b1. Kein Push oder
+Deploy des [Kadervergleichs](docs/audits/2026-12-26-fussball-kaderbreite.md):
+203 statt 205 Treffer, kein Vorteil. Ausführung mit vorhandenen Archiven:
+`python -B -m scripts.football_week_report --squad`. Keine fehlenden
+Aufstellungen rückwirkend ergänzen und die Datenerfassung nicht still aktivieren.
+
 ## 26.12.2026 – Spielwoche ±7
 
 Arbeitskopie C:/Projekt/BetBoy/betboy-app/.worktrees/spielbelastung-20261226,
