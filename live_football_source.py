@@ -30,11 +30,12 @@ class LiveFootballSource:
     def discover(self):
         return self._fixtures({"live": "all"}, "discover")
 
-    def details(self, ids):
+    def details(self, ids, *, background=False):
         if (not isinstance(ids, (tuple, list)) or not 1 <= len(ids) <= 20
                 or not all(_positive(n) for n in ids) or len(set(ids)) != len(ids)):
             raise ValueError("invalid detail group")
-        return self._fixtures({"ids": "-".join(map(str, ids))}, "details", set(ids))
+        label = "background" if background else "details"
+        return self._fixtures({"ids": "-".join(map(str, ids))}, label, set(ids))
 
     def _fixtures(self, params, label, requested=None):
         try:

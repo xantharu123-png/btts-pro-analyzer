@@ -25,6 +25,7 @@ DEFAULT_RECOMMENDATION_RESERVE = 750
 DEFAULT_BACKGROUND_RESERVE = 2_500
 LIVE_TICKER_DAILY_CAP = 500
 LIVE_TICKER_PREFIX = "live-ticker:"
+LIVE_TICKER_BACKGROUND = LIVE_TICKER_PREFIX + "background"
 FOOTBALL_ROLLOVER_STATUS_LABEL = "account rollover check"
 _FOOTBALL_STATUS_URL = "https://v3.football.api-sports.io/status"
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "runtime_state" / "api_budget.db"
@@ -155,6 +156,37 @@ def _account_hash(api_key: str) -> str:
     if not value:
         raise APIBudgetUnavailable("API-Football key is missing")
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:20]
+
+
+def _live_ticker_spent(connection: sqlite3.Connection, current: datetime, provider: str, account: str | None) -> int:
+    # One API-Football allowance across both workers, even when the key changes.
+    # Account balances, protected reserves and other providers remain independent.
+    return connection.execute(
+        "SELECT COALESCE(SUM(remaining_before - remaining_after), 0) "
+        "FROM api_budget_events WHERE provider=? AND (provider='api-football' OR account_hash=?) "
+        "AND started_at >= ? AND started_at < ? AND endpoint GLOB ? AND decision != 'BLOCKED'",
+        (provider, account, current.date().isoformat(),
+         (current + timedelta(days=1)).date().isoformat(), LIVE_TICKER_PREFIX + "*"),
+    ).fetchone()[0]
+
+
+def live_ticker_activity(now: datetime) -> tuple[int, datetime | None]:
+    """Read UTC live units today and the latest tab request, even across midnight."""
+    if now.utcoffset() is None:
+        raise APIBudgetUnavailable("Live activity requires an aware timestamp")
+    path = Path(os.environ.get("BETBOY_API_BUDGET_DB") or DEFAULT_DB_PATH)
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as connection:
+            connection.execute("BEGIN")
+            spent = _live_ticker_spent(connection, now.astimezone(timezone.utc), "api-football", None)
+            last = connection.execute(
+                "SELECT MAX(started_at) FROM api_budget_events WHERE provider='api-football' "
+                "AND endpoint GLOB ? AND endpoint != ? AND decision != 'BLOCKED'",
+                (LIVE_TICKER_PREFIX + "*", LIVE_TICKER_BACKGROUND),
+            ).fetchone()[0]
+            return spent, datetime.fromisoformat(last) if last is not None else None
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        raise APIBudgetUnavailable("Live activity ledger is unavailable") from exc
 
 
 class APIBudgetGovernor:
@@ -347,13 +379,7 @@ class APIBudgetGovernor:
                 elif live_ticker:
                     # Count spent and in-flight units together, under the same write lock as
                     # this reservation. A failed request costs quota; a refused one does not.
-                    spent = connection.execute(
-                        "SELECT COALESCE(SUM(remaining_before - remaining_after), 0) "
-                        "FROM api_budget_events WHERE provider=? AND account_hash=? AND quota_day=? "
-                        "AND started_at >= ? AND started_at < ? AND endpoint GLOB ? AND decision != 'BLOCKED'",
-                        (provider, account, day, current.date().isoformat(),
-                         (current + timedelta(days=1)).date().isoformat(), LIVE_TICKER_PREFIX + "*"),
-                    ).fetchone()[0]
+                    spent = _live_ticker_spent(connection, current, provider, account)
                     if spent + cost > LIVE_TICKER_DAILY_CAP:
                         blocked_reason = f"live ticker daily cap {LIVE_TICKER_DAILY_CAP}"
 
@@ -807,5 +833,6 @@ __all__ = [
     "active_football_account_usage",
     "api_football_get",
     "get_api_budget_governor",
+    "live_ticker_activity",
     "reset_api_budget_governor_cache",
 ]

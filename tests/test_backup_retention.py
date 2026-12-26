@@ -215,6 +215,7 @@ def test_maintenance_does_not_expand_the_pinned_application_worker_inventory():
     assert {path.name for path in runtime_units} == {
         "betboy-app.service", "betboy-wettfinder.service", "betboy-quotes.service",
         "betboy-football-shadow.service", "betboy-tennis.service", "betboy-esports.service",
+        "betboy-live-stats.service",
         "betboy-redcard-settlement.service", "betboy-redcard-history.service",
     }
     assert all("EnvironmentFile=-/etc/betboy/betboy.env" in path.read_text() for path in runtime_units)

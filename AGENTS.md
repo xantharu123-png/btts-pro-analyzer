@@ -196,10 +196,12 @@ Code, dann `PROJECT_HANDBUCH.md`, dann die Bibel. Historische Logs: `TODO_AKTUEL
 
 ## Lokal arbeiten
 
-Fußball-Liveticker (Owner, 22.11.2026): nur bei offenem berechtigtem Live-Tab.
+Fußball-Liveticker (Owner, 26.12.2026): bei offenem berechtigtem Live-Tab
 Spielsuche alle fünf Minuten, Spieldetails je Gruppe (bis 20) jede Minute.
-Maximal 500 zusätzliche Abrufe je Konto und Anbieter-Tag, zusätzlich zur
-Hintergrundreserve; keine neue Timer-Einheit. Spielstand ohne ausreichend
+Ohne Zuschauer sammelt betboy-live-stats.timer alle zwei Minuten nur Statistik
+für bereits geplante Spiele, keine Spielsuche oder Tipp-Ausgabe.
+Maximal 500 Live-Abrufe insgesamt je UTC-Tag, zusätzlich zur
+Hintergrundreserve. Spielstand ohne ausreichend
 frische, eindeutig zugeordnete Daten ist kein Tipp. Weltweite Rotkartensuche
 bleibt manuell.
 

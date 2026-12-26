@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for scheduled BetBoy live football statistics every two minutes
+
+[Timer]
+OnCalendar=*-*-* *:01/2:15 UTC
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
