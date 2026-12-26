@@ -107,15 +107,27 @@ def _counts(payload, fid, names):
     """A missing value or duplicate statistic never becomes a real zero."""
     from live_football_source import _valid_child
 
-    if not isinstance(payload, list) or not 1 <= len(payload) <= 2:
+    def missing(reason):
+        # Only the native fixture ID and a bounded code, never provider text.
+        _LOG.warning("Live statistics fixture=%d reason=%s", fid, reason)
         return {}, {}
+
+    if payload is None:
+        return missing("provider_missing")
+    if isinstance(payload, list) and not payload:
+        return missing("provider_empty")
+    if not isinstance(payload, list) or not 1 <= len(payload) <= 2:
+        return missing("invalid_groups")
     by_team = {}
+    issue = None
     for group in payload:
-        if not _valid_child(group, fid, names) or not isinstance(group.get("statistics"), list):
-            return {}, {}
+        if not _valid_child(group, fid, names):
+            return missing("identity_mismatch")
+        if not isinstance(group.get("statistics"), list):
+            return missing("invalid_fields")
         tid = group["team"]["id"]
         if tid in by_team:
-            return {}, {}
+            return missing("duplicate_team")
         fields = by_team[tid] = {}
         for field in group["statistics"]:
             label = _mapping(field).get("type")
@@ -125,8 +137,15 @@ def _counts(payload, fid, names):
                 value = field.get("value")
                 if key == "red cards" and "value" in field and value is None:
                     value = 0
+                if key in _FIELDS[:3] and key in fields:
+                    issue = "duplicate_counter"
+                elif key in _FIELDS[:3] and value is not None and not (type(value) is int and 0 <= value <= 5000):
+                    issue = "invalid_counter"
                 fields[key] = None if key in fields else value
-    return tuple(by_team.get(tid, {}) for tid in names)
+    pair = tuple(by_team.get(tid, {}) for tid in names)
+    if issue or any(team.get(key) is None for team in pair for key in _FIELDS[:3]):
+        _LOG.warning("Live statistics fixture=%d reason=%s", fid, issue or "provider_incomplete")
+    return pair
 
 
 def _count(values, key):
@@ -181,6 +200,7 @@ def _sample(row, identity, names, received):
     targets = [_count(x, "shots on goal") for x in (home, away)]
     for i, (total, target) in enumerate(zip(shots, targets)):
         if total is not None and target is not None and target > total:
+            _LOG.warning("Live statistics fixture=%d reason=inconsistent_shots", identity[0])
             shots[i] = targets[i] = None
     corners = [_count(x, "corner kicks") for x in (home, away)]
     reds = tuple(_count(x, "red cards") for x in (home, away))

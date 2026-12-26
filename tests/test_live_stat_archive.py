@@ -83,6 +83,29 @@ def test_xg_extension_never_reconstructs_past_measurements(tmp_path):
     assert _select(path, "SELECT minute FROM live_xg_v1") == [(60,)]
 
 
+def test_missing_statistics_have_a_safe_provider_or_validation_reason(tmp_path, caplog):
+    from live_stat_archive import record_live_batch
+
+    for i, (payload, issue) in enumerate((
+        ([], "provider_empty"),
+        (None, "provider_missing"),
+        ([{"team": {"id": 999, "name": "private"}, "statistics": []}], "identity_mismatch"),
+        ([packet()["statistics"][0]] * 2, "duplicate_team"),
+        (packet(stats=(("8", "4", "1"), (7, 3, 1)))["statistics"], "invalid_counter"),
+        (packet(stats=((2, 3, 1), (7, 3, 1)))["statistics"], "inconsistent_shots"),
+        (packet(stats=((None, None, None), (7, 3, 1)))["statistics"], "provider_incomplete"),
+    )):
+        caplog.clear()
+        row = packet(60 + i)
+        row["statistics"] = payload
+        assert record_live_batch([row], received_at=_at(80+i), db_path=tmp_path / "live.db") == 1
+        assert f"fixture=501 reason={issue}" in caplog.text
+        assert "private" not in caplog.text
+    caplog.clear()
+    assert record_live_batch([packet(68)], received_at=_at(88), db_path=tmp_path / "live.db") == 1
+    assert not caplog.records
+
+
 def test_normal_ticker_records_team_counters_and_ft_without_a_tip_or_extra_request(tmp_path):
     from live_stat_archive import record_live_batch
 
