@@ -4,14 +4,17 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 26.12.2026 – codex/live-hintergrund-20261226
+## Stand: 26.12.2026 – codex/live-stat-nachweis-20261226
 
 [Live-Statistik ohne Zuschauer](docs/audits/2026-12-26-live-hintergrund.md)
-auf Basis von #237 (`a3995b1`, GitHub main und VPS vor Release geprüft).
+live als #239 (`32743cd`). Erster regulärer Lauf 11:05 MEZ: drei Messpunkte
+aus einem HTTP-200-Paket. Western Sydney mit Statistiken, Bali und Java
+ohne Messwerte. Unterscheidung leerer Anbieterlisten und lokaler Ablehnung
+im Journal ergänzt; keine Rohdaten, Zusatzanfragen oder gelockerten Prüfungen.
 Hintergrund nur für bekannte Spiele im Zeitfenster, Zweiminutentakt.
 Zusammen mit dem Live-Tab 500 Abrufe je UTC-Tag. Keine Tipps ohne Zuschauer
 verbuchen. 309 Tests je Preisregel, Ruff grün. Veröffentlichung nur bei
-grüner CI; Abnahme nach dem regulären Timer anhand Journal und Archiv.
+grüner CI; fehlende Werte nur bei regulärem Lauf über das Journal zuordnen.
 Keine Extrascans, Datenkopien oder Backups.
 
 [Modellaudit](docs/audits/2026-12-26-modellaudit.md): E-Sport und Live
