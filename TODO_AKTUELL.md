@@ -1,5 +1,14 @@
 # BetBoy – aktuelle To-dos und Account-Übergabe
 
+## 26.12.2026 – Spielwoche (lokal, nicht aktivieren)
+
+PR #237 live als a3995b1. Der separate [Spielwochen-Vergleich](docs/audits/2026-12-26-fussball-spielwoche.md)
+auf codex/spielbelastung-20261226 hat die Kriterien nicht bestanden. 571 Trainingsspiele,
+386 spätere Spiele in 39 Wettbewerben. Je 205 richtige 1X2-Prognosen. Kein Push
+oder Deploy der Spielwoche. Falls freigegeben: erst Kalendererfassung im bestehenden
+Tageslauf und belastbare Aufstellungsbelege prüfen; keine Extraabrufe, keine
+Wiederverwendung der Testtage als unabhängiger Nachweis.
+
 ## 26.12.2026 · Modellaudit umgesetzt – Stand der Arbeitskopie
 
 [Ergebnisse, Testgrenzen und Reproduktion](docs/audits/2026-12-26-modellaudit.md). Branch

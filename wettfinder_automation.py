@@ -2679,6 +2679,14 @@ def _default_football_scan(
     )
     from context_sources.football_capture import capture_football_worker
     with capture_football_worker(provider, baseline_enabled=original_capture_limits is not None) as capture:
+        if (capture is not None and form_comparison_capture is not None
+                and os.environ.get("BETBOY_FOOTBALL_WEEK_CAPTURE") == "1"):
+            # Native observations already belong to this capture. The flag
+            # retains scheduled rows only; no new detail or price requests.
+            def retain_week(rows, observed_at):
+                capture.wanted.update(row["fixture"]["id"] for row in rows)
+
+            provider.week_calendar_sink = retain_week
         publication = None
         if original_capture_limits is not None:
             from context_models.football_original_publication import publication_for_worker

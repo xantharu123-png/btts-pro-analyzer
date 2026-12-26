@@ -1,5 +1,12 @@
 # BetBoy - Übergabe auf einen neuen PC
 
+## 26.12.2026 – Spielwoche ±7
+
+Arbeitskopie C:/Projekt/BetBoy/betboy-app/.worktrees/spielbelastung-20261226,
+Branch codex/spielbelastung-20261226. PR #237 ist live (a3995b1). Neuer Versuch
+nur lokal: [Prüfbericht](docs/audits/2026-12-26-fussball-spielwoche.md). Keine
+Aktivierung ohne besseren Test. Historische Release-Aufgaben darunter nicht wiederholen.
+
 ## 26.12.2026 · Weiter nach lokaler Umsetzung des Modellaudits
 
 **Hier weiterlesen:** `C:/Projekt/BetBoy/betboy-app/.worktrees/modellaudit-20261225`,
