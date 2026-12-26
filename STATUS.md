@@ -10,6 +10,8 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 als zweiter lokaler Versuch für alle Fußballwettbewerbe. Auf 386 echten
 Prüfspielen aus 39 Wettbewerben 203 statt 205 Treffer (1X2), Brier und
 Log-Loss nicht verbessert. Keine Freigabe; VPS a3995b1 unverändert.
+Code lokal 923ef9f. 674 Regressionstests und 66 separate Wettbewerbstests je
+Preisregel bestanden, Ruff grün. Keine Vollsuite.
 Nächster fachlicher Schritt: rechtzeitige Startelf- und Kalenderbelege
 aus regulären Läufen, danach neuer zeitlich getrennter Prüfblock.
 Kein Zusatzzugriff auf Sportanbieter, keine Sicherung, kein Push/Deploy.

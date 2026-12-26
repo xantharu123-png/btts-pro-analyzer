@@ -125,12 +125,7 @@ blieben gegenüber dem ersten Rechenlauf derselben Erweiterung identisch.
 
 ## Technische Prüfung
 
-- Die acht gezielten Testdateien zur Spielwoche laufen vor dem längeren
-  Kontext-Integrationstest. Alle bis dahin geprüften Fälle unter gate und floor
-  fehlerfrei, darunter die neuen Nachweise zu Spielergruppen, Datumsrevisionen
-  und Rotationen. Separater Durchlauf für die 66 Wettbewerbsschlüssel ebenfalls
-  je 66 bestanden. Ruff über das Repo sowie Diffprüfung grün.
-- Der erweiterte Lauf über 27 Dateien ist getrennt vom historischen Vergleich
-  und keine Vollsuite. Beim Zwischenstand je 499 erfolgreiche Fälle, danach
-  noch in der Offline-Prüfung der Fußball-Trainingspipeline. Nicht als
-  abgeschlossen zählen.
+- 674 Tests über 27 Dateien je Vertrag (gate, floor) vollständig bestanden,
+  einschließlich des Offline-Trainingspfads. Zusätzlich je 66 separate
+  Fälle zu den Wettbewerbsschlüsseln bestanden. Insgesamt je 740 grün,
+  keine Vollsuite. Ruff über das Repo sowie Diffprüfung grün.
