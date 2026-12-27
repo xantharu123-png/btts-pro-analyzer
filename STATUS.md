@@ -4,21 +4,20 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 27.12.2026 – codex/nhl-quotentakt-20261227
+## Stand: 27.12.2026 – codex/nhl-quotenpaket-20261227
 
-[NHL-Quotentakt und Diagnose](docs/audits/2026-12-27-nhl-quotentakt.md).
-Basis #243 (`3540fc9`). Mittags 8 Prognosen, 0 Quotenpakete:
-7 Spiele 1,157392 Sekunden zu früh geprüft, Minnesota–Vegas ohne
-auswertbaren Preis, genaue Ursache der alten Antwort nicht gespeichert.
-Der reguläre Teamsportlauf übergibt jetzt die bestehende Toleranz an die
-Einzelprüfung. Keine Änderung des Timers, Budgets oder der Modellannahmen.
-12 gezielte Prüfungen, anschliessend 392 Tests je Preisregel und Ruff
-grün. Release nur nach grüner CI.
+[NHL-Quoten über zwei UTC-Tage](docs/audits/2026-12-27-nhl-quotenpaket.md).
+Basis #244 (`8d3973e`), [Fälligkeit](docs/audits/2026-12-27-nhl-quotentakt.md)
+bestätigt. 15:15: 7/8 Quotenabfragen, Minnesota–Vegas im Minutenlimit.
+78 vergleichbare Linien, darunter 1× Favorit über 1,5. Nur beidseitig
+gebundene Anbieter-IDs wiederverwenden, alle neuen Antworten prüfen.
+Keine Modell-, Timer- oder Budgetänderung. Lokal 484 Tests je Preisregel
+und Ruff grün. Veröffentlichung nur nach grüner CI und isolierter VPS-Probe.
 
-Nächster regulärer Lauf: `sources.team_sports.nhl_lines.events` pro
-Spiel und `nhl_lines_review.coverage` einschliesslich `pick:over:1.5`
-prüfen. Keine Nachholabrufe, keine Backups. Rendite nur mit echten
-Quotenpaaren und Endständen; NHL-60%-Prüfung bleibt getrennt.
+Folgelauf: `sources.team_sports.nhl_lines` mit requested, reused_ids,
+events, packets, coverage und both_2plus prüfen. Noch kein bestätigter
+Vertrag für beide 2+; keine Ersatzquote. `nhl_lines_review` bleibt kumulativ,
+Rendite erst mit Endständen. NHL-60%-Studie separat. Keine Extrascans/Backups.
 
 ### Vorheriger Stand #243
 

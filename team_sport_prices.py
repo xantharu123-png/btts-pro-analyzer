@@ -21,7 +21,7 @@ import requests
 
 from api_budget import APIBudgetError, APIBudgetGovernor, APIBudgetPriority, DEFAULT_DB_PATH
 from market_consensus import (
-    MarketConsensus, QuotePoint, TEAM_PRICE_SOURCES, _identity_name,
+    FLOOR_PRICE_MAX_AGE, MarketConsensus, QuotePoint, TEAM_PRICE_SOURCES, _identity_name,
     _parse_utc, _summary_prices, observed_consensus, quote_matches_candidate,
     native_partition,
 )
@@ -188,6 +188,32 @@ def load_cached_quote(row, *, now=None, path=CACHE_PATH, document=None):
     return observed_consensus(quote, candidate=row, now=current)
 
 
+def _verified_nhl_id(group, doc, current):
+    """Reuse a lookup id only, never an earlier price or game status."""
+    sides = {}
+    for row in group:
+        if row.get('source') != 'team_sport_research':
+            continue
+        quote = load_cached_quote(row, now=current, document=doc)
+        if not quote:
+            return None
+        identifier, stamp = quote.provider_event_id, _parse_utc(quote.fetched_at)
+        if not (isinstance(identifier, str) and re.fullmatch(r'[1-9][0-9]{0,18}', identifier)
+                and int(identifier) < 2**63 and stamp and current - FLOOR_PRICE_MAX_AGE <= stamp < current):
+            return None
+        sides[row['selected_competitor']] = (int(identifier), stamp)
+    if len(sides) == 2 and len(set(sides.values())) == 1:
+        return next(iter(sides.values()))[0]
+    return None
+
+
+def _bound_nhl_game(row, entries, names, api_id):
+    """Require the new price response to repeat the exact, still pending fixture."""
+    games = [e['game'] for e in entries if isinstance(e, dict)
+             and isinstance(e.get('game'), dict) and e['game'].get('id') == api_id]
+    return match_game(row, games, names) if len(games) == 1 else None
+
+
 class _MinuteDeferred(Exception):
     """This event's API-Sports requests do not fit into the running minute; it stays due."""
 
@@ -226,12 +252,14 @@ def safe_provider_error(exc):
     return type(exc).__name__
 
 
-def _json_get(sport, endpoint, params, api_key, *, governor, get=requests.get):
+def _json_get(sport, endpoint, params, api_key, *, governor, get=requests.get, on_request=None):
     reservation = governor.reserve(api_key=api_key, provider=f'api-sports-{sport}',
         endpoint=endpoint, priority=APIBudgetPriority.BACKGROUND)
     response = None
     error = None
     try:
+        if on_request is not None:
+            on_request()
         response = get(HOSTS[sport] + '/' + endpoint, params=params,
             headers={'x-apisports-key': api_key}, timeout=10, allow_redirects=False)
         if response.status_code != 200:
@@ -420,18 +448,19 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
     ambiguous = {key for keys in identities.values() if len(keys) > 1 for key in keys}
     target = Path(path)
     errors, checked, matched = [], 0, 0
-    study, plans, outcomes = {}, {}, {}
+    study, plans, outcomes, receipts = {}, {}, {}, {}
     if nhl_pages is not None:
         # Only the scheduled worker. Freeze all native projections before
         # opening any odds response, including events deferred by the budget.
         try:
             from nhl_markets import models
-            from nhl_market_review import capture, observe_packet
+            from nhl_market_review import capture, observe_packet, run_coverage
             native = models(rows, current)
             if native:
                 outcomes = {m.event: 'deadline' for m in native}
                 study.update(games=len(native), recorded=capture(target.parent, native, current),
-                             packets=0, events=outcomes)
+                             packets=0, events=outcomes, odds_requests=0, requested=[],
+                             reused_ids=0, both_2plus={})
                 plans = {(m.event, m.start): m for m in native}
         except Exception as exc:
             study["capture_error"] = type(exc).__name__
@@ -467,6 +496,9 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
             governor = governor or APIBudgetGovernor(DEFAULT_DB_PATH, daily_limit=100,
                 critical_floor=5, recommendation_reserve=10, background_reserve=15)
             games_cache, nhl_cache, used = {}, {}, {}
+            # Eight odds plus two UTC day lists do not fit in the nine-call window.
+            # For scheduled multi-day NHL only, reuse a verified *lookup* id if available.
+            split_nhl = len({start.date() for _, start in plans}) > 1
             # Events the minute limit left out before go first within their class (18.11.2026): the timer and
             # REFRESH_AFTER are both three hours, so the earlier games are often due again and would take the
             # minute in every run while the same late game waits. The stored order is the waiting order:
@@ -538,20 +570,35 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
                     # The minute check stands directly before the API-Sports requests: the exits above need
                     # none and still drop a quote that lost its identity. A game list is only fetched when
                     # this game's odds request fits into the minute as well.
-                    if (sport, date) not in games_cache:
+                    hint = (_verified_nhl_id(group, doc, current)
+                            if plan and split_nhl and (sport, date) not in games_cache else None)
+                    if hint is None and (sport, date) not in games_cache:
                         if _minute_allowance(sport, api_key, governor) < 2:
                             raise _MinuteDeferred()
                         games_cache[sport, date] = _json_get(sport, 'games', {'date': date}, api_key, governor=governor, get=get)
-                    game = match_game(group[0], games_cache[sport, date], names)
+                    game = None if hint else match_game(group[0], games_cache[sport, date], names)
                     if game is not None:
+                        matched += 1
+                    if hint or game is not None:
                         if _minute_allowance(sport, api_key, governor) < 1:
                             raise _MinuteDeferred()
-                        matched += 1
-                        entries = _json_get(sport, 'odds', {'game': game['id']}, api_key, governor=governor, get=get)
+                        def mark_request():
+                            # A reservation denied by the daily budget is not a request.
+                            study['odds_requests'] += 1
+                            study['requested'].append(event)
+                            study['reused_ids'] += int(hint is not None)
+
+                        entries = _json_get(sport, 'odds', {'game': hint or game['id']}, api_key,
+                                            governor=governor, get=get, on_request=mark_request if plan else None)
                         for r in group:
                             doc['quotes'].pop(_key(r), None)
+                        if hint:
+                            game = _bound_nhl_game(group[0], entries, names, hint)
+                            matched += int(game is not None)
+                    if game is not None:
                         # The recorded retrieval clock belongs to the actual completed call.
                         fetched = current if now is not None else datetime.now(timezone.utc)
+                        native_valid = not plan
                         if plan and fetched >= plan.start:
                             outcomes[event] = 'already_started'
                         if plan and fetched < plan.start:
@@ -561,20 +608,27 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
                                 native_game = _games(nhl_pages, fetched+timedelta(microseconds=1)).get(event)
                                 source_row = next(r for r in group if r.get('source') == 'team_sport_research')
                                 if native_game and _target(source_row, *native_game, fetched):
-                                    outcomes[event] = observe_packet(target.parent, plan, game, entries, fetched)
-                                    study["packets"] += int(outcomes[event] == 'recorded')
+                                    native_valid = True
+                                    outcomes[event] = observe_packet(
+                                        target.parent, plan, game, entries, fetched, both_status=study['both_2plus'])
+                                    if outcomes[event] == 'recorded':
+                                        receipts[plan] = fetched
+                                        study["packets"] += 1
                                 else:
                                     outcomes[event] = 'native_mismatch'
                             except Exception as exc:
                                 outcomes[event] = 'packet_error'
                                 study["packet_error"] = type(exc).__name__
-                        for quote in parse_game_quotes(entries, group, game, fetched_at=fetched, names=names).values():
+                        # A native status or role conflict also invalidates the H2H lookup id.
+                        quotes = parse_game_quotes(entries, group, game, fetched_at=fetched, names=names) if native_valid else {}
+                        for quote in quotes.values():
                             row = next(r for r in group if str(r.get('candidate_id') or r.get('key')) == quote.candidate_id)
                             key = _key(row)
                             doc['quotes'][key] = {'binding': list(_binding(row)), 'quote': replace(quote, candidate_id=key).to_dict()}
                     else:
                         if plan:
-                            outcomes[event] = 'no_matching_game'
+                            outcomes[event] = ('no_matching_game' if not hint else
+                                               'game_mismatch' if entries else 'empty_response')
                         for r in group:
                             doc['quotes'].pop(_key(r), None)
                     checked += 1
@@ -611,6 +665,11 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
             if len(text.encode('utf-8')) > MAX_CACHE_BYTES:
                 raise ValueError('bounded_quote_cache_exceeded')
             atomic_write_text(target, text)
+            if plans:
+                try:
+                    study["coverage"] = run_coverage(target.parent, receipts)
+                except Exception as exc:
+                    study["coverage_error"] = type(exc).__name__
             if errors:
                 status = 'partial'
             elif buckets['budget_deferred'] and not checked:

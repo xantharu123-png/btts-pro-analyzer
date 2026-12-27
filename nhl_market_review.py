@@ -4,6 +4,7 @@ from collections import defaultdict
 from contextlib import closing, contextmanager
 import json
 import math
+import re
 from statistics import median
 
 from betting_math import (
@@ -165,7 +166,28 @@ def capture(folder, models, now):
         return db.total_changes
 
 
-def observe_packet(folder, model, game, entries, fetched):
+def _both_status(books):
+    """A hint for manual contract verification only. Never turn BTTS or two singles into 2+."""
+    for book in books:
+        if not isinstance(book, dict) or not isinstance(book.get("bets"), list):
+            continue
+        for bet in book["bets"]:
+            if not isinstance(bet, dict) or not isinstance(bet.get("name"), str):
+                continue
+            name = bet["name"][:128].lower()
+            if not re.search(r"\b(both|each|btts)\b", name):
+                continue
+            labels = bet.get("values")
+            fields = [name]
+            if isinstance(labels, list):
+                fields.extend(item["value"][:64].lower() for item in labels[:64]
+                              if isinstance(item, dict) and isinstance(item.get("value"), str))
+            if any(re.search(r"\b(2\b|two\b|twice\b|1[.,]5\b)", field) for field in fields):
+                return "unverified_candidate"
+    return "no_exact_market"
+
+
+def observe_packet(folder, model, game, entries, fetched, *, both_status=None):
     """Return a fixed journal reason, never a provider response or an inferred price."""
     if not entries:
         return "empty_response"
@@ -177,6 +199,8 @@ def observe_packet(folder, model, game, entries, fetched):
         return "no_bookmakers"
     if not isinstance(books, list) or len(books) > 128:
         return "invalid_bookmakers"
+    if both_status is not None:
+        both_status[model.event] = _both_status(books)
     records = prices(books)
     if not records:
         contracts = {(code, name) for code, name, _, _ in _CONTRACTS}
@@ -210,6 +234,11 @@ def _record(folder, model, api_game, records, fetched):
             "SELECT recorded FROM games WHERE identity=?", (_id(model),)
         ).fetchone()
         if not first or utc_time(first[0]) > fetched:
+            return False
+        if db.execute(
+            "SELECT 1 FROM offers WHERE identity=? AND api_game<>? LIMIT 1",
+            (_id(model), api_game),
+        ).fetchone():
             return False
         db.execute(
             """INSERT INTO offers VALUES (?,?,?,?) ON CONFLICT(identity,fetched) DO NOTHING""",
@@ -337,6 +366,63 @@ def _name(line, model):
     return kind
 
 
+def _groups(line, name):
+    kind = line.key.partition(":")[0]
+    yield "team" if kind in ("home", "away") else kind
+    if name == "pick:over:1.5":
+        yield name
+
+
+def _pair(line, winner, packet):
+    books = _eligible(line, packet)
+    wins = _eligible(winner, packet) if winner else {}
+    return books, wins, min(books.keys() & wins.keys(), default=None)
+
+
+def run_coverage(folder, receipts):
+    """Only exact persisted packets from this invocation, evaluated on the frozen side."""
+    result = {}
+    if not receipts:
+        return result
+    with _database(folder) as db:
+        for plan, fetched in receipts.items():
+            identity = _id(plan)
+            recorded, payload, books_json = db.execute(
+                """SELECT recorded,model,books FROM games JOIN offers USING(identity)
+                   WHERE identity=? AND fetched=? AND recorded<=fetched""",
+                (identity, fetched.isoformat()),
+            ).fetchone()
+            model = _decode(identity, recorded, payload)
+            packet = json.loads(books_json)
+            lines = {line.key: line for line in model.markets()}
+            priced, paired = set(), set()
+            for key, line in lines.items():
+                if key == "winner":
+                    continue
+                books, _, common = _pair(line, lines.get("winner"), packet)
+                for group in _groups(line, _name(line, model)):
+                    counts = result.setdefault(group, dict(
+                        n=0, missing=0, below_floor=0, priced=0, paired=0,
+                        unpaired=0, priced_games=0, paired_games=0,
+                    ))
+                    counts["n"] += 1
+                    if not books:
+                        counts["below_floor" if key in packet else "missing"] += 1
+                        continue
+                    counts["priced"] += 1
+                    priced.add(group)
+                    if common is None:
+                        counts["unpaired"] += 1
+                    else:
+                        counts["paired"] += 1
+                        paired.add(group)
+            for group in priced:
+                result[group]["priced_games"] += 1
+            for group in paired:
+                result[group]["paired_games"] += 1
+    return result
+
+
 def _summary(sample):
     n = len(sample)
     prices = [x[2] for x in sample if x[2] is not None]
@@ -383,17 +469,11 @@ def report(folder, now):
             winner = lines.get("winner")
             for key, line in lines.items():
                 packet = next((p for p in packets if key in p), {})
-                books = _eligible(line, packet)
-                wins = _eligible(winner, packet) if winner else {}
-                common = min(books.keys() & wins.keys(), default=None)
+                books, wins, common = _pair(line, winner, packet)
                 # First exact pre-match observation, even when the game is still open.
                 # Reuse the same price decision for coverage and eventual settlement.
                 name = _name(line, model)
-                kind = key.partition(":")[0]
-                groups = ["team" if kind in ("home", "away") else kind]
-                if name == "pick:over:1.5":
-                    groups.append(name)
-                for group in groups:
+                for group in _groups(line, name):
                     counts = result["coverage"].setdefault(
                         group, dict(n=0, missing=0, below_floor=0, priced=0, paired=0)
                     )

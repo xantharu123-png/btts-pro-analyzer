@@ -310,6 +310,120 @@ def test_only_existing_nhl_calls_and_exact_native_id(tmp_path, price_run):
     assert result["nhl_lines"]["packets"] == 1
 
 
+@pytest.mark.parametrize("bad", ["", "moved", "wrong_id", "swapped", "started", "duplicate"])
+def test_nhl_eight_due_across_midnight_use_binding_not_prices(
+    rows, tmp_path, monkeypatch, price_run, bad
+):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    import team_sport_prices as pricing
+    from test_team_sport_prices import Governor
+    from wettfinder_automation import SCHEDULED_PRICE_DUE_GAP
+
+    _, _, offers, page = price_run
+    prototype = page["gameWeek"][0]["games"][1]
+    base, = nhl.models(rows, NOW)
+    all_rows, models, games, native, calls = [], [], {}, [], []
+    day = (NOW + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    for i, hour in enumerate([-4, -1, -2, 0, 0, 0, 1, 19]):
+        start = day + timedelta(hours=hour, minutes=i)
+        event = str(2026020612 + i)
+        models.append(replace(base, event=event, start=start))
+        for r in rows:
+            cid = f"{event}-{r['selected_competitor']}"
+            all_rows.append(dict(r, provider_event_id=event, scheduled_start=start.isoformat(),
+                                 key=cid, candidate_id=cid))
+        games[i+100] = dict(deepcopy(offers[0]["game"]), id=i+100, date=start.isoformat())
+        native.append(dict(deepcopy(prototype), id=int(event), startTimeUTC=start.isoformat()))
+    monkeypatch.setattr(nhl, "models", lambda rs, now: tuple(models[:len(rs)//2]))
+
+    class Minute(Governor):
+        def recent_request_count(self, **kwargs):
+            return len(calls)
+
+    def get(url, **kwargs):
+        if "/schedule/" in url:
+            data = {"gameWeek": [{"games": native}]}
+        elif url.endswith("/games"):
+            date = kwargs["params"]["date"]
+            calls.append(("games", date))
+            data = {"response": [g for g in games.values() if g["date"].startswith(date)]}
+        else:
+            api_id = kwargs["params"]["game"]
+            calls.append(("odds", api_id))
+            g = deepcopy(games[api_id])
+            if api_id == 100 and tick != NOW:
+                if bad == "moved":
+                    g["date"] = games[101]["date"]
+                if bad == "wrong_id":
+                    g["id"] = 101
+                if bad == "swapped":
+                    g["teams"]["home"], g["teams"]["away"] = g["teams"]["away"], g["teams"]["home"]
+                if bad == "started":
+                    g["status"]["short"] = "P1"
+            data = {"response": [dict(game=g, bookmakers=panel())] * (
+                2 if bad == "duplicate" and api_id == 100 and tick != NOW else 1)}
+        return SimpleNamespace(status_code=200, headers={}, json=lambda: data)
+
+    def run(rs):
+        calls.clear()
+        return pricing.refresh_team_sport_prices(
+            rs, api_key="test", now=tick, path=tmp_path / "quotes.json",
+            get=get, governor=Minute(), nhl_pages=[], min_gap=SCHEDULED_PRICE_DUE_GAP,
+        )
+
+    tick = NOW
+    assert run(all_rows[:14])["nhl_lines"]["packets"] == 7
+    tick += timedelta(hours=3)
+    result = run(all_rows)
+    assert len(calls) <= 9
+    assert sorted(k for kind, k in calls if kind == "odds") == list(range(100, 108))
+    state = result["nhl_lines"]
+    assert state["odds_requests"] == 8
+    assert state["reused_ids"] == 3
+    assert state["events"]["2026020619"] == "recorded"
+    assert state["packets"] == (7 if bad else 8)
+    assert result["quotes"] == (14 if bad else 16)
+    assert not result["budget_deferred"]
+    assert run(all_rows)["checked"] == 0 and not calls
+
+
+@pytest.mark.parametrize("bad", ["missing", "id", "stale", "clock", "side", "invalid"])
+def test_id_reuse_requires_both_prices_from_same_bound_event(price_run, rows, tmp_path, bad):
+    import json
+    from team_sport_prices import _verified_nhl_id
+
+    price_run[0]()
+    doc = json.loads((tmp_path / "quotes.json").read_text())
+    later = NOW + timedelta(hours=3)
+    assert _verified_nhl_id(rows, doc, later) == 52
+    item = next(iter(doc["quotes"].values()))
+    if bad == "missing":
+        doc["quotes"].popitem()
+    if bad == "id":
+        item["quote"]["provider_event_id"] = "53"
+    if bad == "stale":
+        later = NOW + timedelta(hours=25)
+    if bad == "clock":
+        item["quote"]["fetched_at"] = (NOW + timedelta(seconds=1)).isoformat()
+    if bad == "side":
+        item["binding"][4] = "ZZZ"
+    if bad == "invalid":
+        for entry in doc["quotes"].values():
+            entry["quote"]["provider_event_id"] = "-1"
+    assert _verified_nhl_id(rows, doc, later) is None
+
+
+def test_different_provider_id_cannot_poison_existing_study(tmp_path, rows):
+    from nhl_market_review import capture, observe, report
+
+    (model,) = nhl.models(rows, NOW)
+    capture(tmp_path, [model], NOW)
+    assert observe(tmp_path, model, 11, panel(), NOW)
+    assert not observe(tmp_path, model, 12, panel(), NOW + timedelta(hours=3))
+    assert report(tmp_path, NOW + timedelta(hours=4))["with_offers"] == 1
+
+
 @pytest.mark.parametrize("early,due", [(1.157392, True), (900, True), (900.001, False)])
 def test_nhl_timer_jitter_one_attempt_per_slot(price_run, early, due):
     run, calls, _, _ = price_run
@@ -371,6 +485,51 @@ def test_no_silent_nhl_price_gaps(tmp_path, price_run, case, reason):
     assert report(tmp_path, NOW)["with_offers"] == 0
 
 
+def test_changed_native_team_cannot_seed_next_binding(price_run):
+    run, _, _, page = price_run
+    page["gameWeek"][0]["games"][1]["awayTeam"]["id"] += 1
+    result = run()
+    assert result["nhl_lines"]["events"]["2026020001"] == "native_mismatch"
+    assert result["quotes"] == 0
+
+
+def test_no_odds_request_when_budget_declines(price_run, monkeypatch):
+    from api_budget import APIBudgetExceeded
+    from test_team_sport_prices import Governor
+
+    reserve = Governor.reserve
+    def refuse(self, **kwargs):
+        if kwargs["endpoint"] == "odds":
+            raise APIBudgetExceeded("test")
+        return reserve(self, **kwargs)
+
+    monkeypatch.setattr(Governor, "reserve", refuse)
+    run, calls, _, _ = price_run
+    info = run()["nhl_lines"]
+    assert calls == ["schedule", "games"]
+    assert info["requested"] == [] and info["odds_requests"] == 0
+    assert info["coverage"] == {}
+
+
+def test_current_packet_measured_against_first_forecast(tmp_path, rows):
+    from dataclasses import replace
+    from nhl_market_review import capture, observe, run_coverage
+
+    (base,) = nhl.models(rows, NOW)
+    original = replace(base, home_win=0.6, home_goals=3.0, away_goals=2.7)
+    revised = replace(base, home_win=0.4, modeled=NOW + timedelta(hours=1))
+    stamp = NOW + timedelta(hours=3)
+    assert capture(tmp_path, [original], NOW) == 1
+    assert capture(tmp_path, [revised], stamp) == 0
+    books = panel()
+    books[0]["bets"][0]["values"] = [
+        {"value": side+" 1.5", "odd": "1.20"} for side in ("Over", "Under")
+    ]
+    assert observe(tmp_path, revised, 271, books, stamp)
+    info = run_coverage(tmp_path, {revised: stamp})
+    assert info["pick:over:1.5"]["paired"] == 1
+
+
 def test_open_prices_count_pairs_without_claiming_results(price_run, tmp_path):
     from nhl_market_review import report
 
@@ -392,6 +551,44 @@ def test_open_prices_count_pairs_without_claiming_results(price_run, tmp_path):
     assert cover["team"]["n"] == 6 and cover["team"]["below_floor"] >= 1
     assert cover["total"] == dict(n=4, missing=3, below_floor=0, priced=1, paired=0)
     assert cover["both"] == dict(n=1, missing=1, below_floor=0, priced=0, paired=0)
+
+
+def test_this_run_not_cumulative_and_never_infer_two_each(price_run):
+    run, _, offers, _ = price_run
+    book = offers[0]["bookmakers"][0]
+    for market in book["bets"][:2]:
+        market["values"].extend(
+            dict(value=side+" 1.5", odd="1.20") for side in ("Over", "Under")
+        )
+    first = run()["nhl_lines"]
+    assert first["coverage"]["pick:over:1.5"]["paired"] == 1
+    assert first["coverage"]["both"]["missing"] == 1
+    assert first["coverage"]["both"]["priced"] == 0
+    assert first["both_2plus"] == {"2026020001": "no_exact_market"}
+    assert first["coverage"]["team"]["paired_games"] == 1
+    assert first["coverage"]["team"]["paired"] > 1
+    assert first["coverage"]["team"]["priced_games"] == 1
+    for market in book["bets"][:2]:
+        for value in market["values"]:
+            value["odd"] = "1.19"
+    second = run(NOW + timedelta(hours=3))["nhl_lines"]
+    assert second["coverage"]["pick:over:1.5"]["below_floor"] == 1
+    assert second["coverage"]["pick:over:1.5"]["paired"] == 0
+    assert second["coverage"]["team"]["priced_games"] == 0
+    assert second["coverage"]["team"]["paired_games"] == 0
+
+
+def test_no_common_winner_or_exact_both_price_is_not_below_floor(price_run):
+    run, _, offers, _ = price_run
+    book = offers[0]["bookmakers"][0]
+    book["bets"] = [market for market in book["bets"] if market["id"] != 2]
+    book["bets"].append(dict(id=991, name="Both Teams To Score 2+ Goals", values=[]))
+    study = run()["nhl_lines"]
+    assert study["coverage"]["total"]["unpaired"] == 1
+    assert study["coverage"]["total"]["below_floor"] == 0
+    assert study["both_2plus"] == {"2026020001": "unverified_candidate"}
+    assert study["coverage"]["both"]["priced"] == 0
+    assert "Both Teams To Score" not in str(study)
 
 
 @pytest.mark.price_policy("floor")
