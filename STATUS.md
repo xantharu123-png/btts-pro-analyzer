@@ -4,7 +4,22 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 27.12.2026 – codex/kombiquoten-beleg-20261227
+## Stand: 27.12.2026 – codex/nhl-maerkte-20261227
+
+[NHL-Linien und Renditevergleich](docs/audits/2026-12-27-nhl-maerkte.md):
+Basis #242 (`09ace77`). Teamtore und Gesamttore, Handicap ±1,5, beide Teams
+2+, Sieg und Doppelchance aus derselben Prognose. Zusätzliche Modellmärkte
+im Wettfinder, kein Austausch der Haupttipps. Offline 180 Spiele, darunter 35
+im jüngeren Fenster. Kein historischer Renditenachweis für die neuen Linien.
+Erster regulärer All-Sport-Quotenlauf nach Release: `sources.team_sports.nhl_lines`
+und `nhl_lines_review` prüfen. Nach Endständen `by_pick` mit echten
+Angeboten ab 1,20 und gepaarten Siegpreisen vergleichen. Kein BTTS als 2+.
+Keine Extrascans, Backups oder Änderung der getrennten NHL-60%-Prüfung.
+
+Lokal 642 Regressionstests je Preisregel; nach Namensformatierung nochmals
+130 je Regel, inkl. neuem Test. Ruff grün. Freigabe nur nach grüner CI.
+
+### Vorheriger Stand #242
 
 [Einzelangebote zu Kombimärkten](docs/audits/2026-12-27-kombiquoten-beleg.md):
 Basis #241 (`db79b50`). Nachtlauf 03:35 erfolgreich; von 13 passenden

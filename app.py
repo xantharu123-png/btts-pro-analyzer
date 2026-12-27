@@ -4972,6 +4972,9 @@ def _render_wettfinder_game(group, row_by_key, featured_keys, *, compound_record
         render_market(first, event_lead=group.visible_lead is not None and first.key == group.visible_lead.key)
         if alternatives:
             drawer = 'Modellalternativen' if first.sport == 'Volleyball' else 'Weitere Tipps'
+            if first.fixture_source == "NHL" and any(
+                    c.display_only and str(c.market_key).startswith("NHL_") for c in alternatives):
+                drawer = "Weitere NHL-Märkte"
             if first.sport == 'Handball':
                 drawer = 'Handicaps & Teamtore' if first.market_key == 'HANDBALL_1X2' else 'Modellalternativen'
             with st.expander(f'{drawer} ({len(alternatives)})', expanded=False,
@@ -5188,6 +5191,13 @@ def _render_automated_daily_selection() -> None:
 
     # Model cards stay outside recommendation inventories, including render evidence.
     model_cards = []
+    if any(getattr(signal, "fixture_source", None) == "NHL" for signal, _ in rows):
+        from ev_signal_sources import AUTOMATED_WETTFINDER_PATH
+        from wettfinder_surface import build_nhl_line_cards
+        try:
+            model_cards.extend(build_nhl_line_cards(rows, AUTOMATED_WETTFINDER_PATH.parent, now=evaluation_now))
+        except (OSError, ValueError, TypeError, sqlite3.Error, RuntimeError, KeyError) as exc:
+            logging.getLogger(__name__).warning("NHL markets unavailable: %s", type(exc).__name__)
     handball_by_key = {}
     volleyball_by_key = {}
     model_tomorrow = False

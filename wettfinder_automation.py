@@ -2627,6 +2627,13 @@ def write_state(document: dict[str, Any], path: str | Path = STATE_PATH) -> None
                 after_publication(document, state_path.parent)
             except Exception as exc:
                 logging.warning("NHL comparison capture failed: %s", type(exc).__name__)
+            try:
+                from nhl_markets import models
+                from nhl_market_review import capture
+                recorded = datetime.now(timezone.utc)
+                capture(state_path.parent, models(document.get("model_candidates", ()), recorded), recorded)
+            except Exception as exc:
+                logging.warning("NHL line capture failed: %s", type(exc).__name__)
     finally:
         try:
             temporary.unlink()
@@ -6542,6 +6549,16 @@ def main(argv: Optional[list[str]] = None) -> int:
                     }
                 except Exception as exc:
                     summary["football_compound_review"] = {"status": "unavailable", "error_type": type(exc).__name__}
+            if monotonic() - process_started < 650:
+                try:
+                    from nhl_market_review import report as nhl_review
+                    review = nhl_review(STATE_PATH.parent, datetime.now(timezone.utc))
+                    # Keep the journal compact. The offline report also has
+                    # each native line without the favourite/other grouping.
+                    review.pop("lines")
+                    summary["nhl_lines_review"] = review
+                except Exception as exc:
+                    summary["nhl_lines_review"] = {"status": "unavailable", "error_type": type(exc).__name__}
         print(json.dumps(summary))
         disk_low = _report_disk_headroom()
         return 0 if not summary.get('operational_errors', summary['errors']) and not disk_low else 1

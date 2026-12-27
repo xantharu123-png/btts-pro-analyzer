@@ -80,8 +80,12 @@ _HANDBALL_LINES = {
     "HANDBALL_HOME_TOTAL": "Teamtore",
     "HANDBALL_AWAY_TOTAL": "Teamtore",
 }
+_NHL_LINES = {
+    "NHL_HOME": "Teamtore", "NHL_AWAY": "Teamtore", "NHL_TOTAL": "Gesamttore",
+    "NHL_HANDICAP": "Handicap", "NHL_BOTH": "Beide Teams 2+", "NHL_DOUBLE": "Doppelte Chance",
+}
 WETTFINDER_MARKET_FAMILIES = tuple(dict.fromkeys((
-    *_STANDARD_MARKET_FAMILIES, *_VOLLEYBALL_FAMILIES.values(), *_HANDBALL_LINES.values())))
+    *_STANDARD_MARKET_FAMILIES, *_VOLLEYBALL_FAMILIES.values(), *_HANDBALL_LINES.values(), *_NHL_LINES.values())))
 _WETTFINDER_KIND_FAMILY = {
     kind: family for family, kinds in _WETTFINDER_FAMILY_KINDS.items() for kind in kinds
 }
@@ -539,6 +543,74 @@ def build_handball_wettfinder_card(selection) -> WettfinderCard:
     )
 
 
+def build_nhl_line_cards(rows, folder, *, now):
+    """One team forecast, multiple independent model lines. No H2H price carryover."""
+    if not floor_only_pricing():
+        return ()
+    from nhl_markets import models
+    from nhl_market_review import floors
+    from team_sport_forecasts import research_signal_row
+    from sports_identity_media import participant_display_name
+
+    native = [research_signal_row(signal) for signal, _ in rows
+              if signal.fixture_source == "NHL" and signal.source == "team_sport_research"]
+    plans = models(native, now)
+    if not plans:
+        return ()
+    for plan in plans:
+        plan.markets()  # select every direction before reading prices
+    excluded = floors(folder, plans, now)
+    cards = []
+    for plan in plans:
+        names = [participant_display_name("ice_hockey", name, team_id=team_id,
+                 fixture_source="NHL", competition="NHL")
+                 for name,team_id in ((plan.home, plan.home_id), (plan.away, plan.away_id))]
+        for line in plan.markets():
+            if line.key == "winner" or line.key in excluded.get(plan.identity, ()):
+                continue
+            kind, _, value = line.key.partition(":")
+            market_key = "NHL_" + kind.upper()
+            side = 0 if line.positive else 1
+            means = [f"{v:.2f}".replace(".", ",") for v in (plan.home_goals, plan.away_goals)]
+            basis = f"Erwartete Tore nach 60 Minuten: {names[0]} {means[0]} · {names[1]} {means[1]}"
+            if kind in ("home", "away", "total"):
+                direction = "Über" if line.positive else "Unter"
+                owner = "Im Spiel"
+                if kind != "total":
+                    idx = int(kind == "away")
+                    owner = names[idx]
+                    basis = f"{owner}: {means[idx]} erwartete Tore gegen {names[1-idx]}"
+                choice = f"{owner}: {direction} {value.replace('.', ',')} Tore"
+            elif kind == "handicap":
+                number = float(value) * (1 if line.positive else -1)
+                label = "Sieg mit mindestens 2 Toren" if number < 0 else "Sieg oder Niederlage mit höchstens 1 Tor"
+                signed = f"{number:+.1f}".replace(".", ",").replace("-", "−")
+                choice = f"{names[side]} {signed} · {label}"
+            elif kind == "double":
+                choice = f"{names[side]} oder Remis ({'X2' if side else '1X'})"
+            elif kind == "both":
+                choice = "Beide mindestens 2 Tore" if line.positive else "Mindestens ein Team unter 2 Toren"
+            else:
+                continue
+            key = f"nhl:{plan.event}:{plan.input_hash}:{line.key}"
+            scope = "inkl. Verlängerung und Penaltyschiessen" if kind == "handicap" else "60 Min."
+            cards.append(WettfinderCard(
+                key=key, sport="Eishockey", competition="NHL",
+                event_label=f"{plan.home} vs {plan.away}", scheduled_start=plan.start.isoformat(),
+                scheduled_start_label=format_scheduled_start(plan.start.isoformat()),
+                competitor_a=plan.home, competitor_b=plan.away, competitor_a_id=plan.home_id,
+                competitor_b_id=plan.away_id, display_home_name=names[0], display_away_name=names[1],
+                provider_event_id=plan.event, fixture_source="NHL", market_key=market_key,
+                market=f"{_NHL_LINES[market_key]} · {scope}", selection=choice,
+                analysis_basis=basis, model_probability=line.probability,
+                modeled_at=plan.modeled.isoformat(), display_only=True,
+                cautious_probability=None, value_threshold=None, observed_odds=None, bookmaker=None,
+                price_code="MODEL_ONLY", price_label="", price_tone="", evidence_label="Modellvergleich",
+                evidence_tone="", context_label="", detail="", confirmed_tip=False,
+                reference_quote=None, can_check_manual_quote=False, manual_quote_key=key))
+    return tuple(cards)
+
+
 def build_handball_line_cards(card, fit) -> tuple[WettfinderCard, ...]:
     """Separate half-lines, one unambiguous direction per market; never a bet receipt."""
     if fit is None or card.market_key != "HANDBALL_1X2" or not card.display_only:
@@ -908,6 +980,11 @@ def _volleyball_projection(card: WettfinderCard) -> bool:
             and card.market_key in _VOLLEYBALL_FAMILIES)
 
 
+def _nhl_line(card: WettfinderCard) -> bool:
+    return (card.display_only and card.fixture_source == "NHL" and card.sport == "Eishockey"
+            and card.market_key in _NHL_LINES)
+
+
 def _handball_line(card: WettfinderCard) -> bool:
     return (card.display_only and card.sport == "Handball" and card.fixture_source == "API-Handball"
             and card.market_key in _HANDBALL_LINES)
@@ -953,7 +1030,7 @@ def compose_wettfinder_catalog(
     # Keep them out of recommendation coherence and published event leads.
     ordinary, projections = [], []
     for card in cards:
-        (projections if _volleyball_projection(card) or _handball_line(card) else ordinary).append(card)
+        (projections if _volleyball_projection(card) or _handball_line(card) or _nhl_line(card) else ordinary).append(card)
     coherent = select_consumer_forecasts(ordinary)
     # Owner decision 23.10.2026: the lead of a game is its most probable shown
     # selection within one model revision; pools without a comparable
@@ -994,6 +1071,8 @@ def meets_min_probability(card: WettfinderCard, min_probability: float) -> bool:
 
 
 def wettfinder_market_families(sport_filter: str) -> tuple[str, ...]:
+    if sport_filter == "Eishockey":
+        return (_ALL_WETTFINDER_FAMILIES, "Sieger & Ergebnis", *dict.fromkeys(_NHL_LINES.values()))
     if sport_filter == "Handball":
         return (_ALL_WETTFINDER_FAMILIES, "Sieger & Ergebnis", "Handicap", "Teamtore")
     if sport_filter == "Volleyball":
@@ -1002,6 +1081,8 @@ def wettfinder_market_families(sport_filter: str) -> tuple[str, ...]:
 
 
 def _wettfinder_market_family(card: WettfinderCard) -> str:
+    if _nhl_line(card):
+        return _NHL_LINES[card.market_key]
     if _handball_line(card):
         return _HANDBALL_LINES[card.market_key]
     if _volleyball_projection(card):
@@ -1041,7 +1122,7 @@ def best_wettfinder_by_market(
             continue
         card_family = _wettfinder_market_family(card)
         if family == _ALL_WETTFINDER_FAMILIES or card_family == family:
-            if _volleyball_projection(card) or _handball_line(card):
+            if _volleyball_projection(card) or _handball_line(card) or _nhl_line(card):
                 # Multiple lines of one family, bound to a single published
                 # forecast by the reader. Rank without creating a tip lead.
                 # Team totals for two different teams are not interchangeable.
@@ -1144,6 +1225,8 @@ def ordered_wettfinder_games(catalog, sort_mode=START_TIME):
         # A 1X2 display receipt must remain a 1X2 card, not a line-model result.
         if any(_handball_line(card) for card in cards):
             cards.sort(key=_handball_line)
+        if any(_nhl_line(card) for card in cards):
+            cards.sort(key=_nhl_line)
         if _volleyball_projection(cards[0]):
             # Preserve the probability order of the remaining alternatives.
             lead = min((c for c in cards if c.volleyball_priority is not None),
