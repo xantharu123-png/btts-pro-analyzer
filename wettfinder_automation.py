@@ -6256,8 +6256,11 @@ def _refresh_scheduled_prices(document, *, path, config, now, compound_packets=(
             elif key:
                 try:
                     kwargs = dict(api_key=key, path=path.parent/cache_name, now=now)
-                    if sport == 'team_sports' and any(r.get('fixture_source') == 'NHL' for r in target_rows):
-                        kwargs['nhl_pages'] = nhl_pages
+                    if sport == 'team_sports':
+                        # The per-game clock must honour the same jitter as the scheduled worker.
+                        kwargs['min_gap'] = SCHEDULED_PRICE_DUE_GAP
+                        if any(r.get('fixture_source') == 'NHL' for r in target_rows):
+                            kwargs['nhl_pages'] = nhl_pages
                     summary = refresh(target_rows, **kwargs) if sport == 'team_sports' else refresh(**kwargs)
                 except APIBudgetError as exc:
                     # Owner 25.10.2026 (Gesamtaudit D2): a spent budget is a deferral, not a failure.

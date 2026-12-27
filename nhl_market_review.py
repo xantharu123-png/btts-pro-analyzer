@@ -165,14 +165,44 @@ def capture(folder, models, now):
         return db.total_changes
 
 
+def observe_packet(folder, model, game, entries, fetched):
+    """Return a fixed journal reason, never a provider response or an inferred price."""
+    if not entries:
+        return "empty_response"
+    matches = [e for e in entries if isinstance(e, dict) and e.get("game") == game]
+    if len(matches) != 1:
+        return "ambiguous_response" if matches else "game_mismatch"
+    books = matches[0].get("bookmakers")
+    if not books:
+        return "no_bookmakers"
+    if not isinstance(books, list) or len(books) > 128:
+        return "invalid_bookmakers"
+    records = prices(books)
+    if not records:
+        contracts = {(code, name) for code, name, _, _ in _CONTRACTS}
+        exact = any(
+            (bet.get("id"), bet.get("name")) in contracts
+            for book in books if isinstance(book, dict) and isinstance(book.get("bets"), list)
+            for bet in book["bets"] if isinstance(bet, dict)
+            and type(bet.get("id")) is int and isinstance(bet.get("name"), str)
+        )
+        return "invalid_price_pair" if exact else "no_matching_market"
+    if not _record(folder, model, game["id"], records, fetched):
+        return "not_recorded"
+    return "recorded"
+
+
 def observe(folder, model, api_game, books, fetched):
+    return _record(folder, model, api_game, prices(books), fetched)
+
+
+def _record(folder, model, api_game, records, fetched):
     if (
         not model.modeled <= fetched < model.start
         or type(api_game) is not int
         or api_game <= 0
     ):
         return False
-    records = prices(books)
     if not records:
         return False
     with _database(folder, write=True) as db:
@@ -334,7 +364,7 @@ def _summary(sample):
 
 def report(folder, now):
     """One unit, first packet for that line, lowest eligible bookmaker ID, no best-price picking."""
-    result = dict(games=0, settled=0, lines={}, by_pick={}, with_offers=0)
+    result = dict(games=0, settled=0, lines={}, by_pick={}, with_offers=0, coverage={})
     samples, breakdown = defaultdict(list), defaultdict(list)
     with _database(folder) as db:
         if db is None:
@@ -348,9 +378,7 @@ def report(folder, now):
             ]
             result["with_offers"] += bool(packets)
             score = model.score(finals.get(model.event))
-            if score is None:
-                continue
-            result["settled"] += 1
+            result["settled"] += int(score is not None)
             lines = {line.key: line for line in model.markets()}
             winner = lines.get("winner")
             for key, line in lines.items():
@@ -358,6 +386,22 @@ def report(folder, now):
                 books = _eligible(line, packet)
                 wins = _eligible(winner, packet) if winner else {}
                 common = min(books.keys() & wins.keys(), default=None)
+                # First exact pre-match observation, even when the game is still open.
+                # Reuse the same price decision for coverage and eventual settlement.
+                name = _name(line, model)
+                kind = key.partition(":")[0]
+                groups = ["team" if kind in ("home", "away") else kind]
+                if name == "pick:over:1.5":
+                    groups.append(name)
+                for group in groups:
+                    counts = result["coverage"].setdefault(
+                        group, dict(n=0, missing=0, below_floor=0, priced=0, paired=0)
+                    )
+                    counts["n"] += 1
+                    counts["priced" if books else "below_floor" if packet else "missing"] += 1
+                    counts["paired"] += int(common is not None and key != "winner")
+                if score is None:
+                    continue
                 hit = line.hit(score)
                 entry = (
                     hit,
@@ -368,7 +412,7 @@ def report(folder, now):
                     bool(packet),
                 )
                 samples[key].append(entry)
-                breakdown[_name(line, model)].append(entry)
+                breakdown[name].append(entry)
     result.update(
         lines={k: _summary(v) for k, v in samples.items()},
         by_pick={k: _summary(v) for k, v in breakdown.items()},
