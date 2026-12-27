@@ -4,16 +4,22 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 27.12.2026 – codex/doppelchance-auswahl-20261226
+## Stand: 27.12.2026 – codex/kombiquoten-beleg-20261227
 
-[Doppelchance gegen Haupttipp](docs/audits/2026-12-26-doppelchance-auswahl.md):
-Vergleich 27.11.–25.12., ohne 26.12.: 73:73 auf 104 Spielen (1X +3, X2 −3).
-144 fehlende 1X: 31 logisch mit dem damaligen Katalog unvereinbar, 113
-vereinbar. Die früheren Einzelgründe fehlen. Regulärer Tageslauf protokolliert
-ab jetzt die Stufen und prüft 1X separat ab 27.12. rollierend über 28 Tage.
-Sichtbare Tipps und Preisregel unverändert. Nach dem ersten regulären Lauf
-`football_1x_review_latest.json` und Journal `football_1x` prüfen, später
-die gepaarten Ergebnisse auswerten. Keine Extrascans oder Backups.
+[Einzelangebote zu Kombimärkten](docs/audits/2026-12-27-kombiquoten-beleg.md):
+Basis #241 (`db79b50`). Nachtlauf 03:35 erfolgreich; von 13 passenden
+1X-Fällen 3 archiviert, 2 direkt vergleichbar, noch offen. Gasttorvergleich
++6 auf 97. Im Tageskatalog 0 genaue Preise bei 29 Modellwerten für 1X und
+unter 4,5. Historische Vier-Märkte-Prüfung separat im Arbeitsbaum
+`vier-maerkte-20261227`: keine Regel für eine Umstellung bestätigt.
+
+Einzelangebote aus vorhandenen Seiten aufbewahren. Der reguläre Quotenlauf
+wertet Favorit mit Remis + unter 4,5 nach der Abrechnung automatisch aus
+(`football_compound_review`, neue Modellpaare ab 28.12. um 00:00 Zürich).
+385 Tests je Preisregel grün. Keine Modell- oder Anzeigeänderung, kein
+Extrascan oder Backup. Betrieb: echte Buchmacherbelege nach dem ersten
+regulären Lauf prüfen, keine fehlenden Quoten durch Median ersetzen.
+[1X-Prüfung #241](docs/audits/2026-12-26-doppelchance-auswahl.md) läuft weiter.
 
 ### Vorheriger Produktionsstand und weitere Prüfungen
 

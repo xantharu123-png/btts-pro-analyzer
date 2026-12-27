@@ -125,7 +125,7 @@ def _packets(packets, *, now):
     return {ident: unique[ident] | {'quotes': {}} for ident in earliest[:MAX_GAMES]}
 
 
-def compound_price_targets(packets, requested_rows, *, now):
+def compound_price_targets(packets, requested_rows, *, now, target_models=None):
     """Only those fixtures that have already been selected for an ordinary odds request."""
     ids = {}
     for row in requested_rows:
@@ -136,6 +136,8 @@ def compound_price_targets(packets, requested_rows, *, now):
     for ident, record in _packets(packets, now=now).items():
         if ids.get(ident[0]) != {ident}:
             continue
+        if target_models is not None:
+            target_models[ident] = record
         fields = {key: record[key] for key in ('fixture_id', 'home_id', 'away_id', 'scheduled_start')}
         out.extend(fields | {'candidate_id': f'compound:{ident[0]}:{key}', 'market_key': key}
                    for key in record['probabilities'])
