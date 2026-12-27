@@ -20,6 +20,13 @@ EXECUTION_FIELDS = (
 )
 
 
+@pytest.fixture(params=["gate", "floor"])
+def retention_policy(request, monkeypatch):
+    """The failed fetch is unavailable in both modes. The retained row is policy-specific."""
+    monkeypatch.setenv("BETBOY_PRICE_POLICY", request.param)
+    return request.param
+
+
 def _fixture(sport, price=1.02):
     if sport == "tennis":
         _, row, quote = _tennis_price_fixture(price=price)
@@ -39,7 +46,7 @@ def _fixture(sport, price=1.02):
 
 @pytest.mark.parametrize("sport", ["football", "tennis"])
 @pytest.mark.parametrize("age_minutes", [10, 90])
-def test_failed_refresh_retains_exact_low_quote_without_clock_or_release_promotion(sport, age_minutes):
+def test_failed_refresh_retains_exact_low_quote_without_clock_or_release_promotion(sport, age_minutes, retention_policy):
     previous, quote = _fixture(sport)
     before = deepcopy(previous)
     current, checked = deepcopy(previous), deepcopy(previous)
@@ -55,8 +62,12 @@ def test_failed_refresh_retains_exact_low_quote_without_clock_or_release_promoti
     assert all(p["observed_at"] == NOW.isoformat() for p in current["reference_quote"]["points"])
     assert quote_below_publication_floor(current["reference_quote"], candidate=current, now=now)
     assert counts == {"UNAVAILABLE": 1} and playable == []
-    assert current["reference_price_status"] == "UNAVAILABLE"
-    assert "reference_price_evaluated_at" not in current
+    if retention_policy == "floor":
+        assert current["reference_price_status"] == "BELOW_FLOOR"
+        assert current["reference_price_evaluated_at"] == now.isoformat()
+    else:
+        assert current["reference_price_status"] == "UNAVAILABLE"
+        assert "reference_price_evaluated_at" not in current
     assert all(field not in current for field in EXECUTION_FIELDS)
     assert all(field not in checked for field in EXECUTION_FIELDS)
     assert current["probability"] == previous["probability"]
@@ -65,15 +76,24 @@ def test_failed_refresh_retains_exact_low_quote_without_clock_or_release_promoti
 
 
 @pytest.mark.parametrize("sport", ["football", "tennis"])
-def test_failed_refresh_of_still_fresh_high_price_cannot_release_old_offer(sport):
+def test_failed_refresh_of_still_fresh_high_price_respects_retention_policy(sport, retention_policy):
     previous, quote = _fixture(sport, price=2.10)
     current, checked = deepcopy(previous), deepcopy(previous)
     counts, playable = _apply_reference_quotes(
         [current], [checked], {}, now=NOW + timedelta(minutes=10), previous_rows=[previous],
     )
     assert current["reference_quote"] == quote.to_dict()
-    assert counts == {"UNAVAILABLE": 1} and playable == []
-    assert all(field not in current for field in EXECUTION_FIELDS)
+    assert counts == {"UNAVAILABLE": 1}
+    assert checked["reference_price_status"] == "UNAVAILABLE"
+    assert all(field not in checked for field in EXECUTION_FIELDS)
+    if retention_policy == "floor":
+        assert playable == [current]
+        assert current["reference_price_status"] == "PLAYABLE"
+        assert current["reference_quote_executable_odds"] == 2.10
+        assert current["reference_quote_observed_at"] == NOW.isoformat()
+    else:
+        assert playable == []
+        assert all(field not in current for field in EXECUTION_FIELDS)
 
 
 @pytest.mark.parametrize("sport", ["football", "tennis"])
@@ -130,7 +150,7 @@ def test_retention_rejects_changed_tennis_event_or_side(problem):
     assert "reference_quote" not in current
 
 
-def test_foreign_incoming_quote_is_rejected_without_erasing_exact_known_low_price():
+def test_foreign_incoming_quote_is_rejected_without_erasing_exact_known_low_price(retention_policy):
     previous, quote = _fixture("football")
     foreign = replace(quote, fixture_id=999999)
     current, checked = deepcopy(previous), deepcopy(previous)
@@ -140,14 +160,18 @@ def test_foreign_incoming_quote_is_rejected_without_erasing_exact_known_low_pric
     )
     assert current["reference_quote"] == quote.to_dict()
     assert quote_below_publication_floor(current["reference_quote"], candidate=current, now=NOW)
-    assert current["reference_price_status"] == "UNAVAILABLE"
     assert counts == {"UNAVAILABLE": 1} and playable == []
     assert all(field not in current for field in EXECUTION_FIELDS)
-    assert "reference_price_evaluated_at" not in current
+    if retention_policy == "floor":
+        assert current["reference_price_status"] == "BELOW_FLOOR"
+        assert current["reference_price_evaluated_at"] == NOW.isoformat()
+    else:
+        assert current["reference_price_status"] == "UNAVAILABLE"
+        assert "reference_price_evaluated_at" not in current
 
 
 @pytest.mark.parametrize("outcome", ["no_coverage", "provider_failure"])
-def test_price_only_refresh_keeps_known_low_price_on_empty_or_failed_provider(tmp_path, outcome):
+def test_price_only_refresh_keeps_known_low_price_on_empty_or_failed_provider(tmp_path, outcome, retention_policy):
     previous, quote = _fixture("tennis")
     path = tmp_path / "tennis-prices.json"
     document = {"generated_at": NOW.isoformat(), "model_candidates": [previous],
@@ -167,7 +191,7 @@ def test_price_only_refresh_keeps_known_low_price_on_empty_or_failed_provider(tm
     assert quote_below_publication_floor(current["reference_quote"], candidate=current, now=now)
     assert summary["quotes"] == 0
     assert summary["operational_errors"] == int(outcome == "provider_failure")
-    assert current["reference_price_status"] == "UNAVAILABLE"
+    assert current["reference_price_status"] == ("BELOW_FLOOR" if retention_policy == "floor" else "UNAVAILABLE")
     assert all(field not in current for field in EXECUTION_FIELDS)
     assert after["generated_at"] == document["generated_at"]
     assert after["football"] == document["football"]
