@@ -1,0 +1,376 @@
+"""Prospective NHL line study. Only consumes already matched API-Hockey packets."""
+
+from collections import defaultdict
+from contextlib import closing, contextmanager
+import json
+import math
+from statistics import median
+
+from betting_math import (
+    MINIMUM_RECOMMENDED_DECIMAL_ODDS as FLOOR,
+    validate_decimal_odds,
+)
+from football_form_comparison import _open, _path
+from market_consensus import FLOOR_PRICE_MAX_AGE
+from nhl_markets import Forecast
+from scanners.completed_history import utc_time
+
+DB = "nhl_lines_v1.db"
+_APP = 0x42424E4C
+_TABLES = (
+    """CREATE TABLE games (
+        identity TEXT PRIMARY KEY, recorded TEXT NOT NULL, model TEXT NOT NULL
+    ) WITHOUT ROWID""",
+    """CREATE TABLE offers (
+        identity TEXT NOT NULL, fetched TEXT NOT NULL, api_game INTEGER NOT NULL,
+        books TEXT NOT NULL, PRIMARY KEY(identity,fetched)
+    ) WITHOUT ROWID""",
+)
+
+
+@contextmanager
+def _database(folder, *, write=False):
+    path = _path(folder / DB, create=write)
+    if not path:
+        yield None
+        return
+    with closing(_open(path, "rwc" if write else "ro", timeout=0.5)) as db, db:
+        if write:
+            size = db.execute("PRAGMA page_size").fetchone()[0]
+            db.execute(f"PRAGMA max_page_count={128 * 1024 * 1024 // size}")
+            db.execute("BEGIN IMMEDIATE")
+        schema = tuple(
+            r[0]
+            for r in db.execute("SELECT sql FROM sqlite_master ORDER BY name LIMIT 3")
+        )
+        app = db.execute("PRAGMA application_id").fetchone()[0]
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if write and (app, version, schema) == (0, 0, ()):
+            for table in _TABLES:
+                db.execute(table)
+            db.execute(f"PRAGMA application_id={_APP}")
+            db.execute("PRAGMA user_version=1")
+        elif (app, version, schema) != (_APP, 1, _TABLES):
+            raise ValueError("invalid NHL market ledger")
+        yield db
+
+
+# V1 hockey documentation: https://api-sports.io/documentation/hockey/v1
+# 53 carries the SAME home line on both sides. Away -1.5 in that partition
+# is the opposite of Home -1.5, i.e. the away team with a 1.5 goal start.
+def _contracts():
+    yield 2, "Home/Away", "winner", ("Home", "Away")
+    yield 9, "Double Chance", "double", ("Home/Draw", "Draw/Away")
+    for ident, name, side in (
+        (10, "Total - Home", "home"),
+        (11, "Total - Away", "away"),
+        (52, "Over/Under (Reg Time)", "total"),
+    ):
+        for i in range(4, 8) if side == "total" else range(1, 4):
+            yield ident, name, f"{side}:{i}.5", (f"Over {i}.5", f"Under {i}.5")
+    for line in ("-1.5", "+1.5"):
+        yield (
+            53,
+            "Asian Handicap (Reg Time)",
+            f"handicap:{line}",
+            (f"Home {line}", f"Away {line}"),
+        )
+
+
+_CONTRACTS = tuple(_contracts())
+
+
+def prices(books):
+    """No synthetic doubles, inferred OT markets or substitution of both to score."""
+    found, conflicts = defaultdict(dict), set()
+    if not isinstance(books, list) or not 1 <= len(books) <= 128:
+        return {}
+    for book in books:
+        if not isinstance(book, dict):
+            continue
+        ident = book.get("id")
+        if (
+            type(ident) is not int
+            or not 0 < ident < 2**63
+            or not str(book.get("name") or "").strip()
+            or not isinstance(book.get("bets"), list)
+        ):
+            continue
+        for bet in book["bets"]:
+            if (
+                not isinstance(bet, dict)
+                or type(bet.get("id")) is not int
+                or not isinstance(bet.get("values"), list)
+            ):
+                continue
+            for code, name, key, labels in _CONTRACTS:
+                if bet["id"] != code or bet.get("name") != name:
+                    continue
+                parts = [
+                    v
+                    for v in bet["values"]
+                    if isinstance(v, dict) and v.get("value") in labels
+                ]
+                if not parts:
+                    continue
+                try:
+                    lookup = {
+                        v["value"]: validate_decimal_odds(v["odd"]) for v in parts
+                    }
+                    pair = tuple(lookup[label] for label in labels)
+                    if (
+                        len(parts) != 2
+                        or max(pair) > 1000
+                        or (ident in found[key] and pair != found[key][ident])
+                    ):
+                        raise ValueError("inconsistent pair")
+                    found[key][ident] = pair
+                except (TypeError, KeyError, ValueError, OverflowError):
+                    conflicts.add((key, ident))
+    for key, ident in conflicts:
+        found[key].pop(ident, None)
+    return {k: v for k, v in found.items() if v}
+
+
+def _id(model):
+    return json.dumps(model.identity, separators=(",", ":"))
+
+
+def capture(folder, models, now):
+    """Freeze the first pregame forecast, including games with no price requests."""
+    entries = [
+        (
+            _id(m),
+            now.isoformat(),
+            json.dumps(
+                [
+                    m.modeled.isoformat(),
+                    m.input_hash,
+                    m.home_goals,
+                    m.away_goals,
+                    m.home_win,
+                ],
+                allow_nan=False,
+            ),
+        )
+        for m in models
+        if m.modeled <= now < m.start and m.markets()
+    ]
+    if not entries:
+        return 0
+    with _database(folder, write=True) as db:
+        db.executemany(
+            "INSERT INTO games VALUES (?,?,?) ON CONFLICT(identity) DO NOTHING", entries
+        )
+        return db.total_changes
+
+
+def observe(folder, model, api_game, books, fetched):
+    if (
+        not model.modeled <= fetched < model.start
+        or type(api_game) is not int
+        or api_game <= 0
+    ):
+        return False
+    records = prices(books)
+    if not records:
+        return False
+    with _database(folder, write=True) as db:
+        first = db.execute(
+            "SELECT recorded FROM games WHERE identity=?", (_id(model),)
+        ).fetchone()
+        if not first or utc_time(first[0]) > fetched:
+            return False
+        db.execute(
+            """INSERT INTO offers VALUES (?,?,?,?) ON CONFLICT(identity,fetched) DO NOTHING""",
+            (
+                _id(model),
+                fetched.isoformat(),
+                api_game,
+                json.dumps(records, allow_nan=False),
+            ),
+        )
+        return bool(db.total_changes)
+
+
+def _panels(db, model, now):
+    """One native binding. A changed API id is not an additional book."""
+    packets = db.execute(
+        """SELECT fetched,api_game,books FROM offers WHERE identity=?
+                         AND fetched<=? ORDER BY fetched""",
+        (_id(model), now.isoformat()),
+    ).fetchall()
+    if len({pkt[1] for pkt in packets}) > 1:
+        raise ValueError("conflicting API-Hockey game binding")
+    for fetched, _, books in packets:
+        stamp = utc_time(fetched)
+        if stamp and stamp < model.start and stamp <= now:
+            yield stamp, json.loads(books)
+
+
+def _side(line, panel):
+    return {
+        int(book): pair[0 if line.positive else 1]
+        for book, pair in panel.get(line.key, {}).items()
+        if isinstance(pair, list)
+        and len(pair) == 2
+        and all(type(v) in (int, float) and 1 < v <= 1000 for v in pair)
+    }
+
+
+def floors(folder, models, now):
+    """Latest observed median per exact line, never H2H as a proxy."""
+    result = {}
+    with _database(folder) as db:
+        if db is None:
+            return result
+        for model in models:
+            latest = {}
+            for stamp, panel in _panels(db, model, now):
+                # A revision does not make an observed floor disappear.
+                # The ROI study separately requires model-before-receipt.
+                if now - stamp <= FLOOR_PRICE_MAX_AGE:
+                    latest.update(panel)
+            result[model.identity] = {
+                line.key
+                for line in model.markets()
+                if (books := _side(line, latest)) and median(books.values()) < FLOOR
+            }
+    return result
+
+
+def _decode(identity, recorded, payload):
+    event, start, hid, aid, home, away = json.loads(identity)
+    modeled, digest, h, a, win = json.loads(payload)
+    model = Forecast(
+        event,
+        utc_time(start),
+        hid,
+        aid,
+        home,
+        away,
+        utc_time(modeled),
+        digest,
+        h,
+        a,
+        win,
+    )
+    if (
+        not model.modeled <= utc_time(recorded) < model.start
+        or not 0 < win < 1
+        or not (0 < h < 100 and 0 < a < 100)
+        or _id(model) != identity
+    ):
+        raise ValueError("invalid NHL market forecast")
+    return model
+
+
+def _finals(folder, now):
+    path = _path(folder / "sports_completed_history.db")
+    if not path:
+        return {}
+    with closing(_open(path, "ro", timeout=0.5)) as conn:
+        rows = conn.execute(
+            """SELECT event_id,observed_at,payload FROM history_result_revisions
+            WHERE provider='NHL' AND observed_at<=? ORDER BY observed_at""",
+            (now.isoformat(),),
+        )
+        # Include withdrawals and corrections. Never reuse a superseded final.
+        return {
+            key: dict(json.loads(payload), result_observed_at=stamp)
+            for key, stamp, payload in rows
+        }
+
+
+def _eligible(line, packet):
+    books = _side(line, packet)
+    if not books or median(books.values()) < FLOOR:
+        return {}
+    return {book: odd for book, odd in books.items() if odd >= FLOOR}
+
+
+def _name(line, model):
+    kind, _, number = line.key.partition(":")
+    if kind in ("home", "away", "total"):
+        who = (
+            "total"
+            if kind == "total"
+            else ("pick" if (kind == "home") == (model.home_win > 0.5) else "other")
+        )
+        return f"{who}:{'over' if line.positive else 'under'}:{number}"
+    if kind == "handicap":
+        side = "pick" if line.positive == (model.home_win > 0.5) else "other"
+        handicap = float(number) * (1 if line.positive else -1)
+        return f"{side}:{handicap:+.1f}"
+    if kind == "both":
+        return "both:yes" if line.positive else "both:no"
+    return kind
+
+
+def _summary(sample):
+    n = len(sample)
+    prices = [x[2] for x in sample if x[2] is not None]
+    paired = [(x[3], x[4]) for x in sample if x[3] is not None]
+    no_offer = sum(not x[5] for x in sample)
+    return dict(
+        n=n,
+        hits=sum(int(x[0]) for x in sample),
+        expected=round(sum(x[1] for x in sample), 4),
+        brier=round(sum((x[0] - x[1]) ** 2 for x in sample) / n, 6),
+        no_offer=no_offer,
+        below_floor=n - no_offer - len(prices),
+        priced=len(prices),
+        net=round(math.fsum(prices), 6),
+        roi=round(math.fsum(prices) / len(prices), 6) if prices else None,
+        paired=len(paired),
+        roi_paired=round(math.fsum(x for x, _ in paired) / len(paired), 6)
+        if paired
+        else None,
+        winner_roi_paired=round(math.fsum(w for _, w in paired) / len(paired), 6)
+        if paired
+        else None,
+    )
+
+
+def report(folder, now):
+    """One unit, first packet for that line, lowest eligible bookmaker ID, no best-price picking."""
+    result = dict(games=0, settled=0, lines={}, by_pick={}, with_offers=0)
+    samples, breakdown = defaultdict(list), defaultdict(list)
+    with _database(folder) as db:
+        if db is None:
+            return result
+        finals = _finals(folder, now)
+        for identity, recorded, payload in db.execute("SELECT * FROM games"):
+            model = _decode(identity, recorded, payload)
+            result["games"] += 1
+            packets = [
+                p for ts, p in _panels(db, model, now) if ts >= utc_time(recorded)
+            ]
+            result["with_offers"] += bool(packets)
+            score = model.score(finals.get(model.event))
+            if score is None:
+                continue
+            result["settled"] += 1
+            lines = {line.key: line for line in model.markets()}
+            winner = lines.get("winner")
+            for key, line in lines.items():
+                packet = next((p for p in packets if key in p), {})
+                books = _eligible(line, packet)
+                wins = _eligible(winner, packet) if winner else {}
+                common = min(books.keys() & wins.keys(), default=None)
+                hit = line.hit(score)
+                entry = (
+                    hit,
+                    line.probability,
+                    books[min(books)] * hit - 1 if books else None,
+                    books[common] * hit - 1 if common else None,
+                    wins[common] * winner.hit(score) - 1 if common else None,
+                    bool(packet),
+                )
+                samples[key].append(entry)
+                breakdown[_name(line, model)].append(entry)
+    result.update(
+        lines={k: _summary(v) for k, v in samples.items()},
+        by_pick={k: _summary(v) for k, v in breakdown.items()},
+    )
+    return result

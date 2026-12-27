@@ -1,0 +1,491 @@
+"""NHL markets: model before offer, strict scope and prospective settlement."""
+
+from copy import deepcopy
+from datetime import timedelta
+import math
+
+import pytest
+from scipy.stats import poisson, skellam
+
+import nhl_markets as nhl
+from team_sport_forecasts import team_sport_forecast_rows
+from test_nhl_overnight_window import NOW, OVERNIGHT, TARGET, daily_batch
+
+
+@pytest.fixture
+def rows(monkeypatch):
+    batch = daily_batch(monkeypatch, [OVERNIGHT])[0]
+    return team_sport_forecast_rows(batch, now=NOW, target_date=TARGET)
+
+
+def test_original_regulation_distribution_and_all_families(rows):
+    (model,) = nhl.models(rows, NOW)
+    fit = rows[0]["team_sport_snapshot"]["team_sport_forecast"]
+    h, a = model.home_goals, model.away_goals
+    assert skellam.sf(0, h, a) == pytest.approx(fit["p_home_regulation"], abs=1e-10)
+    assert skellam.pmf(0, h, a) == pytest.approx(fit["p_draw_regulation"], abs=1e-10)
+    markets = {x.key: x for x in model.markets()}
+    assert len(markets) == 15
+    assert markets["home:1.5"].chance == pytest.approx(poisson.sf(1, h))
+    assert markets["away:2.5"].chance == pytest.approx(poisson.sf(2, a))
+    assert markets["total:4.5"].chance == pytest.approx(poisson.sf(4, h + a))
+    assert markets["total:7.5"].chance == pytest.approx(poisson.sf(7, h + a))
+    assert markets["both:2"].chance == pytest.approx(
+        poisson.sf(1, h) * poisson.sf(1, a)
+    )
+    assert markets["handicap:-1.5"].chance == pytest.approx(skellam.sf(1, h, a))
+    assert markets["handicap:+1.5"].chance == pytest.approx(skellam.sf(-2, h, a))
+    assert markets["double"].probability == pytest.approx(
+        fit["p_draw_regulation"] + max(fit["p_home_regulation"], skellam.cdf(-1, h, a))
+    )
+    assert markets["winner"].probability == max(row["probability"] for row in rows)
+    assert nhl.models(
+        [dict(r, reference_quote={"odds": 1.01}) for r in reversed(rows)], NOW
+    ) == (model,)
+
+
+@pytest.mark.parametrize(
+    "mutation", ["reverse", "time", "partial", "duplicate", "source", "modeled"]
+)
+def test_requires_single_complete_valid_pair(rows, mutation):
+    if mutation == "reverse":
+        rows[0]["competitor_a_id"] = "8"
+    if mutation == "partial":
+        rows.pop()
+    if mutation == "duplicate":
+        rows.append(rows[0])
+    if mutation == "time":
+        rows[1]["scheduled_start"] = NOW.isoformat()
+    if mutation == "source":
+        rows[1]["fixture_source"] = "API-Hockey"
+    if mutation == "modeled":
+        rows[1]["probability"] = 0.98
+    assert nhl.models(rows, NOW) == ()
+    assert nhl.models(rows, OVERNIGHT) == ()
+
+
+def final(period="SO", h=3, a=2):
+    return dict(
+        provider="NHL",
+        event_id="2026020001",
+        start_time=OVERNIGHT.isoformat(),
+        status="completed",
+        home_team="NJD",
+        away_team="MTL",
+        home_team_id="1",
+        away_team_id="8",
+        winner_side="home" if h > a else "away",
+        home_score=h,
+        away_score=a,
+        last_period_type=period,
+        result_scope="including_overtime_shootout",
+        sport="ice_hockey",
+        competition="NHL",
+        result_observed_at=(OVERNIGHT + timedelta(hours=3)).isoformat(),
+    )
+
+
+@pytest.mark.parametrize("period", ["OT", "SO", "REG"])
+def test_period_scopes(rows, period):
+    (model,) = nhl.models(rows, NOW)
+    score = model.score(final(period))
+    assert score == (3 if period == "REG" else 2, 2, True)
+    lines = {line.key: line for line in model.markets()}
+    assert lines["winner"].occurred(score)
+    assert lines["home:2.5"].occurred(score) == (period == "REG")
+    assert lines["total:4.5"].occurred(score) == (period == "REG")
+    assert lines["both:2"].occurred(score)
+    assert not lines["handicap:-1.5"].occurred(score)
+    assert lines["handicap:+1.5"].occurred(score)
+    assert not lines["both:2"].occurred(model.score(final(period, 2, 1)))
+    assert not lines["handicap:+1.5"].occurred(model.score(final("REG", 1, 3)))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        dict(last_period_type=""),
+        dict(home_score=5),
+        dict(away_team_id="9"),
+        dict(start_time=NOW.isoformat()),
+        dict(winner_side="away"),
+        dict(status="retracted"),
+        dict(result_observed_at=NOW.isoformat()),
+        dict(home_score=True),
+    ],
+)
+def test_settlement_rejects_bad_period_or_binding(rows, bad):
+    (model,) = nhl.models(rows, NOW)
+    assert model.score(dict(final(), **bad)) is None
+
+
+def panel():
+    def market(i, name, labels, prices=("1.20", "2.10")):
+        return dict(
+            id=i,
+            name=name,
+            values=[dict(value=v, odd=p) for v, p in zip(labels, prices)],
+        )
+
+    pair = ("Over 2.5", "Under 2.5")
+    return [
+        dict(
+            id=8,
+            name="A",
+            bets=[
+                market(10, "Total - Home", pair),
+                market(11, "Total - Away", pair, ("1.98", "1.19")),
+                market(52, "Over/Under (Reg Time)", ("Over 5.5", "Under 5.5")),
+                market(
+                    53,
+                    "Asian Handicap (Reg Time)",
+                    ("Home -1.5", "Away -1.5"),
+                    ("2.15", "1.70"),
+                ),
+                market(
+                    9,
+                    "Double Chance",
+                    ("Home/Draw", "Home/Away", "Draw/Away"),
+                    ("1.44", "1.19", "1.51"),
+                ),
+                market(2, "Home/Away", ("Home", "Away")),
+                market(5, "Both Teams To Score", ("Yes", "No")),
+                market(55, "Away Team Total Goals (Including OT)", pair),
+                market(4, "Over/Under", ("Over 4.5", "Under 4.5")),
+                market(14, "Over/Under (1st Period)", ("Over 4.5", "Under 4.5")),
+            ],
+        )
+    ]
+
+
+def test_exact_offer_pairs_no_surrogates():
+    from nhl_market_review import prices
+
+    assert prices(panel()) == {
+        "home:2.5": {8: (1.2, 2.1)},
+        "away:2.5": {8: (1.98, 1.19)},
+        "total:5.5": {8: (1.2, 2.1)},
+        "handicap:-1.5": {8: (2.15, 1.70)},
+        "double": {8: (1.44, 1.51)},
+        "winner": {8: (1.2, 2.1)},
+    }
+
+
+@pytest.mark.parametrize(
+    "change", ["name", "nan", "missing", "id", "conflict", "reversed_handicap"]
+)
+def test_wrong_market_does_not_supply_a_price(change):
+    from nhl_market_review import prices
+
+    books = panel()
+    m = books[0]["bets"][0]
+    if change == "name":
+        m["name"] += " (1st Period)"
+    if change == "nan":
+        m["values"][0]["odd"] = "NaN"
+    if change == "missing":
+        m["values"].pop()
+    if change == "id":
+        m["id"] = 54
+    if change == "conflict":
+        books.append(deepcopy(books[0]))
+        m["values"][0]["odd"] = "1.7"
+    if change == "reversed_handicap":
+        books[0]["bets"][3]["values"][1]["value"] = "Away +1.5"
+        assert "handicap:-1.5" not in prices(books)
+        return
+    assert "home:2.5" not in prices(books)
+    assert "away:2.5" in prices(books)
+
+
+def test_roi_first_observation_once_no_later_cherry_pick(tmp_path, rows):
+    from nhl_market_review import capture, observe, report, floors
+    from scanners.completed_history import CompletedHistoryStore
+
+    (model,) = nhl.models(rows, NOW)
+    end = OVERNIGHT + timedelta(hours=4)
+    stamp = NOW + timedelta(minutes=1)
+    assert capture(tmp_path, [model], NOW) == 1
+    assert capture(tmp_path, [model], stamp) == 0
+    book = panel()
+    for m in book[0]["bets"]:
+        for v in m["values"]:
+            v["odd"] = "1.20"
+    assert observe(tmp_path, model, 271, book, stamp)
+    assert not observe(tmp_path, model, 271, book, OVERNIGHT)
+    assert not observe(tmp_path, model, 271, book, NOW - timedelta(seconds=1))
+    for m in book[0]["bets"]:
+        for v in m["values"]:
+            v["odd"] = "1.199999999"
+    later = stamp + timedelta(hours=1)
+    assert observe(tmp_path, model, 271, book, later)
+    assert floors(tmp_path, [model], stamp)[model.identity] == set()
+    assert "home:2.5" in floors(tmp_path, [model], later)[model.identity]
+    store = CompletedHistoryStore(
+        tmp_path / "sports_completed_history.db", clock=lambda: end
+    )
+    store.record("NHL", "game", [dict(final(), provider_event_id=model.event)])
+    assert report(tmp_path, end - timedelta(seconds=1))["settled"] == 0
+    result = report(tmp_path, end)
+    assert result["settled"] == result["games"] == 1
+    lines = result["lines"]
+    assert lines["both:2"]["n"] == 1 and lines["both:2"]["priced"] == 0
+    assert lines["both:2"]["roi"] is None
+    assert lines["winner"]["priced"] == 1
+    assert lines["total:5.5"]["paired"] == 1
+    assert lines["total:5.5"]["winner_roi_paired"] == lines["winner"]["roi"]
+    for line in model.markets():
+        if line.key in {"home:2.5", "total:5.5", "winner", "double"}:
+            expected = 0.2 if line.hit(model.score(final())) else -1
+            assert lines[line.key]["net"] == pytest.approx(expected)
+            assert lines[line.key]["roi"] == pytest.approx(expected)
+
+
+def test_only_existing_nhl_calls_and_exact_native_id(tmp_path, rows):
+    from types import SimpleNamespace
+    import team_sport_prices as pricing
+    from nhl_market_review import report
+    from test_team_sport_prices import Governor
+    from test_nhl_refresh import schedule
+
+    page = schedule()
+    for role, place, club in [
+        ("homeTeam", "New Jersey", "Devils"),
+        ("awayTeam", "Montreal", "Canadiens"),
+    ]:
+        page["gameWeek"][0]["games"][1][role].update(
+            placeName={"default": place}, commonName={"default": club}
+        )
+    game = dict(
+        id=52,
+        date=OVERNIGHT.isoformat(),
+        league={"name": "NHL"},
+        status={"short": "NS"},
+        teams={
+            "home": {"name": "New Jersey Devils"},
+            "away": {"name": "Montreal Canadiens"},
+        },
+    )
+    calls = []
+
+    def get(url, **kwargs):
+        if "/schedule/" in url:
+            body = page
+            calls.append("schedule")
+        elif url.endswith("/games"):
+            body = dict(errors=[], response=[game])
+            calls.append("games")
+        else:
+            assert url.endswith("/odds") and kwargs["params"] == {"game": 52}
+            body = dict(errors=[], response=[dict(game=game, bookmakers=panel())])
+            calls.append("odds")
+        return SimpleNamespace(status_code=200, headers={}, json=lambda: body)
+
+    result = pricing.refresh_team_sport_prices(
+        rows,
+        api_key="test",
+        path=tmp_path / "quotes.json",
+        now=NOW,
+        governor=Governor(),
+        get=get,
+        nhl_pages=[],
+    )
+    assert calls == ["schedule", "games", "odds"]
+    assert result["quotes"] == 2
+    assert report(tmp_path, NOW)["with_offers"] == 1
+    assert result["nhl_lines"]["packets"] == 1
+
+
+@pytest.mark.price_policy("floor")
+def test_nhl_cards_share_game_not_h2h_reference_or_receipt(rows, tmp_path):
+    import wettfinder_surface as ui
+    from ev_signal_sources import ModelSignal
+    from nhl_market_review import capture, observe
+
+    signals = [
+        ModelSignal(
+            event_label=row["event"],
+            **{k: v for k, v in row.items() if k in ModelSignal.__dataclass_fields__},
+        )
+        for row in rows
+    ]
+    cards = [(s, ui.build_wettfinder_card(s, now=NOW)) for s in signals]
+    additional = ui.build_nhl_line_cards(cards, tmp_path, now=NOW)
+    assert len(additional) == 14
+    assert len({c.key for c in additional}) == 14
+    assert all(
+        c.display_only
+        and not c.highlight_eligible
+        and not c.confirmed_tip
+        and c.reference_quote is None
+        and not c.can_check_manual_quote
+        and c.observed_odds is None
+        for c in additional
+    )
+    home = next(c for c in additional if c.key.endswith(":home:2.5"))
+    html = ui.render_wettfinder_row_html(home)
+    assert "New Jersey Devils" in home.selection and "60 Min" in html
+    assert "Montreal Canadiens" in html or "Montréal Canadiens" in html
+    base = [c for s, c in cards]
+    catalog = ui.compose_wettfinder_catalog(base + list(additional))
+    (group,) = ui.ordered_wettfinder_games(ui.wettfinder_overview(catalog))
+    assert group.cards[0] in base and len(group.cards) == 15
+    assert not {x.key for x in additional}.intersection(
+        x.key for x in catalog.event_leads
+    )
+    for family, count in [
+        ("Teamtore", 2),
+        ("Gesamttore", 1),
+        ("Handicap", 1),
+        ("Doppelte Chance", 1),
+        ("Beide Teams 2+", 1),
+        ("Sieger & Ergebnis", 1),
+    ]:
+        assert family in ui.wettfinder_market_families("Eishockey")
+        assert (
+            len(ui.best_wettfinder_by_market(catalog, family=family).additional)
+            == count
+        )
+    (model,) = nhl.models(rows, NOW)
+    capture(tmp_path, [model], NOW)
+    books = panel()
+    for v in books[0]["bets"][0]["values"]:
+        v["odd"] = "1.19"
+    observe(tmp_path, model, 52, books, NOW)
+    allowed = ui.build_nhl_line_cards(cards, tmp_path, now=NOW)
+    assert home.key not in {c.key for c in allowed}
+    assert ui.build_nhl_line_cards(cards[:1], tmp_path, now=NOW) == ()
+    assert ui.build_nhl_line_cards(cards, tmp_path, now=OVERNIGHT) == ()
+
+
+def test_regular_review_after_settlement_only(tmp_path, monkeypatch, capsys):
+    from test_football_compound_offers import scheduled_job
+
+    assert "nhl_lines_review" not in scheduled_job(
+        monkeypatch, tmp_path, capsys, systemd=False
+    )
+    assert (
+        scheduled_job(monkeypatch, tmp_path, capsys)["nhl_lines_review"]["games"] == 0
+    )
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.price_policy("floor")
+def test_nhl_live_view_projections_not_tips(rows, monkeypatch, tmp_path):
+    import ev_signal_sources
+    import test_handball_wettfinder_ui as viewer
+    from ev_signal_sources import ModelSignal
+
+    monkeypatch.setattr(
+        ev_signal_sources, "AUTOMATED_WETTFINDER_PATH", tmp_path / "daily.json"
+    )
+    signals = [
+        ModelSignal(
+            event_label=row["event"],
+            **{k: v for k, v in row.items() if k in ModelSignal.__dataclass_fields__},
+        )
+        for row in rows
+    ]
+    page = viewer._render(monkeypatch, (), normal=signals, instant=NOW)
+    assert "Teamtore" in page.html and "Gesamttore" in page.html
+    assert "Beide Teams 2+" in page.html and "Doppelte Chance" in page.html
+    assert not any(k.startswith("nhl:") for _, group, _ in page.receipts for k in group)
+
+
+def test_nightly_captures_unpriced_games_only_after_canonical_publication(
+    rows, tmp_path, monkeypatch
+):
+    import wettfinder_automation as job
+    from nhl_market_review import report
+    from datetime import datetime
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    monkeypatch.setattr(job, "datetime", Clock)
+    monkeypatch.setattr(job, "STATE_PATH", tmp_path / "daily.json")
+    monkeypatch.setattr("nhl_trial_log.after_publication", lambda *_: None)
+    document = dict(model_candidates=rows, nhl_context_capture={"games": 1})
+    job.write_state(document, tmp_path / "manual.json")
+    assert not report(tmp_path, NOW)["games"]
+    job.write_state(document, job.STATE_PATH)
+    assert report(tmp_path, NOW)["games"] == 1
+
+
+def test_late_model_keeps_observed_floor_not_early_offer_as_own_entry(rows, tmp_path):
+    from dataclasses import replace
+    from nhl_market_review import capture, observe, floors
+
+    (model,) = nhl.models(rows, NOW)
+    # US west-coast night: the event is still pending after the 24-hour mark.
+    model = replace(model, start=NOW + timedelta(hours=25))
+    assert capture(tmp_path, [model], NOW)
+    books = panel()
+    for v in books[0]["bets"][2]["values"]:
+        v["odd"] = "1.19"
+    observe(tmp_path, model, 52, books, NOW)
+    revised = replace(model, modeled=NOW + timedelta(minutes=1))
+    assert "total:5.5" in floors(tmp_path, [revised], revised.modeled)[model.identity]
+    boundary = NOW + timedelta(hours=24)
+    assert "total:5.5" in floors(tmp_path, [revised], boundary)[model.identity]
+    later = boundary + timedelta(microseconds=1)
+    assert "total:5.5" not in floors(tmp_path, [revised], later)[model.identity]
+
+
+def test_first_panel_below_floor_stays_out_even_when_price_rises(tmp_path, rows):
+    from nhl_market_review import capture, observe, report
+    from scanners.completed_history import CompletedHistoryStore
+
+    (model,) = nhl.models(rows, NOW)
+    end = OVERNIGHT + timedelta(hours=4)
+    capture(tmp_path, [model], NOW)
+    book = panel()
+    other = deepcopy(book[0])
+    other["id"] = 25
+    other["bets"] = other["bets"][:2]
+    for v in other["bets"][0]["values"]:
+        v["odd"] = "1.19"
+    book[0]["bets"] = book[0]["bets"][5:6]
+    observe(tmp_path, model, 271, [*book, other], NOW)
+    observe(tmp_path, model, 271, panel(), NOW + timedelta(hours=1))
+    store = CompletedHistoryStore(
+        tmp_path / "sports_completed_history.db", clock=lambda: end
+    )
+    store.record("NHL", "game", [dict(final(), provider_event_id=model.event)])
+    lines = report(tmp_path, end)["lines"]
+    assert lines["home:2.5"]["priced"] == 0
+    assert lines["home:2.5"]["below_floor"] == 1
+    assert lines["home:2.5"]["roi"] is None
+    assert lines["away:2.5"]["paired"] == 0
+    assert lines["total:5.5"]["paired"] == 1
+    assert lines["both:2"]["no_offer"] == 1
+
+
+@pytest.mark.price_policy("floor")
+def test_team_name_punctuation_survives_localised_goal_numbers(
+    rows, monkeypatch, tmp_path
+):
+    import wettfinder_surface as ui
+    from ev_signal_sources import ModelSignal
+
+    monkeypatch.setattr(
+        "sports_identity_media.participant_display_name",
+        lambda kind, name, **kw: (
+            "St. Louis Blues" if name == "NJD" else "Montréal Canadiens"
+        ),
+    )
+    signals = [
+        ModelSignal(
+            event_label=row["event"],
+            **{k: v for k, v in row.items() if k in ModelSignal.__dataclass_fields__},
+        )
+        for row in rows
+    ]
+    additional = ui.build_nhl_line_cards(
+        [(s, None) for s in signals], tmp_path, now=NOW
+    )
+    line = next(c for c in additional if c.key.endswith(":home:1.5"))
+    assert "St. Louis Blues" in line.analysis_basis
+    assert "St. Louis Blues" in line.selection and "1,5 Tore" in line.selection

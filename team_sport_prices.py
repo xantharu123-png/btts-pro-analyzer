@@ -420,6 +420,19 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
     ambiguous = {key for keys in identities.values() if len(keys) > 1 for key in keys}
     target = Path(path)
     errors, checked, matched = [], 0, 0
+    study, plans = {}, {}
+    if nhl_pages is not None:
+        # Only the scheduled worker. Freeze all native projections before
+        # opening any odds response, including events deferred by the budget.
+        try:
+            from nhl_markets import models
+            from nhl_market_review import capture, observe
+            native = models(rows, current)
+            if native:
+                study.update(games=len(native), recorded=capture(target.parent, native, current), packets=0)
+                plans = {(m.event, m.start): m for m in native}
+        except Exception as exc:
+            study["capture_error"] = type(exc).__name__
     buckets = {'errors': errors, 'identity_gaps': [], 'budget_deferred': []}
     from time import monotonic
     deadline = monotonic() + 35
@@ -532,6 +545,20 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
                             doc['quotes'].pop(_key(r), None)
                         # The recorded retrieval clock belongs to the actual completed call.
                         fetched = current if now is not None else datetime.now(timezone.utc)
+                        plan = plans.get((event, _parse_utc(start))) if origin == 'NHL' else None
+                        if plan and fetched < plan.start:
+                            try:
+                                from nhl_refresh import _games, _target
+                                # Recheck native IDs, status and time, not only team names.
+                                native_game = _games(nhl_pages, fetched+timedelta(microseconds=1)).get(event)
+                                source_row = next(r for r in group if r.get('source') == 'team_sport_research')
+                                packet = [e for e in entries if isinstance(e, dict) and e.get("game") == game]
+                                if (native_game and _target(source_row, *native_game, fetched)
+                                        and len(packet)==1 and observe(target.parent, plan, game["id"],
+                                                                    packet[0].get("bookmakers"), fetched)):
+                                    study["packets"] += 1
+                            except Exception as exc:
+                                study["packet_error"] = type(exc).__name__
                         for quote in parse_game_quotes(entries, group, game, fetched_at=fetched, names=names).values():
                             row = next(r for r in group if str(r.get('candidate_id') or r.get('key')) == quote.candidate_id)
                             key = _key(row)
@@ -576,6 +603,7 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
             else:
                 status = 'complete'
             return {'status': status, 'checked': checked, 'matched_games': matched, 'quotes': len(doc['quotes']),
+                    **({'nhl_lines': study} if study else {}),
                     'errors': errors, 'identity_gaps': buckets['identity_gaps'],
                     'budget_deferred': buckets['budget_deferred']}
     except OSError as exc:

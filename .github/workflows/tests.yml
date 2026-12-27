@@ -79,6 +79,7 @@ jobs:
           tests/test_nhl_top_statistics.py
           tests/test_nhl_entry_capture.py
           tests/test_nhl_refresh.py
+          tests/test_nhl_markets.py
           tests/test_nhl_pending_results.py
           tests/test_nhl_comparison.py
           tests/test_nhl_context_fit.py
@@ -234,6 +235,7 @@ jobs:
           tests/test_shared_quote_observations.py
           tests/test_quote_publication_admission.py
           tests/test_highlight_price_checks.py
+          tests/test_nhl_markets.py
           tests/test_quality_cached_prices.py
           tests/test_price_refresh_schedule.py
           tests/test_api_rate_limit.py
