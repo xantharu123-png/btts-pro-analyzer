@@ -3215,7 +3215,17 @@ def _compound_candidate_binding(candidates, model_anchors=()) -> Optional[tuple[
     return binding
 
 
-def _football_compound_prices(entries, receipts, candidates, targets, *, fetched_at, model_anchors=()):
+class CompoundQuotes(dict):
+    """Ordinary median quotes plus transient, never published per-book evidence."""
+
+    def __init__(self):
+        super().__init__()
+        self.books = {}
+        self.models = {}
+
+
+def _football_compound_prices(entries, receipts, candidates, targets, *, fetched_at, model_anchors=(),
+                              books=None):
     """Read exact actual offers from the existing complete pre-match fixture pages only."""
     binding = _compound_candidate_binding(candidates, model_anchors)
     if binding is None:
@@ -3270,13 +3280,19 @@ def _football_compound_prices(entries, receipts, candidates, targets, *, fetched
                             observed, max(receipt, previous[1]), odd if odd == previous[2] else None)
     result = {}
     for key, identifiers in targets_by_key.items():
-        points = [point for (market, _), point in latest.items() if market == key and point[2] is not None]
+        by_book = {book: point for (market, book), point in latest.items()
+                   if market == key and point[2] is not None}
+        points = by_book.values()
         if points:
             offer = dict(fixture_id=binding[0], scheduled_start=binding[1], home_id=binding[2],
                          away_id=binding[3], market_key=key, odds=median(point[2] for point in points),
                          observed_at=min(point[0] for point in points).isoformat(),
                          fetched_at=max(point[1] for point in points).isoformat())
             result.update((identifier, offer.copy()) for identifier in identifiers)
+            if books is not None:
+                source = tuple((book, observed.isoformat(), received.isoformat(), odd)
+                               for book, (observed, received, odd) in sorted(by_book.items()))
+                books.update((identifier, source) for identifier in identifiers)
     return result
 
 
@@ -3457,7 +3473,8 @@ def fetch_football_consensus(
             compound_audit["fixtures_with_native_25"] += "TOTAL" in families
             matched = _football_compound_prices(
                 entries, entry_receipts, fixture_candidates, targets, fetched_at=fetched_at,
-                model_anchors=anchors_by_fixture.get(fixture_id, ()))
+                model_anchors=anchors_by_fixture.get(fixture_id, ()),
+                books=compound_quotes.books if isinstance(compound_quotes, CompoundQuotes) else None)
             compound_quotes.update(matched)
             compound_audit["matched_fixtures"] += bool(matched)
             compound_audit["matched_quotes"] += len(matched)

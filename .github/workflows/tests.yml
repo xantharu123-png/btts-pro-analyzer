@@ -199,6 +199,7 @@ jobs:
           tests/test_football_quote_pagination.py
           tests/test_football_compound_price_binding.py
           tests/test_football_compound_publication.py
+          tests/test_football_compound_offers.py
           tests/test_football_supplemental_market_math.py
           tests/test_wettfinder_next_day.py
           tests/test_wettfinder_next_day_other_sports.py

@@ -90,6 +90,7 @@ from ev_signal_sources import (
 from league_catalog import ALTERNATIVE_MARKET_LEAGUES
 from api_budget import APIBudgetError
 from market_consensus import (
+    CompoundQuotes,
     MarketConsensus,
     derive_range_price_bound,
     football_range_fixture_binding,
@@ -2722,7 +2723,8 @@ def _compound_quote_options(packets, rows, quotes, *, now, model_anchors=()):
     need_anchor = price_only - direct
     anchors = [row for row in model_anchors if row.get('source') == 'football_challenge'
                and row.get('fixture_id') in need_anchor]
-    targets = compound_price_targets(packets, [*rows, *anchors], now=now)
+    targets = compound_price_targets(packets, [*rows, *anchors], now=now,
+                                     target_models=quotes.models if isinstance(quotes, CompoundQuotes) else None)
     if not targets:
         return {}
     options = {'compound_targets': targets, 'compound_quotes': quotes}
@@ -2736,9 +2738,17 @@ def _publish_football_compounds(state_path, publication, packets, quotes, *, now
         return
     from football_compound_publication import FILENAME, write_football_compounds
     try:
-        write_football_compounds(Path(state_path).with_name(FILENAME), publication, packets, quotes, now=now)
+        written = write_football_compounds(Path(state_path).with_name(FILENAME), publication, packets, quotes, now=now)
     except (OSError, TypeError, ValueError) as exc:
         logging.getLogger(__name__).warning('Compound-market publication failed (%s)', type(exc).__name__)
+        return
+    if written and isinstance(quotes, CompoundQuotes) and quotes.books:
+        try:
+            from football_compound_offers import record_offers
+            record_offers(Path(state_path).parent, quotes, now=now)
+            quotes.books.clear()
+        except Exception as exc:
+            logging.getLogger(__name__).warning('Compound offer evidence failed (%s)', type(exc).__name__)
 
 
 def _publish_football_form_comparison(state_path, pairs, *, recorded_at):
@@ -4443,7 +4453,7 @@ def run_wettfinder(
         dict(previous_football) if isinstance(previous_football, dict) else {}
     )
     form_comparison_pairs = []
-    compound_packets, compound_quotes = [], {}
+    compound_packets, compound_quotes = [], CompoundQuotes() if compound_capture_enabled else {}
     compound_options = ({'supplemental_capture': compound_packets.append}
                         if compound_capture_enabled else {})
     if compound_options and previous.get('generated_at'):
@@ -6399,6 +6409,8 @@ def refresh_prices_only(*, state_path=STATE_PATH, config=None, now=None, quote_l
         compound_packets, compound_quotes = (), {}
         if canonical and quote_sport in {'all', 'football'} and quote_loader is None:
             from football_compound_publication import FILENAME, load_football_compounds
+            if quote_sport == 'all':
+                compound_quotes = CompoundQuotes()
             compound_packets = tuple(load_football_compounds(
                 path.with_name(FILENAME), document.get('generated_at'), now=_utc(now or datetime.now(timezone.utc))
             ).values())
@@ -6514,6 +6526,22 @@ def main(argv: Optional[list[str]] = None) -> int:
         reports = _scheduled_nhl_reports(args, process_started) if argv is None else None
         if reports is not None:
             summary["nhl_personnel"] = reports
+        if (argv is None and os.getenv("INVOCATION_ID") and args.quote_sport == "all"
+                and not args.force_football and _same_artifact_path(args.state_path, STATE_PATH)):
+            # Only after settlement. Protect the 12-minute service window.
+            if monotonic() - process_started >= 650:
+                summary["football_compound_review"] = {"status": "skipped_service_deadline"}
+            else:
+                try:
+                    from football_compound_offers import review_under45
+                    # First full Swiss day after release. Do not credit earlier forecasts.
+                    since = datetime(2026, 12, 27, 23, tzinfo=timezone.utc)
+                    summary["football_compound_review"] = {
+                        "since": since.isoformat(),
+                        "by_market": review_under45(STATE_PATH.parent, since=since),
+                    }
+                except Exception as exc:
+                    summary["football_compound_review"] = {"status": "unavailable", "error_type": type(exc).__name__}
         print(json.dumps(summary))
         disk_low = _report_disk_headroom()
         return 0 if not summary.get('operational_errors', summary['errors']) and not disk_low else 1
