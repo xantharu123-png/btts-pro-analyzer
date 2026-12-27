@@ -396,7 +396,7 @@ def classify_refresh_error(sport, exc):
 
 
 def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, governor=None, get=requests.get,
-                             nhl_pages=None):
+                             nhl_pages=None, min_gap=REFRESH_AFTER):
     """One bounded refresh in the existing worker; no new scheduler or database."""
     current = now or datetime.now(timezone.utc)
     if not api_key:
@@ -420,16 +420,18 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
     ambiguous = {key for keys in identities.values() if len(keys) > 1 for key in keys}
     target = Path(path)
     errors, checked, matched = [], 0, 0
-    study, plans = {}, {}
+    study, plans, outcomes = {}, {}, {}
     if nhl_pages is not None:
         # Only the scheduled worker. Freeze all native projections before
         # opening any odds response, including events deferred by the budget.
         try:
             from nhl_markets import models
-            from nhl_market_review import capture, observe
+            from nhl_market_review import capture, observe_packet
             native = models(rows, current)
             if native:
-                study.update(games=len(native), recorded=capture(target.parent, native, current), packets=0)
+                outcomes = {m.event: 'deadline' for m in native}
+                study.update(games=len(native), recorded=capture(target.parent, native, current),
+                             packets=0, events=outcomes)
                 plans = {(m.event, m.start): m for m in native}
         except Exception as exc:
             study["capture_error"] = type(exc).__name__
@@ -490,12 +492,17 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
                 if monotonic() >= deadline:
                     break
                 sport, origin, event, start = group_id
+                plan = plans.get((event, _parse_utc(start))) if origin == 'NHL' else None
                 attempt_key = '|'.join(group_id)
                 last = last_attempts.get(attempt_key)
-                if last is not None and current - last < REFRESH_AFTER:
+                if last is not None and current - last < min_gap:
+                    if plan:
+                        outcomes[event] = 'cooldown'
                     resolved_wait.add(attempt_key)
                     continue
                 if used.get(sport, 0) >= MAX_EVENTS_PER_SPORT:
+                    if plan:
+                        outcomes[event] = 'event_limit'
                     continue
                 used[sport] = used.get(sport, 0) + 1
                 date = _parse_utc(start).date().isoformat()
@@ -545,29 +552,35 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
                             doc['quotes'].pop(_key(r), None)
                         # The recorded retrieval clock belongs to the actual completed call.
                         fetched = current if now is not None else datetime.now(timezone.utc)
-                        plan = plans.get((event, _parse_utc(start))) if origin == 'NHL' else None
+                        if plan and fetched >= plan.start:
+                            outcomes[event] = 'already_started'
                         if plan and fetched < plan.start:
                             try:
                                 from nhl_refresh import _games, _target
                                 # Recheck native IDs, status and time, not only team names.
                                 native_game = _games(nhl_pages, fetched+timedelta(microseconds=1)).get(event)
                                 source_row = next(r for r in group if r.get('source') == 'team_sport_research')
-                                packet = [e for e in entries if isinstance(e, dict) and e.get("game") == game]
-                                if (native_game and _target(source_row, *native_game, fetched)
-                                        and len(packet)==1 and observe(target.parent, plan, game["id"],
-                                                                    packet[0].get("bookmakers"), fetched)):
-                                    study["packets"] += 1
+                                if native_game and _target(source_row, *native_game, fetched):
+                                    outcomes[event] = observe_packet(target.parent, plan, game, entries, fetched)
+                                    study["packets"] += int(outcomes[event] == 'recorded')
+                                else:
+                                    outcomes[event] = 'native_mismatch'
                             except Exception as exc:
+                                outcomes[event] = 'packet_error'
                                 study["packet_error"] = type(exc).__name__
                         for quote in parse_game_quotes(entries, group, game, fetched_at=fetched, names=names).values():
                             row = next(r for r in group if str(r.get('candidate_id') or r.get('key')) == quote.candidate_id)
                             key = _key(row)
                             doc['quotes'][key] = {'binding': list(_binding(row)), 'quote': replace(quote, candidate_id=key).to_dict()}
                     else:
+                        if plan:
+                            outcomes[event] = 'no_matching_game'
                         for r in group:
                             doc['quotes'].pop(_key(r), None)
                     checked += 1
                 except _MinuteDeferred:
+                    if plan:
+                        outcomes[event] = 'minute_limit'
                     # Not an attempt: no stamp, no slot of the per-sport cap. The game keeps its cached quote
                     # and goes first within its class in the next run.
                     used[sport] -= 1
@@ -577,6 +590,8 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
                     continue
                 except Exception as exc:
                     bucket, label = classify_refresh_error(sport, exc)
+                    if plan:
+                        outcomes[event] = bucket
                     buckets[bucket].append(label)
                 attempts[attempt_key] = current.isoformat()
                 resolved_wait.add(attempt_key)

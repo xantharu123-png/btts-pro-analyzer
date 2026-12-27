@@ -4,7 +4,23 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 27.12.2026 – codex/nhl-maerkte-20261227
+## Stand: 27.12.2026 – codex/nhl-quotentakt-20261227
+
+[NHL-Quotentakt und Diagnose](docs/audits/2026-12-27-nhl-quotentakt.md).
+Basis #243 (`3540fc9`). Mittags 8 Prognosen, 0 Quotenpakete:
+7 Spiele 1,157392 Sekunden zu früh geprüft, Minnesota–Vegas ohne
+auswertbaren Preis, genaue Ursache der alten Antwort nicht gespeichert.
+Der reguläre Teamsportlauf übergibt jetzt die bestehende Toleranz an die
+Einzelprüfung. Keine Änderung des Timers, Budgets oder der Modellannahmen.
+12 gezielte Prüfungen, anschliessend 392 Tests je Preisregel und Ruff
+grün. Release nur nach grüner CI.
+
+Nächster regulärer Lauf: `sources.team_sports.nhl_lines.events` pro
+Spiel und `nhl_lines_review.coverage` einschliesslich `pick:over:1.5`
+prüfen. Keine Nachholabrufe, keine Backups. Rendite nur mit echten
+Quotenpaaren und Endständen; NHL-60%-Prüfung bleibt getrennt.
+
+### Vorheriger Stand #243
 
 [NHL-Linien und Renditevergleich](docs/audits/2026-12-27-nhl-maerkte.md):
 Basis #242 (`09ace77`). Teamtore und Gesamttore, Handicap ±1,5, beide Teams

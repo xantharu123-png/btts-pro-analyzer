@@ -455,6 +455,8 @@ def test_team_and_esports_schedule_reuse_existing_caches_and_do_not_claim_execut
         config=AppConfig(api_football_key='fixture', oddspapi_key='fixture'), quote_sport='all')
     assert [c[0] for c in calls] == ['team', 'esports']
     assert calls[0][2]['now'] == calls[1][2]['now'] == NOW
+    assert calls[0][2]['min_gap'] == automation.SCHEDULED_PRICE_DUE_GAP
+    assert 'min_gap' not in calls[1][2]
     after = json.loads(path.read_text())
     assert after['generated_at'] == original['generated_at']
     assert all(r['reference_price_status'] == 'UNAVAILABLE' for r in after['model_candidates'])
