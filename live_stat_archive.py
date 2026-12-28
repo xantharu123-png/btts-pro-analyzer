@@ -258,11 +258,11 @@ def _same_fixture(stored, identity):
                                                   or stored["season"] == identity[5]))
 
 
-def _terminal(conn, row, identity, names, received, statistics=None, *, source):
+def _terminal(conn, row, identity, names, received, statistics=None, *, source, automatic=None):
     native_status = _mapping(row["fixture"].get("status"))
     phase = native_status.get("short")
-    if phase != "FT" and phase not in _CANCELLED:
-        return False  # Cumulative AET/PEN corner totals are not regulation targets.
+    if phase not in football.FINISHED_STATUSES and phase not in _CANCELLED:
+        return False
     fid = identity[0]
     prior = conn.execute("SELECT * FROM fixtures WHERE id=?", (fid,)).fetchone()
     if prior is None or not _same_fixture(prior, identity):
@@ -272,27 +272,47 @@ def _terminal(conn, row, identity, names, received, statistics=None, *, source):
     if (last is None or stamp <= last or prior["result_conflict"]
             or any(stamp < prior[k] for k in ("result_at", "corners_at") if prior[k] is not None)):
         return False
+
+    def settle(final):
+        if automatic is not None:
+            from live_automatic import settle as settle_tips
+            automatic["automatic_settled"] += settle_tips(conn, row, names, phase, final, stamp)
+
+    def conflict():
+        if automatic is not None:
+            conn.execute("UPDATE live_automatic_tips_v1 SET status='conflict' WHERE fixture_id=?", (fid,))
+        conn.execute("UPDATE fixtures SET result_conflict=1,result_conflict_at=? WHERE id=?", (stamp, fid))
+        return True
+
     if phase in _CANCELLED:
+        if prior["result_at"] or phase == "PST":
+            return conflict()
+        settle(None)
         conn.execute("UPDATE fixtures SET result_conflict=1,result_conflict_at=? WHERE id=?", (stamp, fid))
         return True
     elapsed = native_status.get("elapsed")
     if elapsed is not None and (type(elapsed) is not int or not 90 <= elapsed <= 130):
         return False
-    score = _mapping(row.get("score"))
-    if any(score.get(field) not in (None, {"home": None, "away": None}) for field in ("extratime", "penalty")):
-        return False
     final = football.regulation_result(row)
     if final is None or received - datetime.fromisoformat(identity[4]) < timedelta(minutes=85):
+        return False
+    if phase in ("AET", "PEN"):
+        # Only explicit regulation scores count. Never label ET totals as final corners.
+        if not prior["result_at"]:
+            settle(final)
+        return False
+    score = _mapping(row.get("score"))
+    if any(score.get(field) not in (None, {"home": None, "away": None}) for field in ("extratime", "penalty")):
         return False
     if prior["result_at"] is None:
         conn.execute("""UPDATE fixtures SET result_at=?,final_home=?,final_away=?,result_source=?,
                      season=COALESCE(season,?) WHERE id=?""", (stamp, *final, source, identity[5], fid))
         changed = True
     elif final != (prior["final_home"], prior["final_away"]):
-        conn.execute("UPDATE fixtures SET result_conflict=1,result_conflict_at=? WHERE id=?", (stamp, fid))
-        return True
+        return conflict()
     else:
         changed = False
+    settle(final)
     payload = row.get("statistics") if statistics is None else statistics
     corners = tuple(_count(x, "corner kicks") for x in _counts(payload, fid, names))
     if None not in corners and not prior["corner_conflict"]:
@@ -306,7 +326,7 @@ def _terminal(conn, row, identity, names, received, statistics=None, *, source):
     return changed
 
 
-def _ingest(rows, received_at, db_path, *, only_terminal=False, statistics=None):
+def _ingest(rows, received_at, db_path, *, only_terminal=False, statistics=None, automatic_clock=None, report=None):
     received = _utc(received_at)
     if received is None:
         return 0
@@ -322,12 +342,15 @@ def _ingest(rows, received_at, db_path, *, only_terminal=False, statistics=None)
         phase = _mapping(row["fixture"].get("status")).get("short")
         if not isinstance(phase, str):
             continue
-        if phase == "FT" or phase in _CANCELLED:
+        if phase in football.FINISHED_STATUSES or phase in _CANCELLED:
             prepared.append((row, identity, names, None))
         elif not only_terminal and (sample := _sample(row, identity, names, received)) is not None:
             prepared.append((row, identity, names, sample))
     if not prepared or (not path.is_file() and all(entry[-1] is None for entry in prepared)):
         return 0
+    counts = dict(automatic_new=0, automatic_settled=0, automatic_errors=0)
+    if automatic_clock is not None:
+        import live_automatic
     try:
         with closing(sqlite3.connect(prepare_trusted_runtime_database_path(path), timeout=.075)) as conn, conn:
             conn.row_factory = sqlite3.Row
@@ -343,20 +366,46 @@ def _ingest(rows, received_at, db_path, *, only_terminal=False, statistics=None)
             if not only_terminal:
                 conn.execute(_XG_SCHEMA)
                 conn.execute(_PAIR_SCHEMA)
+            if automatic_clock is not None:
+                conn.execute(live_automatic.SCHEMA)
+            active = automatic_clock is not None or conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_automatic_tips_v1'").fetchone()
             source = ("forecast_stats" if statistics is not None else "forecast_inline") if only_terminal else "ticker"
-            return sum(_terminal(conn, row, identity, names, received, statistics, source=source) if sample is None
-                       else _store_sample(conn, identity, sample, received)
-                       for row, identity, names, sample in prepared)
+            written = 0
+            for row, identity, names, sample in prepared:
+                if sample is None:
+                    written += _terminal(conn, row, identity, names, received, statistics, source=source,
+                                         automatic=counts if active else None)
+                elif _store_sample(conn, identity, sample, received):
+                    written += 1
+                    if automatic_clock is not None and sample[-2]:
+                        try:
+                            counts["automatic_new"] += live_automatic.capture(conn, row, received, automatic_clock)
+                        except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError) as error:
+                            counts["automatic_errors"] += 1
+                            _LOG.warning("Live selection fixture=%d failed: %s", identity[0], type(error).__name__)
+        if report is not None:
+            for key, count in counts.items():
+                report[key] += count
+        return written
     except (sqlite3.Error, OSError, RuntimeArtifactTrustError) as error:
+        if report is not None:
+            report["automatic_errors"] += 1
         _LOG.warning("Live research archive unavailable: %s", type(error).__name__)
         return 0
 
 
-def record_live_batch(rows, *, received_at, db_path=None):
+def record_live_batch(rows, *, received_at, db_path=None, automatic_clock=None, report=None):
     """Record successful, identity-bound detail packets only; no outbound I/O."""
-    return _ingest(rows, received_at, db_path)
+    return _ingest(rows, received_at, db_path, automatic_clock=automatic_clock, report=report)
 
 
 def record_terminal_fixture(fixture, received_at, *, statistics=None, db_path=None):
     """Reuse a verified terminal response, never enqueue or revisit a fixture."""
     return bool(_ingest((fixture,), received_at, db_path, only_terminal=True, statistics=statistics))
+
+
+def settle_extra_time_tips(fixture, received_at):
+    """An explicit regulation score can settle automatic tips, never the FT-only study."""
+    if _mapping(_mapping(fixture.get("fixture")).get("status")).get("short") in ("AET", "PEN"):
+        _ingest((fixture,), received_at, DB_PATH, only_terminal=True)

@@ -78,9 +78,9 @@ def _same_identity(prior, after):
 
 def _observed_deltas(samples):
     result = {}
-    inconsistent = any(sample.malformed for sample in samples)
+    inconsistent = False
     for metric in _METRICS:
-        paired = [sample.pairs[metric] for sample in samples]
+        paired = [sample[metric] for sample in samples]
         decreases = any(a is not None and b is not None and a > b
                         for before, after in zip(paired, paired[1:]) for a, b in zip(before, after))
         inconsistent |= decreases
@@ -94,14 +94,28 @@ def _observed_deltas(samples):
 
     def shot_increments(prior, after):
         return {key: tuple(y - x if x is not None and y is not None and y >= x else None
-                           for x, y in zip(prior.pairs[key], after.pairs[key])) for key in ("on_target", "shots")}
+                           for x, y in zip(prior[key], after[key])) for key in ("on_target", "shots")}
 
-    if (any(incompatible(sample.pairs) for sample in samples)
+    if (any(incompatible(sample) for sample in samples)
             or any(incompatible(shot_increments(prior, after)) for prior, after in zip(samples, samples[1:]))):
         result.pop("on_target", None)
         result.pop("shots", None)
         inconsistent = True
     return result, inconsistent
+
+
+def measured_window(latest, start, counters):
+    """A verified same-regime path, counters in chronological order, including both ends."""
+    span = sum(latest.clock[1:]) - sum(start[1:])
+    _, goals, red = latest.regime
+    if (start[0] != latest.clock[0] or not _MIN_MINUTES <= span <= _MAX_MINUTES
+            or any(start <= goal[0] for goal in goals) or red is not None and start <= red[0]):
+        return None, "collecting"  # Start-minute events may precede their counter update.
+    deltas, inconsistent = _observed_deltas(counters)
+    window = ({"minutes": span, "from_minute": start[1], "from_extra": start[2],
+               "to_minute": latest.clock[1], "to_extra": latest.clock[2], "deltas": deltas}
+              if deltas else None)
+    return window, ("inconsistent" if inconsistent else "ready" if len(deltas) == len(_METRICS) else "missing_stats")
 
 
 def _recent_pressure(current, history):
@@ -125,16 +139,12 @@ def _recent_pressure(current, history):
         path.append(prior)
         if span < _MIN_MINUTES:
             continue
-        _, goals, red = latest.regime
-        if any(prior.clock <= goal[0] for goal in goals) or red is not None and prior.clock <= red[0]:
-            return None, "collecting"  # The start-minute event may land before its counter update.
-        deltas, inconsistent = _observed_deltas(path[::-1])
-        window = ({"minutes": span, "from_minute": prior.clock[1], "from_extra": prior.clock[2],
-                   "to_minute": latest.clock[1], "to_extra": latest.clock[2], "deltas": deltas}
-                  if deltas else None)
-        return window, ("inconsistent" if inconsistent else "ready" if len(deltas) == len(_METRICS) else "missing_stats")
-    _, inconsistent = _observed_deltas(path[::-1])
-    if inconsistent:
+        window, status = measured_window(latest, prior.clock, [s.pairs for s in reversed(path)])
+        if status != "collecting" and any(s.malformed for s in path):
+            status = "inconsistent"
+        return window, status
+    _, inconsistent = _observed_deltas([s.pairs for s in reversed(path)])
+    if inconsistent or any(s.malformed for s in path):
         return None, "inconsistent"
     return None, "missing_stats" if any(None in latest.pairs[key] for key in _METRICS) else "collecting"
 

@@ -4,23 +4,21 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 28.12.2026 – codex/gesamt-audit-20261228
+## Stand: 28.12.2026 – codex/live-automatik-20261228
 
-[Reparaturen und Rücktest](docs/audits/2026-12-28-umsetzung-gesamt-audit.md)
-nach dem [Gesamtaudit](docs/audits/2026-12-28-gesamt-audit.md), Basis #247
-(`75cf32c`). E-Sport: Terminbelege und eigene Kategorie für 71 überholte
-Hauptkarten. Live: V4 mit Ligareferenz und Zeitreserve nur im geprüften Bereich,
-neue Ledgerkennung. Preistext, leere Modellquellen, Kombi-Vollständigkeit und
-Preisvertrags-Tests getrennt. 3.349 Tests je Preisvertrag (125 Dateien), ein
-Skip, 32 Untertests. Release erst nach grüner CI und isolierter Prüfung.
+[Live-Automatik](docs/audits/2026-12-28-live-automatik.md) auf #248
+(`f13b5df`; [voriger Audit](docs/audits/2026-12-28-umsetzung-gesamt-audit.md)).
+Der bestehende Timer nutzt reguläre Detailpakete für die Berechnung nach
+derselben Auswahl wie der Tab. Separate Ersterfassung pro Spiel/Markt/Seite
+in `live_stat_archive.db` → `live_automatic_tips_v1`. Abrechnung mit den
+eingehenden Ergebnissen. Anzeige-Belege und öffentliche Bilanz bleiben
+unverändert. Kein Extrascan, keine Backups, keine neue Timer-Einheit.
 
-Keine sonstige Modellumstellung: Basketball und Gasttore unklar, E-Sport
-schlägt den 50:50-Vergleich nicht, NHL erst zwei vergleichbare Tage.
-Tennis am 28.12. 00:05 MEZ fehlgeschlagen (403); auf Nutzerwunsch offen.
-Nächster Check: tatsächliche V4-Tippbelege und neue E-Sport-Terminbelege
-nach regulären Läufen; reservierte Vergleiche nicht vorzeitig öffnen.
-Keine zusätzlichen Sportabrufe oder Backups. [Voriger Bericht zu RisikoBet,
-Fußball und NHL](docs/audits/2026-12-28-wettfinder-30-tage-nhl.md).
+Lokal 44 Testdateien je Preisvertrag, 1.190 bestanden und zwei Skips je Lauf.
+Release nur nach grüner CI, isolierter Prüfung und Fast-Forward. Nächster
+Nachweis: `automatic_new` beim ersten regulären Signal, danach Ergebnis im
+Archiv prüfen. Keine rückwirkende Wertung von Borneo–Madura. Die Messungen
+zu V4, E-Sport und NHL bleiben getrennt, Tennis (403) auf Nutzerwunsch offen.
 
 ### Vorheriger Stand #246
 

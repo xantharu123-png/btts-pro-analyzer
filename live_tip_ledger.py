@@ -187,7 +187,7 @@ def _nested(item, *keys):
     return item
 
 
-def _resolve(row, status, final, timeline):
+def _resolve(row, status, final, timeline, *, automatic=False):
     """(verdict, next scorer, effective minute); None means insufficient evidence."""
     if status in VOID:
         return "void", None, None
@@ -199,7 +199,7 @@ def _resolve(row, status, final, timeline):
     # absolute outcomes the independently verified regulation result decides;
     # relative outcomes and historical receipts still require their baseline.
     if (any(f < b for f, b in zip(final, baseline))
-            and (market in TIMELINE_MARKETS or row["policy_version"] not in COMPARISON_POLICIES)):
+            and (market in TIMELINE_MARKETS or not automatic and row["policy_version"] not in COMPARISON_POLICIES)):
         return None
     scorer, goal_minute = None, None
     if market not in TIMELINE_MARKETS:
