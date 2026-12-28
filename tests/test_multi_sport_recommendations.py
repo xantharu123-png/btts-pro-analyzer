@@ -131,6 +131,7 @@ def test_basketball_model_rejects_stale_or_mistyped_lines():
     assert any("Ligabereich" in blocker for blocker in mistyped.blockers)
 
 
+@pytest.mark.price_policy("gate")
 def test_price_gate_rejects_short_quote_and_accepts_only_sufficient_value():
     candidate = replace(
         basketball_total_candidate(_basketball_game(), 225.5),

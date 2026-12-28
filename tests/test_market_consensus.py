@@ -1,6 +1,8 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 import market_consensus
 from market_consensus import (
     MIN_REFERENCE_BOOKMAKERS,
@@ -299,6 +301,7 @@ def test_serialized_execution_offer_cannot_be_replaced_by_synthetic_q25():
     assert MarketConsensus.from_dict(tampered) is None
 
 
+@pytest.mark.price_policy("gate")
 def test_price_status_requires_fresh_multi_book_consensus_and_minimum_buffer():
     now = datetime(2030, 1, 1, 10, 0, tzinfo=UTC)
     quote = next(
@@ -387,6 +390,7 @@ def test_price_status_requires_fresh_multi_book_consensus_and_minimum_buffer():
     assert reference_price_status(thin, 1.80, now=now).code == "THIN"
 
 
+@pytest.mark.price_policy("gate")
 def test_normal_wettfinder_requires_provider_execution_proof_and_exact_binding():
     now = datetime(2030, 1, 1, 10, 0, tzinfo=UTC)
     candidate = _candidate()
@@ -421,6 +425,7 @@ def test_normal_wettfinder_requires_provider_execution_proof_and_exact_binding()
     ).code == "UNAVAILABLE"
 
 
+@pytest.mark.price_policy("gate")
 def test_normal_wettfinder_keeps_legacy_quote_readable_but_not_actionable():
     now = datetime(2030, 1, 1, 10, 0, tzinfo=UTC)
     candidate = _candidate()
@@ -452,6 +457,7 @@ def test_normal_wettfinder_keeps_legacy_quote_readable_but_not_actionable():
     ).code == "UNAVAILABLE"
 
 
+@pytest.mark.price_policy("gate")
 def test_normal_wettfinder_rejects_name_only_bookmaker_consensus():
     now = datetime(2030, 1, 1, 10, 0, tzinfo=UTC)
     candidate = _candidate()
@@ -517,6 +523,7 @@ def test_15k_freshness_boundaries_are_35_minute_fetch_and_45_minute_points():
     assert not fetch_boundary.is_fresh(now + timedelta(seconds=1))
 
 
+@pytest.mark.price_policy("gate")
 def test_newest_aggregate_clock_cannot_hide_one_expired_15k_offer():
     now = datetime(2030, 1, 1, 10, 0, tzinfo=UTC)
     quote = parse_fixture_consensus(
@@ -535,6 +542,7 @@ def test_newest_aggregate_clock_cannot_hide_one_expired_15k_offer():
     assert reference_price_status(tampered, 1.85, now=now).code == "STALE"
 
 
+@pytest.mark.price_policy("gate")
 def test_shared_consensus_drops_one_stale_point_but_keeps_three_fresh_books():
     now = datetime(2030, 1, 1, 10, 0, tzinfo=UTC)
     stale = _payload(
@@ -576,6 +584,7 @@ def test_shared_consensus_drops_one_stale_point_but_keeps_three_fresh_books():
     assert status.bookmaker == "Fresh B"
 
 
+@pytest.mark.price_policy("gate")
 def test_price_status_never_publishes_an_extreme_short_price() -> None:
     now = datetime(2030, 1, 1, 10, 0, tzinfo=UTC)
     short = next(
@@ -875,6 +884,7 @@ def test_tennis_name_order_still_rejects_duplicate_odds_event_ids(monkeypatch):
     assert quotes == {} and errors == []
 
 
+@pytest.mark.price_policy("gate")
 def test_football_consensus_excludes_individually_stale_bookmaker_points():
     now = datetime(2030, 1, 3, 10, 0, tzinfo=UTC)
     entries = [
@@ -900,6 +910,7 @@ def test_football_consensus_excludes_individually_stale_bookmaker_points():
     assert reference_price_status(quote, 1.80, now=now).code == "THIN"
 
 
+@pytest.mark.price_policy("gate")
 def test_tennis_consensus_excludes_individually_stale_bookmaker_points():
     now = datetime(2030, 1, 3, 10, 0, tzinfo=UTC)
     candidate = {

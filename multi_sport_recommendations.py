@@ -1040,7 +1040,8 @@ def evaluate_candidate_price(
     if metrics.kelly_fraction <= 0:
         reasons.append("Das risikoadjustierte Kelly-Ergebnis ist nicht positiv.")
     from market_consensus import floor_only_pricing
-    if floor_only_pricing():
+    floor = floor_only_pricing()
+    if floor:
         # Owner decision 23.10.2026: the only price rule is the 1.20 floor; the
         # value margin and Kelly never block a released tip.
         reasons = []
@@ -1060,7 +1061,7 @@ def evaluate_candidate_price(
         else "NO_BET"
     )
     stake_fraction = (
-        (max(0.0, metrics.kelly_fraction) if floor_only_pricing() else metrics.kelly_fraction)
+        (max(0.0, metrics.kelly_fraction) if floor else metrics.kelly_fraction)
         if status == "BET" else 0.0
     )
     return PriceDecision(
@@ -1072,6 +1073,8 @@ def evaluate_candidate_price(
         stake_amount=round(balance * stake_fraction, 2),
         reasons=(
             (
+                "Preisgrenze erfüllt. Das ist keine Aussage über Gewinn oder Einsatz."
+                if floor else
                 "Alle Modell-, Evidenz-, Preis-, Risiko-EV- und "
                 "Einsatz-Gates bestanden.",
             )

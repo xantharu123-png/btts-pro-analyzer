@@ -44,6 +44,7 @@ def test_median_shin_probability_of_the_selected_side_and_double_chance_sum():
     assert no_vig_market_probability(_quote(partitions=False)) is None
 
 
+@pytest.mark.price_policy("gate")
 def test_edge_cap_prefers_the_no_vig_probability_and_falls_back_to_the_consensus_proxy(monkeypatch):
     monkeypatch.setenv(EDGE_CAP_FLAG, "8")
     quote = _quote()

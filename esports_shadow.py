@@ -123,6 +123,12 @@ CREATE TABLE IF NOT EXISTS esports_shadow_announced_kickoffs (
     provider_scheduled_at TEXT NOT NULL
 )
 """
+_CLOCK_RECEIPT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS esports_shadow_clock_receipts (
+    match_id INTEGER PRIMARY KEY, observed_at TEXT NOT NULL,
+    old_plan TEXT, new_plan TEXT, actual_start TEXT, actual_end TEXT,
+    source TEXT NOT NULL CHECK (source IN ('terminal', 'revision', 'upcoming'))
+)"""
 _NOT_SUPERSEDED = """NOT EXISTS (
     SELECT 1 FROM esports_shadow_fixture_invalidations i
     WHERE i.match_id = esports_shadow_predictions.match_id
@@ -211,6 +217,48 @@ def _fixture_revision_reason(frozen, observed, *, settlement=False):
     return None
 
 
+def _clock_receipt(db, mid, stamp, old, new, source, actual=None):
+    def iso(value):
+        parsed = _aware_start(value)
+        return parsed.isoformat() if parsed is not None else None
+
+    db.execute(_CLOCK_RECEIPT_SCHEMA)
+    db.execute("INSERT INTO esports_shadow_clock_receipts VALUES (?,?,?,?,?,?,?)",
+               (mid, stamp.isoformat(), iso(old), iso(new), iso((actual or {}).get("begin_at")),
+                iso((actual or {}).get("end_at")), source))
+
+
+def _verified_delay(row, result, observed_at):
+    """All original clocks are upper bounds on publication, never move them forward."""
+    planned = _aware_start(row['scheduled_at'])
+    new = _aware_start(result.get('scheduled_at'))
+    begin = _aware_start(result.get('begin_at'))
+    finish = _aware_start(result.get('end_at'))
+    logged = _aware_start(row['logged_at'])
+    return (type(result.get("match_id")) is int and result["match_id"] == row["match_id"]
+            and type(result.get("series_type")) is int and result["series_type"] == row["series_type"]
+            and result.get("termination") == "normal" and row["status"] == "upcoming"
+            and all((planned, new, begin, finish, logged))
+            and logged < planned <= begin < finish <= observed_at and new < finish)
+
+
+def _consistent_terminal(row, result, observed_at):
+    """Reject contradictory evidence, even when the announced time never changed."""
+    if "match_id" in result and (type(result["match_id"]) is not int
+                                 or result["match_id"] != row["match_id"]):
+        return False
+    start = _aware_start(result.get("begin_at"))
+    finish = _aware_start(result.get("end_at"))
+    planned = _aware_start(row["scheduled_at"])
+    if result.get("begin_at") is not None and not start:
+        return False
+    if result.get("end_at") is not None and not finish:
+        return False
+    if start and (not planned or start < planned or start >= observed_at):
+        return False
+    return not finish or (planned is not None and (start or planned) < finish <= observed_at)
+
+
 def _record_fixture_invalidation(connection, match_id, observed_at, reason):
     changed = connection.execute(
         'INSERT OR IGNORE INTO esports_shadow_fixture_invalidations '
@@ -227,7 +275,9 @@ def _check_existing_fixture(connection, match, match_id, observed_at):
     if existing is None:
         return False
     if not existing['settled'] and (reason := _fixture_revision_reason(existing, match)):
-        _record_fixture_invalidation(connection, match_id, observed_at, reason)
+        if _record_fixture_invalidation(connection, match_id, observed_at, reason):
+            _clock_receipt(connection, match_id, observed_at, existing['scheduled_at'],
+                           match.get('begin_at'), "upcoming")
     return True
 
 
@@ -454,7 +504,7 @@ class EsportsShadowLog:
             ).fetchone()[0]
             rows = connection.execute(
                 f"""
-                SELECT match_id, selected_team_id, series_type, score1, score2,
+                SELECT match_id, selected_team_id, series_type, score1, score2, status, scheduled_at,
                        team1_id, team2_id, logged_at, last_checked_at,
                        check_attempts, (SELECT k.provider_scheduled_at FROM esports_shadow_announced_kickoffs k
                            WHERE k.match_id=esports_shadow_predictions.match_id) AS provider_scheduled_at
@@ -485,12 +535,15 @@ class EsportsShadowLog:
                     result = {}
                 winner_id = result.get("winner_team_id")
                 termination = str(result.get("termination") or "").strip().casefold()
-                if termination in {'normal', 'cancelled', 'forfeit'} and (
-                    reason := _fixture_revision_reason(row, result, settlement=True)
-                ):
+                reason = _fixture_revision_reason(row, result, settlement=True)
+                delay = reason == 'kickoff' and _verified_delay(row, result, observed_at)
+                if termination in {'normal', 'cancelled', 'forfeit'} and reason and not delay:
+                    marked = _record_fixture_invalidation(connection, row['match_id'], observed_at, reason)
+                    if marked:
+                        _clock_receipt(connection, row["match_id"], observed_at, row["provider_scheduled_at"],
+                                       result.get("scheduled_at"), "revision", result)
                     self.settlement_diagnostics['superseded'] = (
-                        self.settlement_diagnostics.get('superseded', 0)
-                        + _record_fixture_invalidation(connection, row['match_id'], observed_at, reason))
+                        self.settlement_diagnostics.get('superseded', 0) + marked)
                     connection.commit()
                     continue
                 result_team1_id = result.get("team1_id")
@@ -498,7 +551,8 @@ class EsportsShadowLog:
                 frozen_team1_id = row["team1_id"]
                 frozen_team2_id = row["team2_id"]
                 valid_identity = (
-                    isinstance(frozen_team1_id, int)
+                    _consistent_terminal(row, result, observed_at)
+                    and isinstance(frozen_team1_id, int)
                     and not isinstance(frozen_team1_id, bool)
                     and frozen_team1_id > 0
                     and isinstance(frozen_team2_id, int)
@@ -613,6 +667,9 @@ class EsportsShadowLog:
                     ),
                 )
                 settled += cursor.rowcount
+                if delay and cursor.rowcount:
+                    _clock_receipt(connection, row["match_id"], observed_at, row["provider_scheduled_at"],
+                                   result["scheduled_at"], "terminal", result)
                 # End this row's atomic write before the next network request.
                 connection.commit()
         return settled

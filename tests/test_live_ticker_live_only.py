@@ -65,7 +65,7 @@ def test_uefa_can_publish_from_verified_live_data_without_any_prior_or_http(monk
     candidate, row, _ = best
     assert not candidate.model_ready
     assert "Prematch" not in candidate.model_name
-    assert row["model_version"] == "live-restspiel-recent-phase-v3"
+    assert row["model_version"] == "live-restspiel-league-phase-v4"
     assert "Letzte 5 Spielminuten" in row["live_comparison"]["reason"]
     assert "0,98 zu 0,02" in row["live_comparison"]["reason"]
 
@@ -99,7 +99,7 @@ def test_study_uses_exact_current_detail_without_replacing_published_choice(monk
     assert len(recorded) == 1 and recorded[0]['pairs'] == matches
     assert recorded[0]['fixture_id'] == game.id and recorded[0]['snapshot_at'] == now
     assert ordinary['model_version'] == 'live-restspiel-xg-neutral-split-v1'
-    assert best[1]['model_version'] == 'live-restspiel-recent-phase-v3'
+    assert best[1]['model_version'] == 'live-restspiel-league-phase-v4'
     for current, active in ((False, True), (True, False)):
         feed.current_detail = lambda *a: nullcontext(current)
         app._record_ticker_pressure_study(feed, game, ordinary, ({'earlier': True},), received_at=now, now=now,

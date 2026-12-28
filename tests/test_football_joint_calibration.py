@@ -132,7 +132,8 @@ def test_current_release_requires_matching_candidate_and_validation_versions(mon
     monkeypatch.setattr(engine,'candidate_is_forecast_credible',lambda c:True)
     monkeypatch.setattr(engine,'_credible_statistical_release_validation',lambda v:True)
     c=SimpleNamespace(validation=SimpleNamespace(prediction_version=None), prediction_version=None,
-        model_scope=engine.MODEL_SCOPE_SAME_COMPETITION,context={'passed':True,'release_context_complete':True,'release_eligible':True})
+        model_scope=engine.MODEL_SCOPE_SAME_COMPETITION,context={'passed':True,'release_context_complete':True,
+        'release_eligible':True, 'release_eligible_without_lineups':True})
     assert not engine.candidate_is_wettfinder_release_credible(c)
     c.prediction_version=engine.CHALLENGE_PREDICTION_VERSION
     assert not engine.candidate_is_wettfinder_release_credible(c)
@@ -161,7 +162,8 @@ def test_original_v2_closed_schema_and_v1_transport(monkeypatch,tmp_path):
 def test_persisted_unversioned_football_row_cannot_release():
     from ev_signal_sources import _football_recommendation_release_eligible
     from wettfinder_automation import _football_record_release_eligible as _football_row_release_eligible
-    row={'context':{'release_context_complete':True,'release_eligible':True},'model_scope':'same_competition',
+    row={'context':{'release_context_complete':True,'release_eligible':True, 'passed':True,
+         'release_eligible_without_lineups':True},'model_scope':'same_competition',
          'context_stale':False,'statistical_release_passed':True,'paired_loss_mean':.05,
          'paired_loss_hac_standard_error':.005,'paired_loss_lower_confidence_bound':.04,
          'paired_loss_p_value':.00001,'fdr_q_value':.0009,'tested_hypotheses':len(engine.MARKET_SPECS)}

@@ -2633,6 +2633,8 @@ def test_runner_reuses_persisted_models_and_skips_not_due_football(tmp_path):
     }
     assert first["sources"]["football"]["price_status_counts"] == {}
     assert first["sources"]["football"]["price_checked_count"] == 0
+    assert first["sources"]["tennis"]["status"] == "reused_persisted_model"
+    assert first["sources"]["esports"]["status"] == "no_eligible_forecasts"
     assert second["sources"]["football"]["due_reason"] == "daily_discovery_current"
     assert load_state(state_path)["generated_at"] == second["generated_at"]
 
@@ -2658,6 +2660,7 @@ def test_runner_never_publishes_candidate_from_degraded_football_scan(tmp_path):
     assert document["football"]["status"] == "degraded"
     assert document["football"]["operational_error_count"] == 1
     assert document["sources"]["football"]["candidate_count"] == 1
+    assert document["sources"]["tennis"]["status"] == "no_eligible_forecasts"
     assert document["sources"]["football"]["price_checked_count"] == 0
     assert document["candidates"] == []
     assert [row["sport"] for row in document["model_candidates"]] == ["Fußball"]

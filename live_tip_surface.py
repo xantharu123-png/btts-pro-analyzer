@@ -5,7 +5,7 @@ import sqlite3
 from football_recommendations import LIVE_MAX_AGE_SECONDS
 from live_tip_ledger import (
     COMPARISON_POLICY_VERSION,
-    LIVE_PHASE_COMPARISON_POLICY_VERSION,
+    PHASE_POLICIES,
     live_only_comparison_policy,
 )
 
@@ -92,7 +92,7 @@ def live_snapshot_fields(candidate, row, *, red):
     if policy is not None and (red or "live_comparison" not in row):
         return None
     fields = (_red_fields if red else _ordinary_fields)(candidate, row)
-    if policy == LIVE_PHASE_COMPARISON_POLICY_VERSION and fields is not None:
+    if policy in PHASE_POLICIES and fields is not None:
         key = (fields["market"], fields["side"])
         if canonical_live_market(*key) != key:
             return None

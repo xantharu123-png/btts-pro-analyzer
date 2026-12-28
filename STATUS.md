@@ -4,24 +4,23 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 28.12.2026 – codex/nhl-vergleich-20261228
+## Stand: 28.12.2026 – codex/gesamt-audit-20261228
 
-[Marktvergleich & NHL-Prüfung](docs/audits/2026-12-28-wettfinder-30-tage-nhl.md)
-auf Basis df7ba7e (#246). RisikoBet trennt Basismärkte und Risiko-Szenarien
-nach der gemeinsamen Eignungsprüfung. Keine einfachen Märkte im Topbereich.
-Getrennte Seiten, gleiche Mobilansicht. Keine Modell- oder Preisänderung.
+[Reparaturen und Rücktest](docs/audits/2026-12-28-umsetzung-gesamt-audit.md)
+nach dem [Gesamtaudit](docs/audits/2026-12-28-gesamt-audit.md), Basis #247
+(`75cf32c`). E-Sport: Terminbelege und eigene Kategorie für 71 überholte
+Hauptkarten. Live: V4 mit Ligareferenz und Zeitreserve nur im geprüften Bereich,
+neue Ledgerkennung. Preistext, leere Modellquellen, Kombi-Vollständigkeit und
+Preisvertrags-Tests getrennt. 3.349 Tests je Preisvertrag (125 Dateien), ein
+Skip, 32 Untertests. Release erst nach grüner CI und isolierter Prüfung.
 
-Fußball: 12 als Haupttipp 14/14, insgesamt 71/94; Gast unter 1,5 als
-Haupttipp 48/60, insgesamt 213/324. Beide würden bei pauschalem Austausch
-je vier Treffer verlieren. Wiederholbar: `python -m scripts.market_followup`
-(Argumente im Bericht). Handball-Linien 32 Paare aus einer Woche; Volleyball
-ab 23.12. 18/23. NHL: 208 spätere Spiele, kein stabiler Modellvorteil;
-`python -m scripts.nhl_offline_review` bleibt offline.
-
-Lokal 664 Tests je Preisregel und Ruff grün. Release nur nach grüner CI
-und isolierter VPS-Prüfung. Keine Extrascans oder Backups. Offen bleiben
-die regulären Handball-, Volleyball- und NHL-Messungen inklusive eigener
-Preispaare des neuen Außenseiterprofils; separate Studien nicht öffnen.
+Keine sonstige Modellumstellung: Basketball und Gasttore unklar, E-Sport
+schlägt den 50:50-Vergleich nicht, NHL erst zwei vergleichbare Tage.
+Tennis am 28.12. 00:05 MEZ fehlgeschlagen (403); auf Nutzerwunsch offen.
+Nächster Check: tatsächliche V4-Tippbelege und neue E-Sport-Terminbelege
+nach regulären Läufen; reservierte Vergleiche nicht vorzeitig öffnen.
+Keine zusätzlichen Sportabrufe oder Backups. [Voriger Bericht zu RisikoBet,
+Fußball und NHL](docs/audits/2026-12-28-wettfinder-30-tage-nhl.md).
 
 ### Vorheriger Stand #246
 

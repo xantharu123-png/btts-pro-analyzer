@@ -3142,7 +3142,8 @@ def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode, recent_
     from live_football_source import confirmed_live_dismissals
     from live_football_board import live_percent, native_stat_pairs
     from live_market_comparison import (
-        LIVE_ONLY_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION,
+        LIVE_ONLY_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION, LIVE_ANCHOR_MODEL_VERSION,
+        anchor_scope, compare_public_anchor,
         compare_live_markets, compare_recent_phase_markets, display_market,
     )
     from live_tip_surface import live_snapshot_fields
@@ -3173,6 +3174,7 @@ def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode, recent_
             or any(type(model_identity[k]) is not type(v) or model_identity[k] != v for k, v in native.items())):
         return None, "Live-Stand nicht eindeutig"
     recent_model = ordinary["model_version"] == LIVE_ONLY_MODEL_VERSION
+    output_version = ordinary["model_version"]
     if recent_model:
         if phase["short"] == "HT":
             return None, "Halbzeit – kein neuer Live-Trend"
@@ -3183,7 +3185,12 @@ def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode, recent_
                 "collecting": "Live-Verlauf wird gesammelt",
                 "missing_stats": "Live-Statistik unvollständig",
             }.get(phase_status, "Live-Daten passen nicht zusammen")
-        choices = compare_recent_phase_markets(ordinary, recent_window)
+        if anchor_scope(fixture):
+            output_version = LIVE_ANCHOR_MODEL_VERSION
+            choices = compare_public_anchor(ordinary, recent_window, league=fixture["league"]["id"])
+        else:
+            output_version = LIVE_PHASE_MODEL_VERSION
+            choices = compare_recent_phase_markets(ordinary, recent_window)
         if choices is None:
             return None, "Live-Daten passen nicht zusammen"
     else:
@@ -3228,7 +3235,7 @@ def _assess_live_fixture(fixture, ordinary, dismissal, *, age, freemode, recent_
         reason = (f"{situation}. Torchancen (xG): {num(basis['home_xg'], 2)} zu {num(basis['away_xg'], 2)}.{shot_note} "
                   f"Bei gleichem Stand und gleicher Restzeit: {live_percent(pick.reference * 100)} ohne Live-Signale, "
                   f"jetzt {live_percent(pick.probability * 100)}.")
-    item = dict(ordinary, model_version=LIVE_PHASE_MODEL_VERSION if recent_model else ordinary["model_version"],
+    item = dict(ordinary, model_version=output_version,
                 live_comparison={"market": pick.market, "side": pick.side, "label": pick.label,
                                             "market_label": market_label, "reason": reason, "lift": pick.lift})
     candidate = live_football_candidate(item, market=market_label, selection=pick.label,
@@ -3285,7 +3292,7 @@ def _live_status(state):
 
 def _render_live_football(analyzer, *, viewer_active):
     from live_football_board import fresh_age, games_in_start_order, render_board
-    from live_market_comparison import LIVE_ONLY_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION
+    from live_market_comparison import LIVE_ANCHOR_MODEL_VERSION, LIVE_ONLY_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION
     from live_recent_pressure import assess_recent_pressure
     config = load_app_config(st)
     if not config.api_football_key:
@@ -3362,7 +3369,8 @@ def _render_live_football(analyzer, *, viewer_active):
         candidate, item, red = pair
         if not viewer_active():
             return False
-        snapshot_at = (view.rows[game.id]["pressure_received_at"] if item["model_version"] == LIVE_PHASE_MODEL_VERSION
+        snapshot_at = (view.rows[game.id]["pressure_received_at"]
+                       if item["model_version"] in (LIVE_PHASE_MODEL_VERSION, LIVE_ANCHOR_MODEL_VERSION)
                        else game.detailed_at)
         with feed.current_detail(game.id, game.detailed_at, game.fixture) as current:
             publish_time = datetime.now(timezone.utc)

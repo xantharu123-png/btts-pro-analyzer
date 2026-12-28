@@ -175,6 +175,9 @@ def test_upcoming_and_result_preserve_only_explicit_provider_schedule(monkeypatc
 
     assert settled.get('scheduled_at') == expected
     assert settled['series_type'] == 3
+    assert settled['match_id'] == 7
+    assert settled['begin_at'] == '2026-12-01T11:15:00+00:00'
+    assert settled['end_at'] is None
 
 
 def test_verified_finished_forfeit_is_a_void_not_a_played_result(monkeypatch):

@@ -18,8 +18,10 @@ POLICY_VERSION = "first-displayed-fixture-market-side-regulation-v1"
 COMPARISON_POLICY_VERSION = "first-displayed-live-market-uplift-regulation-v1"
 LIVE_ONLY_COMPARISON_POLICY_VERSION = "first-displayed-live-market-xg-neutral-split-regulation-v1"
 LIVE_PHASE_COMPARISON_POLICY_VERSION = "first-displayed-live-market-recent-phase-regulation-v3"
+LIVE_ANCHOR_POLICY_VERSION = "first-displayed-live-market-league-phase-regulation-v4"
+PHASE_POLICIES = frozenset({LIVE_PHASE_COMPARISON_POLICY_VERSION, LIVE_ANCHOR_POLICY_VERSION})
 LIVE_ONLY_COMPARISON_POLICIES = frozenset({
-    LIVE_ONLY_COMPARISON_POLICY_VERSION, LIVE_PHASE_COMPARISON_POLICY_VERSION,
+    LIVE_ONLY_COMPARISON_POLICY_VERSION, *PHASE_POLICIES,
 })
 COMPARISON_POLICIES = LIVE_ONLY_COMPARISON_POLICIES | {COMPARISON_POLICY_VERSION}
 MAX_SNAPSHOT_AGE_SECONDS = 120
@@ -64,14 +66,18 @@ def _id(value):
 
 def live_only_comparison_policy(model_version):
     """Bind public live-only versions exactly; never admit research or near matches."""
-    from live_market_comparison import LIVE_ONLY_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION, LIVE_PRESSURE_MODEL_VERSION
+    from live_market_comparison import (
+        LIVE_ANCHOR_MODEL_VERSION, LIVE_ONLY_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION, LIVE_PRESSURE_MODEL_VERSION,
+    )
 
     if model_version == LIVE_ONLY_MODEL_VERSION:
         return LIVE_ONLY_COMPARISON_POLICY_VERSION
     if model_version == LIVE_PHASE_MODEL_VERSION:
         return LIVE_PHASE_COMPARISON_POLICY_VERSION
+    if model_version == LIVE_ANCHOR_MODEL_VERSION:
+        return LIVE_ANCHOR_POLICY_VERSION
     if isinstance(model_version, str) and model_version.strip().casefold().startswith(
-        (LIVE_ONLY_MODEL_VERSION, LIVE_PRESSURE_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION)
+        (LIVE_ONLY_MODEL_VERSION, LIVE_PRESSURE_MODEL_VERSION, LIVE_PHASE_MODEL_VERSION, LIVE_ANCHOR_MODEL_VERSION)
     ):
         raise ValueError("Live-only model version is not public")
     return None
@@ -111,7 +117,7 @@ def record_displayed_live_tip(*, fixture_id, market, side, minute, phase, extra,
             raise ValueError("Unknown or closed live comparison outcome")
     elif policy_version != POLICY_VERSION or not legacy:
         raise ValueError("Unknown live selection policy or outcome")
-    canonical = policy_version == LIVE_PHASE_COMPARISON_POLICY_VERSION
+    canonical = policy_version in PHASE_POLICIES
     if canonical and canonical_live_market(market, side) != (market, side):
         raise ValueError("Live phase outcome must use its canonical market")
 
