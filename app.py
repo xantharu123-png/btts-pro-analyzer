@@ -454,6 +454,20 @@ _WETTFINDER_RISK_ROW_EXTRA = """
             box-shadow: inset 4px 0 0 #16784b;
         }
 
+        .st-key-wettfinder_v2_additional .wf-rb-row[data-nhl-profile] {
+            padding: 0.75rem 0.85rem;
+            border-radius: 8px;
+            box-sizing: border-box;
+            background: #e9f5fc;
+            box-shadow: inset 4px 0 0 #1476a2;
+            overflow-wrap: anywhere;
+        }
+
+        .st-key-wettfinder_v2_additional .wf-rb-row[data-nhl-profile] .rb-row-meta {
+            color: #115979;
+            font-weight: 700;
+        }
+
         .st-key-wettfinder_v2_additional .wf-rb-row[data-football-80="true"][data-confidence="strong"] .rb-row-probabilities strong,
         .st-key-wettfinder_v2_additional .wf-rb-row[data-confidence="strong"] .rb-row-probabilities strong {
             background-color: #154d39;
@@ -4970,6 +4984,12 @@ def _render_wettfinder_game(group, row_by_key, featured_keys, *, compound_record
     display_lead = group.visible_lead if group.lead is not None else first
     with st.container(key=f'wettfinder_game_row_{suffix}'):
         render_market(first, event_lead=group.visible_lead is not None and first.key == group.visible_lead.key)
+        # Keep the original lead and filtered order; show each profile market exactly once.
+        if first.fixture_source == "NHL":
+            for card in alternatives:
+                if card.nhl_underdog:
+                    render_market(card)
+            alternatives = [card for card in alternatives if not card.nhl_underdog]
         if alternatives:
             drawer = 'Modellalternativen' if first.sport == 'Volleyball' else 'Weitere Tipps'
             if first.fixture_source == "NHL" and any(

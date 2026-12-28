@@ -18,6 +18,154 @@ def rows(monkeypatch):
     return team_sport_forecast_rows(batch, now=NOW, target_date=TARGET)
 
 
+def _dog_history(tmp_path, *, away=True, close=4, count=5):
+    from scanners.completed_history import CompletedHistoryStore
+
+    clock = NOW - timedelta(hours=1)
+    store = CompletedHistoryStore(tmp_path / "sports_completed_history.db", clock=lambda: clock)
+    past = []
+    for i in range(count):
+        # Newest first. Include a shootout loss and swap home ice on alternate days.
+        d, f = (2, 3) if i < close else (1, 4)
+        h, a = (f, d) if away else (d, f)
+        row = final("SO" if i == 0 else "REG", h, a)
+        game = str(2026020090 - i)
+        row.update(event_id=game, provider_event_id=game, game_type=2, season="20262027",
+                   start_time=(NOW - timedelta(days=i+1)).isoformat())
+        if i % 2:
+            for attr in ("team", "team_id", "score"):
+                k, v = "home_" + attr, "away_" + attr
+                row[k], row[v] = row[v], row[k]
+            row["winner_side"] = "away" if h > a else "home"
+        past.append(row)
+    store.record("NHL", "history", past)
+    return past
+
+
+@pytest.mark.parametrize("home_win", [.55, .45, .60, .40, .50, .72])
+def test_nhl_profile_has_strict_boundaries_and_correct_team(tmp_path, rows, home_win):
+    from dataclasses import replace
+    import nhl_market_review as study
+
+    m = replace(nhl.models(rows, NOW)[0], home_win=home_win, home_goals=3.1, away_goals=2.8)
+    _dog_history(tmp_path, away=home_win > .5)
+    form = study.underdog_forms(tmp_path, [m]).get(m)
+    keys = {line.key for line in m.markets() if study.profile_line(m, line, form)}
+    if home_win == .55:
+        assert keys == {"handicap:-1.5", "away:1.5"}
+    elif home_win == .45:
+        assert keys == {"handicap:+1.5", "home:1.5"}
+    else:
+        assert not keys
+
+
+def test_nhl_profile_only_past_five_both_teams_and_latest_known_revision(tmp_path, rows):
+    from dataclasses import replace
+    from scanners.completed_history import CompletedHistoryStore
+    import nhl_market_review as study
+
+    m = replace(nhl.models(rows, NOW)[0], home_win=.55)
+    assert not study.underdog_forms(tmp_path, [m])
+    past = _dog_history(tmp_path, close=3, count=6)
+    later = replace(m, modeled=NOW+timedelta(minutes=2))
+    store = CompletedHistoryStore(tmp_path / "sports_completed_history.db",
+                                  clock=lambda: NOW+timedelta(minutes=1))
+    store.record("NHL", "correction", [dict(past[4], home_score=3, away_score=2)])
+    assert study.underdog_forms(tmp_path, [later, m]) == {m: 3, later: 4}
+    last = replace(m, modeled=NOW+timedelta(minutes=4))
+    store = CompletedHistoryStore(tmp_path / "sports_completed_history.db",
+                                  clock=lambda: NOW+timedelta(minutes=3))
+    store.record("NHL", "changed", [dict(r, home_team_id="98", home_team="NEW")
+                                     for r in (past[0], past[2])])
+    assert last not in study.underdog_forms(tmp_path, [last])
+
+
+@pytest.mark.parametrize("bad", [
+    {"season": "20252026"}, {"last_period_type": "OT"}, {"game_type": 3},
+    {"status": "retracted", "retraction_reason": "score withdrawn"}, {"home_team_id": "8"},
+])
+def test_nhl_profile_needs_five_valid_distinct_games(tmp_path, rows, bad):
+    from dataclasses import replace
+    from scanners.completed_history import CompletedHistoryStore
+    import nhl_market_review as study
+
+    m = replace(nhl.models(rows, NOW)[0], home_win=.55)
+    past = _dog_history(tmp_path)
+    assert study.underdog_forms(tmp_path, [m]) == {m: 4}
+    store = CompletedHistoryStore(tmp_path / "sports_completed_history.db",
+                                  clock=lambda: NOW-timedelta(minutes=5))
+    store.record("NHL", "update", [dict(past[-1], **bad)])
+    assert not study.underdog_forms(tmp_path, [m])
+
+
+@pytest.mark.price_policy("floor")
+def test_nhl_profile_is_visible_once_and_respects_single_market_floor(tmp_path, rows, monkeypatch):
+    from dataclasses import replace
+    from ev_signal_sources import ModelSignal
+    import ev_signal_sources
+    import test_handball_wettfinder_ui as viewer
+    import nhl_market_review as study
+
+    m = replace(nhl.models(rows, NOW)[0], home_win=.55, home_goals=3.1, away_goals=2.8)
+    monkeypatch.setattr(nhl, "models", lambda *args: (m,))
+    monkeypatch.setattr(ev_signal_sources, "AUTOMATED_WETTFINDER_PATH", tmp_path / "daily.json")
+    signals = [ModelSignal(event_label=row["event"],
+               **{k: v for k, v in row.items() if k in ModelSignal.__dataclass_fields__}) for row in rows]
+    before = viewer._render(monkeypatch, (), normal=signals, instant=NOW)
+    assert 'data-nhl-profile' not in before.html
+    _dog_history(tmp_path)
+    page = viewer._render(monkeypatch, (), normal=signals, instant=NOW)
+    marked = [(html, ctx) for html, _, ctx in page.ui.markdown_calls if 'data-nhl-profile' in html]
+    assert len(marked) == 2
+    assert page.receipts == before.receipts and page.bookmarks == before.bookmarks
+    assert any('2,80 erwartete Tore' in html and 'Über 1,5' in html for html, _ in marked)
+    for html, context in marked:
+        assert 'Außenseiterprofil' in html and '4 von 5' in html and 'Canadiens' in html
+        assert 'data-confidence' not in html and 'data-event-lead' not in html
+        assert not any(k == 'expander' for k, _ in context)
+    assert page.html.count('Über 1,5 Tore') == before.html.count('Über 1,5 Tore')
+    assert page.html.count('data-key="nhl:') == before.html.count('data-key="nhl:')
+    study.capture(tmp_path, [m], NOW)
+    books = panel()
+    books[0]["bets"].append(dict(id=11, name="Total - Away", values=[
+        dict(value="Over 1.5", odd="1.19"), dict(value="Under 1.5", odd="3.00")]))
+    assert study.observe(tmp_path, m, 52, books, NOW)
+    after = viewer._render(monkeypatch, (), normal=signals, instant=NOW)
+    assert after.html.count('data-nhl-profile') == 1
+    assert 'Canadiens: Über 1,5 Tore' not in after.html
+    assert 'Canadiens +1,5' in after.html
+
+
+@pytest.mark.parametrize("count,close,bucket", [(5, 4, "matched"), (5, 5, "matched"),
+                                               (5, 3, "other"), (4, 4, "unknown")])
+def test_nhl_profile_paired_return_uses_frozen_profile_and_first_book(tmp_path, rows, count, close, bucket):
+    from dataclasses import replace
+    from scanners.completed_history import CompletedHistoryStore
+    import nhl_market_review as study
+
+    t = NOW.replace(month=12, day=28, hour=10)
+    m = replace(nhl.models(rows, NOW)[0], home_win=.55, home_goals=3.1, away_goals=2.8,
+                modeled=t, start=t+timedelta(hours=5))
+    _dog_history(tmp_path, close=close, count=count)
+    study.capture(tmp_path, [m], t)
+    books = panel()
+    books[0]["bets"].append(dict(id=11, name="Total - Away", values=[
+        dict(value="Over 1.5", odd="1.19"), dict(value="Under 1.5", odd="3.00")]))
+    assert study.observe(tmp_path, m, 52, books, t)
+    books[0]["bets"][-1]["values"][0]["odd"] = "1.50"
+    assert study.observe(tmp_path, m, 52, books, t+timedelta(hours=1))
+    end = m.start + timedelta(hours=4)
+    assert not study.report(tmp_path, t)["underdog_profile"]["matched"]
+    store = CompletedHistoryStore(tmp_path / "sports_completed_history.db", clock=lambda: end)
+    store.record("NHL", "result", [dict(final("REG", 2, 4), start_time=m.start.isoformat())])
+    prof = study.report(tmp_path, end)["underdog_profile"]
+    line = prof[bucket]["other:+1.5"]
+    assert line["paired"] == line["hits"] == 1 and line["winner_hits"] == 0
+    assert line["roi_paired"] == .70 and line["winner_roi_paired"] == -1
+    assert prof[bucket]["other:over:1.5"]["paired"] == 0
+    assert not any(g for k, g in prof.items() if k != bucket)
+
+
 def test_original_regulation_distribution_and_all_families(rows):
     (model,) = nhl.models(rows, NOW)
     fit = rows[0]["team_sport_snapshot"]["team_sport_forecast"]
