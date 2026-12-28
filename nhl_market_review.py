@@ -2,9 +2,12 @@
 
 from collections import defaultdict
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 import json
+import logging
 import math
 import re
+import sqlite3
 from statistics import median
 
 from betting_math import (
@@ -17,6 +20,8 @@ from nhl_markets import Forecast
 from scanners.completed_history import utc_time
 
 DB = "nhl_lines_v1.db"
+PROFILE_SINCE = datetime(2026, 12, 28, 8, tzinfo=timezone.utc)
+UNDERDOG_LINES = ("other:+1.5", "other:over:1.5")
 _APP = 0x42424E4C
 _TABLES = (
     """CREATE TABLE games (
@@ -373,6 +378,89 @@ def _groups(line, name):
         yield name
 
 
+def _matches_profile(model, form):
+    return form in (4, 5) and 0.5 < max(model.home_win, 1 - model.home_win) < 0.6
+
+
+def profile_line(model, line, form):
+    return _matches_profile(model, form) and _name(line, model) in UNDERDOG_LINES
+
+
+def _history_game(event, stamp, row):
+    """A native regular-season result. OT/SO never changes a +1.5 cover."""
+    start = utc_time(row.get("start_time"))
+    home, away = row.get("home_team_id"), row.get("away_team_id")
+    h, a = row.get("home_score"), row.get("away_score")
+    period = row.get("last_period_type")
+    if not (
+        row.get("status") == "completed" and row.get("provider") == "NHL"
+        and row.get("sport") == "ice_hockey" and row.get("competition") == "NHL"
+        and row.get("result_scope") == "including_overtime_shootout"
+        and row.get("event_id") == row.get("provider_event_id") == event
+        and row.get("game_type") == 2 and re.fullmatch(r"[0-9]{4}02[0-9]{4}", event)
+        and str(row.get("season")) == event[:4] + str(int(event[:4]) + 1)
+        and start and stamp and start < stamp
+        and all(isinstance(k, str) and k.isdecimal() for k in (home, away)) and home != away
+        and type(h) is int and type(a) is int and min(h, a) >= 0 and h != a
+        and row.get("winner_side") == ("home" if h > a else "away")
+        and (period == "REG" or (period in ("OT", "SO") and abs(h - a) == 1))
+    ):
+        return None
+    return start, home, away, h - a
+
+
+def underdog_forms(folder, models):
+    """One chronological pass. Corrections only affect forecasts made after receipt."""
+    plans = sorted(models, key=lambda m: m.modeled)
+    if not plans:
+        return {}
+    try:
+        path = _path(folder / "sports_completed_history.db")
+        if not path:
+            return {}
+        with closing(_open(path, "ro", timeout=0.5)) as db:
+            history = db.execute(
+                "SELECT event_id,observed_at,payload FROM history_result_revisions "
+                "WHERE provider='NHL' AND observed_at<=? ORDER BY observed_at",
+                (plans[-1].modeled.isoformat(),),
+            )
+            return _forms_as_of(plans, history)
+    except (OSError, sqlite3.Error, TypeError, ValueError, RuntimeError) as exc:
+        logging.getLogger(__name__).warning("NHL profile history unavailable: %s", type(exc).__name__)
+        return {}
+
+
+def _forms_as_of(plans, history):
+    teams, prior, counts = defaultdict(dict), {}, {}
+    pending = next(history, None)
+    for m in plans:
+        if not re.fullmatch(r"[0-9]{4}02[0-9]{4}", m.event) or m.modeled >= m.start:
+            continue
+        while pending and pending[1] <= m.modeled.isoformat():
+            event, stamp, raw = pending
+            pending = next(history, None)
+            for team in prior.pop(event, ()):
+                teams[team].pop(event, None)
+            row = json.loads(raw)
+            game = _history_game(event, utc_time(stamp), row) if isinstance(row, dict) else None
+            if not game:
+                continue
+            date, home, away, margin = game
+            prior[event] = (home, away)
+            teams[home][event] = (date, margin)
+            teams[away][event] = (date, -margin)
+
+        def last_five(team):
+            return sorted((game for key, game in teams[team].items()
+                           if key[:6] == m.event[:6] and key != m.event), reverse=True)[:5]
+
+        home, away = last_five(m.home_id), last_five(m.away_id)
+        if all(len({stamp for stamp, _ in games}) == 5 for games in (home, away)):
+            dog = away if m.home_win > .5 else home
+            counts[m] = sum(margin >= -1 for _, margin in dog)
+    return counts
+
+
 def _pair(line, winner, packet):
     books = _eligible(line, packet)
     wins = _eligible(winner, packet) if winner else {}
@@ -452,15 +540,18 @@ def report(folder, now):
     """One unit, first packet for that line, lowest eligible bookmaker ID, no best-price picking."""
     result = dict(games=0, settled=0, lines={}, by_pick={}, with_offers=0, coverage={})
     samples, breakdown = defaultdict(list), defaultdict(list)
+    profile = {name: {} for name in ("matched", "other", "unknown")}
+    result["underdog_profile"] = profile
     with _database(folder) as db:
         if db is None:
             return result
         finals = _finals(folder, now)
-        for identity, recorded, payload in db.execute("SELECT * FROM games"):
-            model = _decode(identity, recorded, payload)
+        games = [(_decode(*r), utc_time(r[1])) for r in db.execute("SELECT * FROM games")]
+        forms = underdog_forms(folder, (m for m, _ in games if m.start >= PROFILE_SINCE))
+        for model, recorded in games:
             result["games"] += 1
             packets = [
-                p for ts, p in _panels(db, model, now) if ts >= utc_time(recorded)
+                p for ts, p in _panels(db, model, now) if ts >= recorded
             ]
             result["with_offers"] += bool(packets)
             score = model.score(finals.get(model.event))
@@ -493,6 +584,22 @@ def report(folder, now):
                 )
                 samples[key].append(entry)
                 breakdown[name].append(entry)
+                if model.start >= PROFILE_SINCE and name in UNDERDOG_LINES:
+                    bucket = "unknown" if model not in forms else (
+                        "matched" if profile_line(model, line, forms[model]) else "other"
+                    )
+                    paired = profile[bucket].setdefault(name, [])
+                    if common is not None:
+                        paired.append(entry)
+    for group in profile.values():
+        for name, entries in group.items():
+            n = len(entries)
+            group[name] = dict(
+                paired=n, hits=sum(int(e[0]) for e in entries),
+                winner_hits=sum(e[4] > 0 for e in entries),
+                roi_paired=round(math.fsum(e[3] for e in entries) / n, 6) if n else None,
+                winner_roi_paired=round(math.fsum(e[4] for e in entries) / n, 6) if n else None,
+            )
     result.update(
         lines={k: _summary(v) for k, v in samples.items()},
         by_pick={k: _summary(v) for k, v in breakdown.items()},

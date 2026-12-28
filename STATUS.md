@@ -4,20 +4,20 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 27.12.2026 – codex/nhl-quotenpaket-20261227
+## Stand: 28.12.2026 – codex/nhl-underdog-20261228
 
-[NHL-Quoten über zwei UTC-Tage](docs/audits/2026-12-27-nhl-quotenpaket.md).
-Basis #244 (`8d3973e`), [Fälligkeit](docs/audits/2026-12-27-nhl-quotentakt.md)
-bestätigt. 15:15: 7/8 Quotenabfragen, Minnesota–Vegas im Minutenlimit.
-78 vergleichbare Linien, darunter 1× Favorit über 1,5. Nur beidseitig
-gebundene Anbieter-IDs wiederverwenden, alle neuen Antworten prüfen.
-Keine Modell-, Timer- oder Budgetänderung. Lokal 484 Tests je Preisregel
-und Ruff grün. Veröffentlichung nur nach grüner CI und isolierter VPS-Probe.
+[NHL-Außenseiterprofil](docs/audits/2026-12-28-nhl-aussenseiter.md)
+auf Basis von [#245](docs/audits/2026-12-27-nhl-quotenpaket.md) (`ee7d513`).
+Wettfinder: Außenseiter +1,5 und über 1,5 Teamtore bei engem Modellfavoriten
+und mindestens 4/5 knappen oder gewonnenen Spielen hellblau hervorheben.
+Keine Änderung von Haupttipps, Modell, Preisgrenze, Timern oder Abrufbudgets.
+Lokal 622 Tests je Preisregel und Ruff grün. Release nur nach grüner CI
+und isolierter VPS-Prüfung; keine Extrascans oder Backups.
 
-Folgelauf: `sources.team_sports.nhl_lines` mit requested, reused_ids,
-events, packets, coverage und both_2plus prüfen. Noch kein bestätigter
-Vertrag für beide 2+; keine Ersatzquote. `nhl_lines_review` bleibt kumulativ,
-Rendite erst mit Endständen. NHL-60%-Studie separat. Keine Extrascans/Backups.
+Nächste reguläre Abrechnung: unter `nhl_lines_review.underdog_profile`
+die gepaarten Renditen gegen Favoritensieg ab 1,20 prüfen. Spielbeginn
+ab 28.12. 09:00 Zürich. Ergebnisse ohne Preispaar nicht als Gewinn zählen.
+NHL-60%-Studie separat; für beide Teams 2+ weiter keine Ersatzquoten.
 
 ### Vorheriger Stand #243
 

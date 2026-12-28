@@ -176,6 +176,7 @@ class WettfinderCard:
     # Only for model cards. None means an alternative, not an automatic lead.
     volleyball_priority: int | None = None
     statistically_verified: bool = False
+    nhl_underdog: bool = False  # presentation only, never a lead or a tip receipt
 
     def __post_init__(self):
         object.__setattr__(self, 'selection_rank', validated_selection_rank(self.selection_rank))
@@ -548,7 +549,7 @@ def build_nhl_line_cards(rows, folder, *, now):
     if not floor_only_pricing():
         return ()
     from nhl_markets import models
-    from nhl_market_review import floors
+    from nhl_market_review import floors, profile_line, underdog_forms
     from team_sport_forecasts import research_signal_row
     from sports_identity_media import participant_display_name
 
@@ -559,6 +560,7 @@ def build_nhl_line_cards(rows, folder, *, now):
         return ()
     for plan in plans:
         plan.markets()  # select every direction before reading prices
+    forms = underdog_forms(folder, plans)
     excluded = floors(folder, plans, now)
     cards = []
     for plan in plans:
@@ -592,6 +594,14 @@ def build_nhl_line_cards(rows, folder, *, now):
                 choice = "Beide mindestens 2 Tore" if line.positive else "Mindestens ein Team unter 2 Toren"
             else:
                 continue
+            profile = profile_line(plan, line, forms.get(plan))
+            if profile:
+                dog = int(plan.home_win > .5)
+                favourite = max(plan.home_win, 1 - plan.home_win)
+                chance = f"{100*favourite:.1f}".replace(".", ",")
+                goals = f" {means[dog]} erwartete Tore für {names[dog]}." if kind in ("home", "away") else ""
+                basis = (f"Enges Duell: {names[1-dog]} mit {chance} % Siegchance. "
+                         f"In {forms[plan]} von 5 Spielen gewann {names[dog]} oder verlor mit nur einem Tor.{goals}")
             key = f"nhl:{plan.event}:{plan.input_hash}:{line.key}"
             scope = "inkl. Verlängerung und Penaltyschiessen" if kind == "handicap" else "60 Min."
             cards.append(WettfinderCard(
@@ -602,7 +612,7 @@ def build_nhl_line_cards(rows, folder, *, now):
                 competitor_b_id=plan.away_id, display_home_name=names[0], display_away_name=names[1],
                 provider_event_id=plan.event, fixture_source="NHL", market_key=market_key,
                 market=f"{_NHL_LINES[market_key]} · {scope}", selection=choice,
-                analysis_basis=basis, model_probability=line.probability,
+                analysis_basis=basis, model_probability=line.probability, nhl_underdog=profile,
                 modeled_at=plan.modeled.isoformat(), display_only=True,
                 cautious_probability=None, value_threshold=None, observed_odds=None, bookmaker=None,
                 price_code="MODEL_ONLY", price_label="", price_tone="", evidence_label="Modellvergleich",
@@ -1613,6 +1623,8 @@ def render_wettfinder_row_html(card: WettfinderCard, *, competition: object = No
     competition_text = _clean_text(competition, "")
     preview = 'Morgen · Vorschau' if card.next_day_preview else ''
     meta = " · ".join(part for part in (card.sport, competition_text, card.scheduled_start_label, preview) if part)
+    if card.nhl_underdog:
+        meta = "Außenseiterprofil · " + meta
     compact = card.compact_analysis
     basis = _clean_text(compact.summary if compact is not None else card.analysis_basis, "")
     caution = _clean_text(card.analysis_caution, "")
@@ -1666,6 +1678,7 @@ def render_wettfinder_row_html(card: WettfinderCard, *, competition: object = No
         confidence = "strong" if card.model_probability >= 0.80 else "good"
     return (
         f'<article class="rb-row wf-rb-row" data-key="{escape(card.key, quote=True)}" '
+        + ('data-nhl-profile="true" ' if card.nhl_underdog else '')
         + ('data-event-lead="true" ' if event_lead else '')
         + ('data-football-80="true" ' if football_80 else '')
         + (f'data-confidence="{confidence}" ' if confidence else '')
