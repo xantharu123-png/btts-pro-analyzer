@@ -1,4 +1,4 @@
-"""Optional prices for three football specials; never part of model selection.
+"""Optional prices for four football specials; never part of model selection.
 
 Only explicit regulation-worded contracts on existing, complete fixture
 pages. No provider-specific bet number is inferred. A missing book or line
@@ -29,10 +29,26 @@ from runtime_paths import RUNTIME_STATE_DIR, atomic_write_text
 
 FILENAME = "special_football_prices_v1.json"
 _LIMIT = 4 * 1024 * 1024
-_BET = {"race to 2 goals": "RACE2", "first team to score 2 goals": "RACE2"}
+_BET = {
+    "race to 2 goals": "RACE2",
+    "race to two goals": "RACE2",
+    "first team to score 2 goals": "RACE2",
+    "first team to score two goals": "RACE2",
+    "most total shots": "SHOTS",
+    "total shots 1x2": "SHOTS",
+    "total shots - 1x2": "SHOTS",
+    "1x2 total shots": "SHOTS",
+    "1x2 - total shots": "SHOTS",
+}
+_THREE_WAY = {
+    "RACE2": {"home": "RACE2_HOME", "away": "RACE2_AWAY", "neither": "RACE2_NONE"},
+    "SHOTS": {"home": "SHOTS_HOME", "draw": "SHOTS_DRAW", "away": "SHOTS_AWAY"},
+}
 for _side in ("home", "away"):
     _BET[_side + " team to win at least one half"] = "HALF_WIN_" + _side.upper()
+    _BET[_side + " team wins at least one half"] = "HALF_WIN_" + _side.upper()
     _BET[_side + " team to score at least 2 consecutive goals"] = "STREAK2_" + _side.upper()
+    _BET[_side + " team to score at least two consecutive goals"] = "STREAK2_" + _side.upper()
 
 
 def _contract(bet):
@@ -52,18 +68,27 @@ def _positive(v):
 
 
 def _selections(key):
-    return ("home", "away", "neither") if key == "RACE2" else ("yes", "no")
+    return tuple(_THREE_WAY[key]) if key in _THREE_WAY else ("yes", "no")
+
+
+def _unmodified(item):
+    # A number supplied separately may describe a handicap or a different line.
+    return _compound_available(item) and all(
+        item.get(field) is None for field in ("handicap", "line", "total", "spread")
+    )
 
 
 def _offers(key, entry, bookmaker, bet):
     values = {}
-    if not all(_compound_available(level) for level in (entry, entry["fixture"], bookmaker, bet)):
+    if not all(_compound_available(level) for level in (entry, entry["fixture"], bookmaker)) or not _unmodified(bet):
         return None
     for value in bet["values"]:
         side = _normalize(value.get("value"))
+        if key == "SHOTS":
+            side = {"1": "home", "x": "draw", "2": "away"}.get(side, side)
         if key == "RACE2" and side == "no team":
             side = "neither"
-        if not _compound_available(value) or side in values or side not in _selections(key):
+        if not _unmodified(value) or side in values or side not in _selections(key):
             return None
         try:
             values[side] = validate_decimal_odds(value.get("odd"))
@@ -259,9 +284,9 @@ def prices_for(
         return {}
     groups = {}
     for key, prices, _ in _active(game, now):
-        if key == "RACE2":
-            for side, name in (("home", "HOME"), ("away", "AWAY"), ("neither", "NONE")):
-                groups.setdefault("RACE2_" + name, []).append(Decimal(str(prices[side])))
+        if key in _THREE_WAY:
+            for side, name in _THREE_WAY[key].items():
+                groups.setdefault(name, []).append(Decimal(str(prices[side])))
         else:
             groups.setdefault(key, []).append(Decimal(str(prices["yes"])))
     return {key: float(median(points)) for key, points in groups.items()}

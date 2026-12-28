@@ -94,7 +94,19 @@ def _native(payload):
                     _need(type(items) is list, "native NHL player group must be a list")
                     count += len(items)
                     _need(count <= MAX_TEAM_PLAYERS, "native NHL player inventory is not bounded")
-                    projected[group] = [_select(item, _PLAYER_FIELDS, "player") for item in items]
+                    projected[group] = []
+                    for item in items:
+                        player = _select(item, _PLAYER_FIELDS, "player")
+                        # Optional native display label, never an identity or a
+                        # requirement for legacy boxscores. Replay keeps old
+                        # projections byte-identical when no name was stored.
+                        label = item.get("name")
+                        name = label.get("default") if type(label) is dict else None
+                        if (group in ("forwards", "defense") and type(name) is str
+                                and 0 < len(name) <= 95 and name.isprintable()
+                                and name.strip() and not any(c in name for c in "<>")):
+                            player["name"] = {"default": name.strip()}
+                        projected[group].append(player)
                     # Source order is not a starter, participation or revision fact.
                     projected[group].sort(key=canonical_bytes)
                 raw["playerByGameStats"][side] = projected

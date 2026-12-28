@@ -166,3 +166,69 @@ def test_kickoff_cuts_short_the_freshness_window(tmp_path, monkeypatch):
     assert sp.next_expiry(now=before) == START_TIME
     assert sp.next_expiry(now=START_TIME) is None
     assert not read(START_TIME)
+
+
+def test_total_shots_complete_market_medians_and_aliases(tmp_path, monkeypatch):
+    first = bet("Most Total Shots (90 Minutes)", Home=1.15, Draw=13.5, Away=5.1)
+    second = bet("Total Shots 1X2", **{"1": 1.21, "X": 12.5, "2": 4.9})
+    second["period"] = "Full Time"
+    wrong_stat = bet("Most Shots on Target (90 Minutes)", Home=1.8, Draw=8, Away=2.2)
+    pages = {
+        1: page(1, 2, fixture(first, wrong_stat)),
+        2: page(2, 2, fixture(second, book=2)),
+    }
+    publish(tmp_path, monkeypatch, pages)
+    # Keep the real below-floor price for the downstream filter, not a made-up 1.20.
+    assert read() == {"SHOTS_HOME": 1.18, "SHOTS_DRAW": 13.0, "SHOTS_AWAY": 5.0}
+    assert not read(NOW + timedelta(minutes=36))
+
+
+def test_distinct_specials_on_same_page(tmp_path, monkeypatch):
+    offers = fixture(
+        bet("Full Time 1X2 - Total Shots", Home=2.1, Draw=12, Away=1.8),
+        bet("Away Team Wins At Least One Half (Full Time)", Yes=1.61, No=2.1),
+        bet("Home Team To Score At Least Two Consecutive Goals (Full Time)", Yes=2.61, No=1.4),
+        bet("First Team To Score Two Goals (Full Time)", Home=2.9, Away=2.7, **{"No Team": 2.6}),
+    )
+    publish(tmp_path, monkeypatch, {1: page(1, 1, offers)})
+    assert read() == {
+        "SHOTS_HOME": 2.1, "SHOTS_DRAW": 12.0, "SHOTS_AWAY": 1.8,
+        "HALF_WIN_AWAY": 1.61, "STREAK2_HOME": 2.61,
+        "RACE2_HOME": 2.9, "RACE2_AWAY": 2.7, "RACE2_NONE": 2.6,
+    }
+
+
+def test_mismatched_shot_or_goal_contracts_never_leak(tmp_path, monkeypatch):
+    other = (
+        "1X2", "Most Shots", "Shots on Goal 1X2", "Total Shots on Target 1X2",
+        "Team Total Shots", "Total Shots", "First Team to 3 Shots", "Most Total Shots Handicap",
+        "Total Shots 1X2 First Half", "Total Shots 1X2 Including Extra Time",
+        "Second Goal", "Home Team To Win Both Halves", "Home Team To Score Exactly 2 Consecutive Goals",
+    )
+    bets = [bet(f"{n} (90 Minutes)", Home=1.6, Draw=7.0, Away=2.7) for n in other]
+    bets.extend(bet(f"{n} (90 Minutes)", Yes=2.0, No=1.8) for n in other)
+    bets.append(bet("Most Total Shots", Home=1.7, Draw=8, Away=2.9))
+    publish(tmp_path, monkeypatch, {1: page(1, 1, fixture(*bets))})
+    assert not read()
+
+
+@pytest.mark.parametrize("change", ["partial", "no_team", "duplicate", "suspended", "period", "handicap", "line"])
+def test_shots_must_be_a_complete_unmodified_three_way_selection(tmp_path, monkeypatch, change):
+    market = bet("Most Total Shots (90 Minutes)", Home=1.3, Draw=11.0, Away=3.1)
+    outcomes = market["values"]
+    if change == "partial":
+        outcomes.pop(1)
+    if change == "no_team":
+        outcomes[1]["value"] = "Neither"
+    if change == "duplicate":
+        outcomes.append(dict(value="1", odd="1.30"))
+    if change == "suspended":
+        outcomes[1]["suspended"] = True
+    if change == "period":
+        market["period"] = "1st Half"
+    if change == "handicap":
+        outcomes[0]["handicap"] = "-1"
+    if change == "line":
+        market["line"] = "2"
+    publish(tmp_path, monkeypatch, {1: page(1, 1, fixture(market))})
+    assert not read()
