@@ -44,6 +44,7 @@ def _matchday_view(rows):
         return dict(games=len({(r["sport"], r["event_key"]) for r in items}), selections=len(items),
                     wins=states["WIN"], losses=states["LOSS"], open=states["UNRESOLVED"],
                     voids=states["VOID"], unmatched=states["UNMATCHED"], decided=decided,
+                    **({"superseded": states["SUPERSEDED"]} if states["SUPERSEDED"] else {}),
                     mean_announced_probability=p, hit_rate=hit,
                     announced_minus_actual_pp=100*(p-hit) if decided else None,
                     fresh_quotes=sum(r["quote_status"] == "fresh" for r in items))
@@ -123,7 +124,8 @@ def _matchday(publications, first, selections, gap_index, in_window, *, confirme
                     policy_version=None if unknown_card else tip["policy_version"],
                     modeled_at=None if unknown_card else tip["modeled_at"],
                     input_cutoff_at=None if unknown_card else tip["input_cutoff_at"],
-                    status="UNMATCHED" if reason else row["outcome"], reason=reason,
+                    status="UNMATCHED" if reason else row["outcome"],
+                    reason=reason or row.get("revision_reason"),
                     quote_status=None if unknown_card or not row else row["quote_status"])
         if (not reason and not unknown_card and tip["sport"] == "football"
                 and tip["market_key"] in _DOUBLE_CHANCE_KEYS):
@@ -350,9 +352,26 @@ def _published_quote(tip, capture, effective_start):
         return "invalid", None
 
 
+def _mark_esports_revisions(rows, path, cutoff):
+    """Terminal exclusions, not fictitious losses, voids or pending matches."""
+    from esports_shadow import observed_invalidations
+
+    pending = [(r, str(r["native_event"][2])) for r in rows
+               if r["sport"] == "esports" and r["outcome"] == "UNRESOLVED"
+               and not r["invalid_result_evidence"]
+               and tuple(r["native_event"][:2]) == ("esports", "pandascore")]
+    revisions = observed_invalidations((ident for _, ident in pending), db_path=path, as_of=cutoff)
+    counts = Counter()
+    for row, ident in pending:
+        if ident in revisions:
+            row.update(outcome="SUPERSEDED", revision_reason=revisions[ident])
+            counts[revisions[ident]] += 1
+    return dict(counts)
+
+
 def build_consumer_tip_performance_report(
     history_db, forecast_db, *, from_day, through_day, as_of=None,
-    surface=None, timezone_name="Europe/Zurich", unit_stake=1.0,
+    surface=None, timezone_name="Europe/Zurich", unit_stake=1.0, esports_db_path=None,
 ):
     """Count the first real capture per event/market/side, without pool fallback.
 
@@ -474,6 +493,10 @@ def build_consumer_tip_performance_report(
     if displayed_results:
         selections.extend(displayed_results)
         selections.sort(key=lambda r: (r["effective_start"], r["sport"], r["event_key"], r["market_key"], r["selection"]))
+    if esports_db_path is None:
+        parent = Path(forecast_db).resolve().parent
+        esports_db_path = (parent.parent if parent.name == "runtime_state" else parent) / "esports_shadow.db"
+    report["superseded_esports"] = _mark_esports_revisions(selections, esports_db_path, cutoff)
     report["selections"] = selections
     report["summary"] = _summary(selections, report["hypothetical_unit_stake"])
     groups, days = defaultdict(list), defaultdict(list)
@@ -495,7 +518,7 @@ def build_consumer_tip_performance_report(
             report["first_visible_cards"] = main["rows"]
     elif surface in WETTFINDER_SURFACES:
         lead_report = build_consumer_tip_performance_report(history_db, forecast_db,
-            surface=EVENT_LEAD_SURFACES[surface], **args)
+            surface=EVENT_LEAD_SURFACES[surface], esports_db_path=esports_db_path, **args)
         confirmed = {(r["sport"], r["event_key"]): r for r in lead_report["first_visible_cards"]}
         report["matchday"] = _matchday(publications, first, selections, gap_index, in_window, confirmed=confirmed)
     return report

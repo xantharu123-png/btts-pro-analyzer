@@ -108,6 +108,7 @@ def test_high_probability_market_isolated_from_15k_challenge_corridor():
         "forecast_passed": True,
         "release_context_complete": True,
         "release_eligible": True,
+        "release_eligible_without_lineups": True,
         "blocked_reasons": [],
     }
     same_fixture_core_market = replace(

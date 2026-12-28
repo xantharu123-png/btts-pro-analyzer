@@ -194,6 +194,17 @@ jobs:
       - name: Suiten unter ${{ matrix.policy }}
         run: >
           python -m pytest
+          tests/test_audit_esports_clock.py
+          tests/test_audit_live_replay.py
+          tests/test_audit_price_combo.py
+          tests/test_audit_sport_pairs.py
+          tests/test_live_anchor_release.py
+          tests/test_football_joint_calibration.py
+          tests/test_challenge_market_eligibility.py
+          tests/test_market_consensus.py
+          tests/test_market_probability.py
+          tests/test_multi_sport_recommendations.py
+          tests/test_tip_store.py
           tests/test_ev_signal_sources.py
           tests/test_wettfinder_automation.py
           tests/test_wettfinder_saved_price_bound.py

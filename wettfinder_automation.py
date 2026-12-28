@@ -4769,7 +4769,7 @@ def run_wettfinder(
             ]
             source_rows.extend(rows)
             source_status[source_name] = {
-                "status": "reused_persisted_model",
+                "status": "reused_persisted_model" if rows else "no_eligible_forecasts",
                 "candidate_count": len(rows),
                 "operational_error_count": 0,
             }
@@ -4786,6 +4786,8 @@ def run_wettfinder(
     if tennis_refresh is not None:
         source_status["tennis"]["model_refresh"] = tennis_refresh
         if tennis_refresh.get("errors") or tennis_refresh.get("status") in {"failed", "unavailable"}:
+            if not source_status["tennis"]["candidate_count"]:
+                source_status["tennis"]["status"] = "degraded"
             source_status["tennis"]["operational_error_count"] += 1
     source_status["basketball"] = {
         "status": "live_only_no_prematch_model",

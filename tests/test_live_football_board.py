@@ -321,10 +321,10 @@ def test_even_the_only_dismissal_cannot_bypass_eligibility(monkeypatch, bad):
 
 
 @pytest.mark.parametrize("case,expected", [
-    ("warm", ("ft_total", "over_2_5", "Über 2,5 Tore im Spiel", .7398277801619575)),
-    ("stored-cold", ("ft_total", "over_2_5", "Über 2,5 Tore im Spiel", .7398277801619575)),
+    ("warm", ("ft_total", "over_3_5", "Über 3,5 Tore im Spiel", .5712643071823318)),
+    ("stored-cold", ("ft_total", "over_3_5", "Über 3,5 Tore im Spiel", .5712643071823318)),
     ("dismissal", ("ft_team_total", "home_over_1_5", "1: Über 1,5 Tore", .6587704974245665)),
-    ("late-kickoff", ("ft_total", "over_2_5", "Über 2,5 Tore im Spiel", .7398277801619575)),
+    ("late-kickoff", ("ft_total", "over_3_5", "Über 3,5 Tore im Spiel", .5712643071823318)),
     ("late-no-card", None),
 ])
 def test_grouped_native_model_to_visible_market_and_frozen_receipt(monkeypatch, tmp_path, case, expected):
@@ -457,7 +457,9 @@ def test_grouped_native_model_to_visible_market_and_frozen_receipt(monkeypatch, 
                                   "market, side, probability, model_version, policy_version, snapshot_at, shown_at "
                                   "FROM live_tips").fetchall()
     assert rows == [(81, 1, 2, 60, *score, market, side, pytest.approx(probability),
-                     "live-restspiel-recent-phase-v3", "first-displayed-live-market-recent-phase-regulation-v3",
+                     ("live-restspiel-recent-phase-v3" if case == "dismissal" else "live-restspiel-league-phase-v4"),
+                     ("first-displayed-live-market-recent-phase-regulation-v3" if case == "dismissal"
+                      else "first-displayed-live-market-league-phase-regulation-v4"),
                      receipt_at, receipt_at)]
 
 

@@ -648,7 +648,7 @@ def floor_price_status(
 
     ``UNPRICED`` (no quote, or none observed within 24 hours) keeps the tip
     visible: the user checks the 1.20 floor at the bookmaker. ``BELOW_FLOOR``
-    means no bookmaker offered 1.20 or more, so the tip is withheld.
+    means the observed median is below 1.20, even if a single offer is higher.
     """
     if quote is None or not quote.points:
         return ReferencePriceStatus(

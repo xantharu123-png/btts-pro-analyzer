@@ -124,7 +124,10 @@ def _evaluate(originals, db, cutoff):
             status = "ALL_CORRECT" if n["LOSS"] == 0 else "EXACTLY_ONE_LOSS" if n["LOSS"] == 1 else "MULTIPLE_LOSSES"
         for leg in legs:
             events[leg["sport"], leg["event_key"]].add(slip["size"])
-        slips.append(dict(size=slip["size"], captured_at=captured.isoformat(), status=status,
+        # Completeness governs the exact number of mistakes, not whether a full win is possible.
+        result = ("LOSS" if n["LOSS"] else "PENDING" if n["UNRESOLVED"] else
+                  "VOID" if n["VOID"] else "WIN")
+        slips.append(dict(size=slip["size"], captured_at=captured.isoformat(), status=status, sport_result=result,
                           wins=n["WIN"], losses=n["LOSS"], voids=n["VOID"], unresolved=n["UNRESOLVED"], legs=legs))
         totals.update(n)
         totals[status] += 1
@@ -135,7 +138,12 @@ def _evaluate(originals, db, cutoff):
         all_correct_slips=totals["ALL_CORRECT"], exactly_one_loss_slips=totals["EXACTLY_ONE_LOSS"],
         multiple_losses_slips=totals["MULTIPLE_LOSSES"], incomplete_or_void_slips=totals["INCOMPLETE_OR_VOID"],
         distinct_games=len(events), shared_games=len(shared))
-    return dict(summary=summary, slips=slips, shared_games=shared)
+    results = Counter(s["sport_result"] for s in slips)
+    decided = results["WIN"] + results["LOSS"]
+    sport_results = dict(wins=results["WIN"], losses=results["LOSS"], pending=results["PENDING"],
+                         voids=results["VOID"], decided=decided,
+                         hit_rate=results["WIN"]/decided if decided else None)
+    return dict(summary=summary, sport_results=sport_results, slips=slips, shared_games=shared)
 
 
 def build_public_combo_performance(receipt_db, forecast_db, *, day, as_of=None):

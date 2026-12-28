@@ -1,3 +1,12 @@
+## 28.12.2026 · Gesamtaudit – Abrechnung, Live V4 und acht Prüfpunkte
+
+Siehe [Prüfbericht](docs/audits/2026-12-28-umsetzung-gesamt-audit.md).
+Branch codex/gesamt-audit-20261228, Basis #247, nur nach CI und VPS-Prüfung ausrollen.
+Nach regulären Läufen: E-Sport-Revisionszeiten, tatsächlich angezeigte V4-Tipps und
+Kombi-Ergebnis vs. Vollständigkeit getrennt prüfen. Kein Nachtragen alter Treffer.
+NHL-Preispaare, Handball-Linien und Volleyball weiter regulär beobachten.
+Tennis-Quelle ohne Zugang auf ausdrücklichen Wunsch vorerst offen. Keine Extrascans.
+
 # BetBoy – aktuelle To-dos und Account-Übergabe
 
 ## 26.12.2026 · Statistik ohne Live-Tab

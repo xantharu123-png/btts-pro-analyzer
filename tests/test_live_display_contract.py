@@ -175,7 +175,7 @@ def test_board_publishes_only_a_phase_bound_to_the_current_detail_receipt(monkey
     if expect_pick:
         assert probes == [(fid, 5, received)]
         [(candidate, row, receipt)] = recorded
-        assert row["model_version"] == "live-restspiel-recent-phase-v3"
+        assert row["model_version"] == "live-restspiel-league-phase-v4"
         assert receipt["snapshot_at"] == received.isoformat()
         assert candidate.selection
         assert any(kind == "markdown" and "Letzte 5 Spielminuten" in val for kind, val in ui.messages)

@@ -74,6 +74,7 @@ def test_failed_fresh_price_can_archive_previous_pick(tmp_path):
     assert store.list_tips() == []
 
 
+@pytest.mark.price_policy("gate")
 def test_rejected_price_is_not_a_saved_tip(tmp_path):
     store = TipStore(tmp_path / "tips.db")
     rejected = _decision(1.2)

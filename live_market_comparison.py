@@ -12,6 +12,7 @@ MIN_PUBLIC_LIVE_LIFT = 0.05
 LIVE_ONLY_MODEL_VERSION = "live-restspiel-xg-neutral-split-v1"
 LIVE_PRESSURE_MODEL_VERSION = "live-restspiel-recent-pressure-v2"
 LIVE_PHASE_MODEL_VERSION = "live-restspiel-recent-phase-v3"
+LIVE_ANCHOR_MODEL_VERSION = "live-restspiel-league-phase-v4"
 LIVE_ONLY_MODEL_VERSIONS = frozenset({LIVE_ONLY_MODEL_VERSION, LIVE_PRESSURE_MODEL_VERSION})
 _LIVE_ONLY_PSEUDO_MINUTES = 30
 
@@ -325,6 +326,34 @@ def paired_live_market_probabilities(ordinary, window):
     if base.keys() != probe.keys():
         return ()
     return tuple((market, side, base[market, side], probe[market, side]) for market, side in sorted(base))
+
+
+def anchor_scope(fixture):
+    """Predefined cohort covered by the replay, independent of model outputs."""
+    from live_phase_anchor import COUNTS
+    if (not isinstance(fixture, dict) or not isinstance(fixture.get("league"), dict)
+            or not isinstance(fixture.get("fixture"), dict)
+            or not isinstance(fixture["fixture"].get("status"), dict)):
+        return False
+    league = fixture["league"].get("id")
+    status = fixture["fixture"]["status"]
+    if (type(league) is not int or league not in COUNTS or status.get("extra") not in (None, 0)
+            or not isinstance(fixture.get("events"), list)):
+        return False
+    return not any(not isinstance(e, dict) or str(e.get("detail", "")).strip().casefold() in
+                   {"own goal", "red card", "second yellow card"}
+                   for e in fixture["events"])
+
+
+def compare_public_anchor(ordinary, window, *, league):
+    """V4 is V3 with the frozen pre-November scoring and added-time prior."""
+    from live_phase_anchor import COUNTS, profile
+    if (type(league) is not int or league not in COUNTS or not isinstance(window, dict)
+            or not isinstance(ordinary, dict) or ordinary.get("model_version") != LIVE_ONLY_MODEL_VERSION
+            or not isinstance(ordinary.get("red_cards"), dict)
+            or ordinary["red_cards"].get("status") != "VERIFIED_NONE"):
+        return None
+    return _compare_live_markets(ordinary, study=False, phase_window=window, anchor=profile(league))
 
 
 def compare_anchored_phase_markets(ordinary, window, *, league):

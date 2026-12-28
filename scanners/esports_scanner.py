@@ -619,6 +619,11 @@ class EsportsScanner:
             return None
         if scores[winner_id] <= scores[next(team for team in opponent_ids if team != winner_id)]:
             return None
+        # Terminal actual times only; never substitute the provider's schedule.
+        if "begin_at" in match or "end_at" in match:
+            revision.update(match_id=provider_match_id,
+                            begin_at=_aware_provider_clock(match.get("begin_at")),
+                            end_at=_aware_provider_clock(match.get("end_at")))
         self.errors.pop(error_key, None)
         return {
             "winner_team_id": winner_id,

@@ -316,6 +316,7 @@ def _summary(rows: list[dict], stake: float) -> dict:
         "selections": len(rows), "unique_events": len(events),
         "events_with_multiple_selections": sum(n > 1 for n in events.values()),
         "wins": counts["WIN"], "losses": counts["LOSS"], "voids": counts["VOID"], "unresolved": counts["UNRESOLVED"],
+        **({"superseded": counts["SUPERSEDED"]} if counts["SUPERSEDED"] else {}),
         "hit_rate": counts["WIN"] / resolved if resolved else None,
         "causal_hit_rate": sum(row["outcome"] == "WIN" for row in scores) / len(scores) if scores else None,
         "causal_selections": sum(row["causal"] for row in rows),
