@@ -527,7 +527,7 @@ def _football_goal_history_html(candidate: RiskCandidate, snapshot: EventModelSn
             or any(not 0 <= ten[side]-five[side] <= 5
                    for five, ten in zip(windows[5]['rows'], windows[10]['rows']) for side in (1, 2))):
         return ''
-    group = 'riskobet-goals-' + snapshot.snapshot_id
+    group = 'riskobet-goals-' + _widget_suffix(candidate)
     ten_control = (f'<input id="{group}-10" type="radio" name="{group}" value="10">'
         f'<label for="{group}-10">10 Spiele</label>') if 10 in windows else (
         '<span class="form-ten-unavailable" title="Weniger als zehn Ergebnisse erfasst">10 Spiele</span>')
@@ -663,24 +663,38 @@ def _render_detail(
                     st.write(detail)
 
 
-def _ordered_riskobet_cards(catalog, candidate_by_id, sort_mode):
-    return ordered_event_rows(catalog.cards, mode=sort_mode,
+def _ordered_riskobet_cards(catalog, candidate_by_id, sort_mode, *, basic=None):
+    cards = tuple(c for c in catalog.cards if basic is None or c.simple_market == basic)
+    return ordered_event_rows(cards, mode=sort_mode,
         event_key=lambda card: (card.sport_key, card.event_key),
         starts_at=lambda card: candidate_by_id[card.candidate_id].starts_at,
         probability=lambda card: card.model_probability)
 
 
 def _render_ordered_scenarios(catalog, candidate_by_id, snapshots, sort_mode):
-    cards = _ordered_riskobet_cards(catalog, candidate_by_id, sort_mode)
+    if not catalog.cards:
+        return
+    # Both grids share the existing mobile breakpoints, not widget identities.
+    with st.container(key="riskobet_featured_grid"):
+        for basic in (False, True):
+            _render_scenario_section(catalog, candidate_by_id, snapshots, sort_mode, basic=basic)
+
+
+def _render_scenario_section(catalog, candidate_by_id, snapshots, sort_mode, *, basic):
+    # Split AFTER eligibility/coherence, BEFORE ranking and pagination. A
+    # high-probability simple line cannot take the risk slot of its game.
+    cards = _ordered_riskobet_cards(catalog, candidate_by_id, sort_mode, basic=basic)
     if not cards:
         return
     # Page whole events after selection/coherence, never separate scenarios
     # across pages or let a later featured event jump the chosen time order.
     events = tuple(dict.fromkeys((card.sport_key, card.event_key) for card in cards))
-    st.markdown("## Risiko-Szenarien")
+    st.markdown("## Basismärkte" if basic else "## Risiko-Szenarien")
+    section = "basic" if basic else "risk"
     page_size = 20
     pages = (len(events) + page_size - 1) // page_size
-    page = st.selectbox("Spiele – Seite", range(1, pages + 1), key=f"riskobet-page-{len(events)}") if pages > 1 else 1
+    page = st.selectbox("Spiele – Seite", range(1, pages + 1),
+                        key=f"riskobet-page-{section}-{len(events)}") if pages > 1 else 1
     offset = (page - 1) * page_size
     groups = {event: [] for event in events[offset:offset + page_size]}
     for card in cards:
@@ -692,7 +706,7 @@ def _render_ordered_scenarios(catalog, candidate_by_id, snapshots, sort_mode):
         st.caption(f"{offset + 1}–{min(offset + page_size, len(events))} von {len(events)} Spielen")
     featured = {card.candidate_id: i for i, card in enumerate(catalog.featured)}
     additional = {card.candidate_id: i for i, card in enumerate(catalog.additional)}
-    with st.container(key="riskobet_featured_grid"):
+    with st.container(key="riskobet_basic_grid" if basic else "riskobet_risk_grid"):
         # Page and lay out entire fixtures. The order helper already puts the
         # highest eligible probability first within each coherent fixture.
         for row_start in range(0, len(visible), 2):
@@ -779,14 +793,16 @@ def render_riskobet(
             if view.status == "PARTIAL":
                 st.caption('Einzelne Sportarten: Aktualisierung offen.')
             if catalog.cards:
-                scenario_label = (
-                    "Szenario" if len(catalog.cards) == 1 else "Szenarien"
-                )
+                basic = sum(card.simple_market for card in catalog.cards)
+                risk = len(catalog.cards) - basic
+                counts = []
+                if risk:
+                    label = "Szenario" if risk == 1 else "Szenarien"
+                    counts.append(f"{risk} " + ("Risiko-" if basic else "") + label)
+                if basic:
+                    counts.append(f"{basic} " + ("Basismarkt" if basic == 1 else "Basismärkte"))
                 event_label = "Spiel" if event_count == 1 else "Spielen"
-                st.caption(
-                    f"{len(catalog.cards)} {scenario_label} aus {event_count} "
-                    f"{event_label} · Stand: {completed}"
-                )
+                st.caption(f"{' · '.join(counts)} aus {event_count} {event_label} · Stand: {completed}")
         candidate_by_id = {
             candidate.candidate_id: candidate for candidate in upcoming
         }

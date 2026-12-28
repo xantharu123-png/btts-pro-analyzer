@@ -492,10 +492,11 @@ def test_real_latest_integrity_error_is_caught_without_a_streamlit_trace(
     assert len([item for item in fake.messages if item[0] == "error"]) == 1
 
 
-def test_main_scenario_open_and_alternative_in_same_cell_even_for_old_snapshots(monkeypatch):
+@pytest.mark.parametrize("one_goal", [.65, .84])
+def test_alternatives_share_a_cell_only_within_the_same_section(monkeypatch, one_goal):
     from riskobet_candidates import adapt_football_candidates
     from test_riskobet_candidates import football_pool
-    pool = football_pool(two_goals=.42)
+    pool = football_pool(two_goals=.42, one_goal=one_goal)
     for row in pool:
         row.kickoff = START.isoformat()
     bundle, = adapt_football_candidates(pool, modeled_at=MODELED)
@@ -507,12 +508,86 @@ def test_main_scenario_open_and_alternative_in_same_cell_even_for_old_snapshots(
     monkeypatch.setattr(ui, "st", fake)
     ui.render_riskobet(now=MODELED)
     rows = [ctx for html, _, ctx in fake.markdown_calls if 'data-key="' in html]
+    if one_goal == .65:
+        assert high.market_key == "underdog_team_over_0_5_90_minutes"
+        assert _rendered_candidate_ids(fake) == [low.candidate_id, high.candidate_id]
+        assert all(("container", "riskobet_featured_grid") in row for row in rows)
+        assert ("container", "riskobet_risk_grid") in rows[0]
+        assert ("container", "riskobet_basic_grid") in rows[1]
+        assert all(not any(k == "expander" for k, _ in ctx) for ctx in rows)
+        assert "football_selection_pair" not in _all_text(fake)
+        return
     assert _rendered_candidate_ids(fake) == [high.candidate_id, low.candidate_id]
     assert not any(k == "expander" for k, _ in rows[0])
     drawer, = [key for label, opened, key in fake.expanders if label == "Weitere Tipps (1)" and not opened]
     assert ("expander", drawer) in rows[1]
     assert [v for k, v in rows[0] if k == "column"] == [v for k, v in rows[1] if k == "column"]
     assert "football_selection_pair" not in _all_text(fake)
+
+
+@pytest.mark.parametrize("sport,market", [
+    ("football", "underdog_team_over_0_5_90_minutes"),
+    ("tennis", "plus_1_5_sets"),
+    ("esports", "at_least_one_map"),
+])
+def test_simple_only_has_separate_section_without_risk_label(monkeypatch, sport, market):
+    bundle = _bundle("basic", sport=sport, market_key=market, model_probability=.72)
+    fake = RecordingStreamlit()
+    monkeypatch.setattr(ui, "load_riskobet_view", lambda _path=None: _view(bundle))
+    monkeypatch.setattr(ui, "load_shared_price_overlays", _checked_price_overlays)
+    monkeypatch.setattr(ui, "st", fake)
+    ui.render_riskobet(now=MODELED)
+    assert _rendered_candidate_ids(fake) == [bundle[1].candidate_id]
+    assert "## Basismärkte" in _all_text(fake)
+    assert "1 Basismarkt aus 1 Spiel" in _all_text(fake)
+    assert "## Risiko-Szenarien" not in _all_text(fake)
+    assert 'aria-label="Risiko-Szenario' not in _all_text(fake)
+    assert not any(k.startswith("riskobet_featured_card_") for k in fake.containers)
+
+
+def test_arema_simple_goal_never_displaces_the_same_games_risk_card(monkeypatch):
+    snapshot, risk = _bundle("arema", market_key="double_chance_90_minutes",
+                             model_probability=.480466)
+    risk = replace(risk, selection_key="home_or_draw",
+                   settlement_contract="riskobet-settlement-v1:football:double_chance_90_minutes:home_or_draw")
+    basic = replace(risk, market_key="underdog_team_over_0_5_90_minutes", selection_key="home",
+                    settlement_contract="riskobet-settlement-v1:football:underdog_team_over_0_5_90_minutes:home",
+                    market_label="Außenseiter erzielt mindestens ein Tor", selection_label="Arema über 0,5 Tore",
+                    model_probability=.722824,
+                    cons=("Ein Tor ist ein einfacher Markt und wird nur wegen des konkreten Modellfaktors gezeigt.",))
+    view = _view((snapshot, basic), (snapshot, risk))
+    fake = RecordingStreamlit()
+    monkeypatch.setattr(ui, "load_riskobet_view", lambda _path=None: view)
+    monkeypatch.setattr(ui, "load_shared_price_overlays", _checked_price_overlays)
+    monkeypatch.setattr(ui, "st", fake)
+    ui.render_riskobet(now=MODELED)
+    assert _rendered_candidate_ids(fake) == [risk.candidate_id, basic.candidate_id]
+    assert not any(label.startswith("Weitere Tipps") for label, *_ in fake.expanders)
+    text = _all_text(fake)
+    assert text.index("## Risiko-Szenarien") < text.index("## Basismärkte")
+    assert "wegen des konkreten Modellfaktors" not in text
+    assert "27,7 %" in text
+    assert len(set(fake.containers)) == len(fake.containers)
+
+
+def test_basic_and_risk_page_counts_are_independent(monkeypatch):
+    risks = tuple(_bundle(f"risk-{i:02d}") for i in range(21))
+    basic = tuple(_bundle(f"easy-{i:02d}", market_key="underdog_team_over_0_5_90_minutes")
+                  for i in range(21))
+    view = _view(*(risks + basic))
+    monkeypatch.setattr(ui, "load_riskobet_view", lambda _path=None: view)
+    monkeypatch.setattr(ui, "load_shared_price_overlays", _checked_price_overlays)
+    visited = []
+    for a, b in ((1, 2), (2, 1)):
+        fake = RecordingStreamlit(widget_values={"riskobet-page-risk-21": a, "riskobet-page-basic-21": b})
+        monkeypatch.setattr(ui, "st", fake)
+        ui.render_riskobet(now=MODELED)
+        ids = _rendered_candidate_ids(fake)
+        assert len(ids) == 21
+        assert len(set(ids) & {c.candidate_id for _, c in risks}) == (20 if a == 1 else 1)
+        assert "21 Risiko-Szenarien · 21 Basismärkte" in _all_text(fake)
+        visited.extend(ids)
+    assert len(set(visited)) == 42
 
 
 def test_featured_grid_flat_rows_and_exact_stable_keys(monkeypatch):
