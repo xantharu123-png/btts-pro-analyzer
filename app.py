@@ -5012,8 +5012,21 @@ def _render_automated_daily_selection() -> None:
     source_run_id = status.generated_at.isoformat() if status else None
 
     def view_control():
-        return st.radio('Ansicht', ['Übersicht', 'Ab 70 %', 'Bester je Wettart', 'Promo-Filter'],
+        return st.radio('Ansicht', ['Übersicht', 'Ab 70 %', 'Bester je Wettart', 'Sondermärkte', 'Promo-Filter'],
                         horizontal=True, key='wettfinder_market_view')
+
+    if st.session_state.get('wettfinder_market_view') == 'Sondermärkte':
+        from special_markets_ui import render_special_markets
+
+        st.subheader('Sondermärkte')
+        view_control()
+        expires = render_special_markets(
+            st, snapshot.forecasts, now=evaluation_now,
+            handball=read_handball_model_selections(now=evaluation_now),
+            volleyball=read_volleyball(now=evaluation_now), pager=_render_wettfinder_pager,
+        )
+        _schedule_wettfinder_cutoff(expires, source_run_id, archive_refresh=False)
+        return
 
     # Own projection of the saved model pool, never the regular lead/rail log.
     if st.session_state.get('wettfinder_market_view') == 'Promo-Filter':

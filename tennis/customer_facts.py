@@ -23,6 +23,8 @@ def attach_customer_statistics(prediction, history, *, tour):
     if (_instant(getattr(prediction, "modeled_at", None)) is None
             or not isinstance(getattr(prediction, "context_evidence", None), dict)):
         return
+    from .double_faults import freeze
+    freeze(prediction, tour)
     from .cached_results import cached_match_statistics
     cached = cached_match_statistics(prediction.player_a, prediction.player_b,
         surface=prediction.surface, tour=tour, as_of=prediction.modeled_at)
