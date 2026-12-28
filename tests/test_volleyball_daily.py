@@ -207,32 +207,90 @@ def run(provider):
     return report, read_volleyball(path=provider.path, now=provider.now)
 
 
-def test_calibrated_publication_keeps_v1_probabilities_and_binds_revision(provider):
+def write_checked(provider, doc):
     from hashlib import sha256
-    from volleyball_daily import read_volleyball
-    from volleyball_model import scorelines
 
-    schedule(provider)
-    _, (card,) = run(provider)
-    doc = json.loads(provider.path.read_bytes())
-    assert doc["schema"] == "volleyball-daily-v2"
-    p = card.forecast.home_set_probability
-    assert card.forecast.scorelines[3, 0] > p**3
-    assert set(card.markets) == set(card.forecast.markets)
-    # Only the real v1 checksum may recover the previous distribution.
-    doc["schema"] = "volleyball-daily-v1"
-    provider.path.write_text(json.dumps(doc), encoding="utf-8")
-    assert not read_volleyball(path=provider.path, now=provider.now)
     row, = doc["cards"]
-    row.pop("checksum")
+    row.pop("checksum", None)
     plain = json.dumps([doc["schema"], doc["generated_at"], row], sort_keys=True, allow_nan=False)
     row["checksum"] = sha256(plain.encode()).hexdigest()
     provider.path.write_text(json.dumps(doc), encoding="utf-8")
-    legacy, = read_volleyball(path=provider.path, now=provider.now)
-    assert legacy.forecast.scorelines == scorelines(p)
-    doc["schema"] = "volleyball-daily-v2"
-    provider.path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+@pytest.mark.parametrize("schema", ["volleyball-daily-v1", "volleyball-daily-v2"])
+def test_calibrated_publication_keeps_v1_v2_probabilities_and_binds_revision(provider, schema):
+    from volleyball_daily import _snapshot, read_volleyball
+    from volleyball_model import calibrate_sets, forecast, parse_game, scorelines
+
+    current = schedule(provider)
+    target = parse_game(current[-1])
+    history = [parse_game(r) for r in provider.responses["games", 97, 2025] + current[:-1]]
+    base = forecast(target, history, observed_at=NOW)
+    expected = base if schema.endswith("v1") else calibrate_sets(base)
+    doc = dict(schema=schema, generated_at=NOW.isoformat(), cards=[_snapshot(target, expected, [], NOW)])
+    write_checked(provider, doc)
+    card, = read_volleyball(path=provider.path, now=provider.now)
+    assert card.forecast == expected
+    assert set(card.markets) == set(expected.markets)
+    p = base.home_set_probability
+    if schema.endswith("v1"):
+        assert card.forecast.scorelines == scorelines(p)
+    else:
+        assert card.forecast.scorelines[3, 0] > p**3
+    for other in ("volleyball-daily-v1", "volleyball-daily-v2", "volleyball-daily-v3"):
+        if other != schema:
+            provider.path.write_text(json.dumps({**doc, "schema": other}), encoding="utf-8")
+            assert not read_volleyball(path=provider.path, now=provider.now)
+    # A valid checksum must never allow a hybrid input on an older format.
+    doc["cards"][0]["fit"]["prior_home_set_probability"] = p
+    write_checked(provider, doc)
     assert not read_volleyball(path=provider.path, now=provider.now)
+
+
+def test_v3_roundtrip_price_blind_and_recorded_as_published(provider):
+    from volleyball_daily import publish, read_volleyball
+    from volleyball_history import performance
+    from volleyball_model import forecast, lead_markets, parse_game
+    from volleyball_quality import hybrid_forecast
+
+    current = schedule(provider)
+    history = [parse_game(r) for r in provider.responses["games", 97, 2025] + current[:-1]]
+    target = parse_game(current[-1])
+    expected = hybrid_forecast(target, history, observed_at=NOW)
+    base = forecast(target, history, observed_at=NOW)
+    provider.responses["odds", 97, 2026] = [price(offer(1, "Home +1.5", "1.12"))]
+    receipt = provider.path.with_name("history.json")
+    report = publish(provider.client(), path=provider.path, history_path=receipt)
+    assert report["model_offers"] == {"new": 1, "linked": 0}
+    doc = json.loads(provider.path.read_bytes())
+    assert doc["schema"] == "volleyball-daily-v3"
+    assert doc["cards"][0]["fit"]["prior_home_set_probability"] == base.home_set_probability
+    card, = read_volleyball(path=provider.path, now=NOW)
+    assert card.forecast == expected
+    assert len(card.markets) == 15
+    lead = lead_markets(expected, card.markets)[0]
+    logged, = performance(receipt, NOW.date(), NOW.date(), NOW)
+    assert logged["market"] == [lead.kind, lead.side, lead.line]
+    assert logged["probability"] == lead.probability
+    assert provider.calls == [("games", i, 2026) for i in [63, 66, 97, 113, 162, 172]] + [
+        ("games", 97, 2025), ("odds", 97, 2026)]
+
+
+def test_v3_rejects_invalid_hybrid_inputs_even_with_matching_checksum(provider):
+    from volleyball_daily import read_volleyball
+
+    schedule(provider)
+    run(provider)
+    doc = json.loads(provider.path.read_bytes())
+    assert doc["schema"] == "volleyball-daily-v3"
+    row = doc["cards"][0]
+    fields = row["fit"].copy()
+    del fields["prior_home_set_probability"]
+    for bad in [fields, dict(row["fit"], home_games=7), dict(row["fit"], home_logit=99.),
+                *(dict(fields, prior_home_set_probability=p) for p in [None, "0.5", True, 0., 1., 1.2])]:
+        row["fit"] = bad
+        write_checked(provider, doc)
+        assert not read_volleyball(path=provider.path, now=provider.now)
 
 
 def test_two_zurich_days_boundaries_and_following_games(provider):
@@ -541,7 +599,7 @@ def test_worker_requires_service_and_environment_key(monkeypatch, provider):
     assert "synthetic" not in provider.path.read_text(encoding="utf-8") + json.dumps(report)
 
 
-@pytest.mark.parametrize("change", ["swap", "kickoff", "price", "counts", "p"])
+@pytest.mark.parametrize("change", ["swap", "kickoff", "price", "counts", "p", "prior_p"])
 def test_revision_data_remains_bound_to_forecast(provider, change):
     from volleyball_daily import read_volleyball
 
@@ -561,6 +619,8 @@ def test_revision_data_remains_bound_to_forecast(provider, change):
         row["blocked"] = []
     elif change == "counts":
         row["fit"]["home_games"] = 5
+    elif change == "prior_p":
+        row["fit"]["prior_home_set_probability"] = 0.3
     else:
         row["fit"]["home_set_probability"] = 0.3
     provider.path.write_text(json.dumps(data), encoding="utf-8")

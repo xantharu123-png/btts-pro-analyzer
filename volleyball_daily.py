@@ -21,8 +21,9 @@ from api_budget import APIBudgetError, APIBudgetPriority
 from betting_math import MINIMUM_RECOMMENDED_DECIMAL_ODDS, validate_decimal_odds
 from runtime_paths import PROJECT_ROOT, RUNTIME_STATE_DIR, atomic_write_text
 from volleyball_model import (
-    LEAGUE_IDS, Forecast, Game, Market, calibrate_sets, forecast, parse_game, scorelines, set_markets, unambiguous_games,
+    LEAGUE_IDS, Forecast, Game, Market, calibrate_sets, parse_game, scorelines, set_markets, unambiguous_games,
 )
+from volleyball_quality import hybrid_forecast, rebuild_hybrid
 
 
 LEAGUE_NAMES = {
@@ -32,7 +33,8 @@ LEAGUE_NAMES = {
 _PROVIDER = "api-sports-volleyball"
 _ZURICH = ZoneInfo("Europe/Zurich")
 _LEGACY_SCHEMA = "volleyball-daily-v1"
-_SCHEMA = "volleyball-daily-v2"
+_CALIBRATED_SCHEMA = "volleyball-daily-v2"
+_SCHEMA = "volleyball-daily-v3"
 _PATH = RUNTIME_STATE_DIR / "volleyball_latest.json"
 
 
@@ -186,7 +188,7 @@ def _fixture(game):
 
 
 def _snapshot(game, prediction, games, observed):
-    # Store the fitted quantities once; all sixteen markets are exact functions of p.
+    # V3 also binds the prior set probability needed for the conditional fifth set.
     fit = {key: value for key, value in vars(prediction).items() if key not in ("markets", "scorelines")}
     fit["latest_day"] = prediction.latest_day.isoformat()
     return {"game": _fixture(game), "fit": fit, "observed_at": observed.isoformat(),
@@ -355,9 +357,9 @@ def publish(source: VolleyballSource, *, path: Path, history_path: Path | None =
         observed = source.clock()
         for game in games:
             if _target(game, observed):
-                fit = forecast(game, prior + [g for g in games if g is not game], observed_at=observed)
+                fit = hybrid_forecast(game, prior + [g for g in games if g is not game], observed_at=observed)
                 if fit is not None:
-                    predictions.setdefault(league, []).append((game, calibrate_sets(fit), observed))
+                    predictions.setdefault(league, []).append((game, fit, observed))
 
     cards = []
     for league, candidates in predictions.items():
@@ -442,10 +444,17 @@ def _load_card(raw, generated, schema):
     if (observed.utcoffset() is None or observed > generated or not _target(game, generated)
             or observed.astimezone(_ZURICH).date() != generated.astimezone(_ZURICH).date()):
         raise ValueError("invalid_time")
-    fit = _load_fit(raw["fit"], game)
     if schema == _SCHEMA:
-        fit = calibrate_sets(fit)
-    elif schema != _LEGACY_SCHEMA:
+        fields = raw["fit"].copy()
+        prior = fields.pop("prior_home_set_probability")
+        if type(prior) is not float or not 0 < prior < 1:
+            raise ValueError("invalid_prior_probability")
+        fit = rebuild_hybrid(_load_fit(fields, game), prior)
+    elif schema == _CALIBRATED_SCHEMA:
+        fit = calibrate_sets(_load_fit(raw["fit"], game))
+    elif schema == _LEGACY_SCHEMA:
+        fit = _load_fit(raw["fit"], game)
+    else:
         raise ValueError("invalid_schema")
     following = []
     for key, team in (("next_home", game.home_id), ("next_away", game.away_id)):
@@ -473,7 +482,8 @@ def read_volleyball(*, now: datetime | None = None, path: Path | None = None) ->
             return ()
         doc = json.loads(path.read_bytes())
         generated = datetime.fromisoformat(doc["generated_at"])
-        if (doc["schema"] not in (_LEGACY_SCHEMA, _SCHEMA) or generated.utcoffset() is None or now.utcoffset() is None
+        if (doc["schema"] not in (_LEGACY_SCHEMA, _CALIBRATED_SCHEMA, _SCHEMA)
+                or generated.utcoffset() is None or now.utcoffset() is None
                 or generated > now or generated.astimezone(_ZURICH).date() != now.astimezone(_ZURICH).date()
                 or not isinstance(doc["cards"], list)):
             return ()
