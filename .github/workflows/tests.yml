@@ -129,6 +129,7 @@ jobs:
           tests/test_live_football_feed.py
           tests/test_live_background_budget.py
           tests/test_live_background.py
+          tests/test_live_automatic.py
           tests/test_live_football_schedule.py
           tests/test_live_stat_archive.py
           tests/test_live_stat_archive_report.py

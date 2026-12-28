@@ -1,4 +1,4 @@
-"""One scheduled statistics tick. No discovery, forecast, settlement job or tip receipts."""
+"""One scheduled statistics tick, with offline automatic selections and settlement."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -83,7 +83,8 @@ def collect(*, clock=_utc_now, archive_path=None, state_path=STATE):
 
     source = LiveFootballSource(load_app_config().api_football_key)
     started = monotonic()
-    report = {"status": "ok", "eligible": len(games), "batches": 0, "received": 0, "written": 0}
+    report = {"status": "ok", "eligible": len(games), "batches": 0, "received": 0, "written": 0,
+              "automatic_new": 0, "automatic_settled": 0, "automatic_errors": 0}
     remaining = api_budget.LIVE_TICKER_DAILY_CAP
     for pos in range(0, len(games), BATCH_SIZE):
         current = clock()
@@ -125,7 +126,8 @@ def collect(*, clock=_utc_now, archive_path=None, state_path=STATE):
                 wait[_key(game)] = int((game.kickoff + WINDOW).timestamp())
             valid.append(row)
         report["received"] += len(valid)
-        report["written"] += archive.record_live_batch(valid, received_at=received, db_path=path)
+        report["written"] += archive.record_live_batch(valid, received_at=received, db_path=path,
+                                                       automatic_clock=clock, report=report)
     if report["batches"]:
         atomic_write_text(state_path, json.dumps({"version": 1, "until": wait}))
     return report

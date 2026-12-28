@@ -135,8 +135,15 @@ def _unambiguous_count_stats(payload, home_id: int, away_id: int) -> dict:
 
 
 def _reuse_live_terminal(fixture, received_at, *, statistics=None):
-    """Research may consume a received result, but never affect this settlement."""
+    """Reuse a received result, never add a request or change forecast settlement."""
     try:
+        if fixture["fixture"]["status"]["short"] in {"AET", "PEN"}:
+            # No full-time totals for the statistics study. Bind the regulation
+            # score to an existing automatic selection only, including its league.
+            if isinstance(fixture.get("league"), Mapping):
+                from live_stat_archive import settle_extra_time_tips
+                settle_extra_time_tips(fixture, received_at)
+            return
         from live_stat_archive import record_terminal_fixture
         record_terminal_fixture(fixture, received_at, statistics=statistics)
     except Exception as exc:
@@ -445,7 +452,7 @@ def run_forecast_evidence_settlements(
                 errors.append('football:regulation_score_invalid' if status_code == 'FT' else
                               'football:regulation_score_unproven')
                 continue
-            if status_code == 'FT' and provider_id not in archived_inline:
+            if provider_id not in archived_inline:
                 archived_inline.add(provider_id)
                 _reuse_live_terminal(item, details_observed)
             if form_comparison_path is not None and status_code == 'FT':
