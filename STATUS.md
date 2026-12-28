@@ -4,21 +4,28 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 28.12.2026 – codex/live-automatik-20261228
+## Stand: 28.12.2026 – codex/sondermaerkte-20261228
 
-[Live-Automatik](docs/audits/2026-12-28-live-automatik.md) auf #248
-(`f13b5df`; [voriger Audit](docs/audits/2026-12-28-umsetzung-gesamt-audit.md)).
-Der bestehende Timer nutzt reguläre Detailpakete für die Berechnung nach
-derselben Auswahl wie der Tab. Separate Ersterfassung pro Spiel/Markt/Seite
-in `live_stat_archive.db` → `live_automatic_tips_v1`. Abrechnung mit den
-eingehenden Ergebnissen. Anzeige-Belege und öffentliche Bilanz bleiben
-unverändert. Kein Extrascan, keine Backups, keine neue Timer-Einheit.
+[Sondermärkte: fünf Prüfungen](docs/audits/2026-12-28-sondermaerkte-historie.md)
+auf #249 (`e5622a8`). Eigene Ansicht Wettfinder → Sondermärkte. Reguläre
+Spieldaten, keine neuen Abrufe oder Backups. Fußball: mindestens eine
+Halbzeit gewinnen, zuerst zwei Tore, Torserie. Handball: Team 30+/33+.
+Volleyball: Satzserie und Sieg mit Satzverlust. ATP: beide je mindestens
+zwei Doppelfehler. E-Sport: Map-Handicaps getrennt nach Bo3/Bo5.
 
-Lokal 44 Testdateien je Preisvertrag, 1.190 bestanden und zwei Skips je Lauf.
-Release nur nach grüner CI, isolierter Prüfung und Fast-Forward. Nächster
-Nachweis: `automatic_new` beim ersten regulären Signal, danach Ergebnis im
-Archiv prüfen. Keine rückwirkende Wertung von Borneo–Madura. Die Messungen
-zu V4, E-Sport und NHL bleiben getrennt, Tennis (403) auf Nutzerwunsch offen.
+Modellvergleich, keine Haupttipp- oder Wettscheinfreigabe. Erst berechnen,
+dann bei Fußball eindeutige Spezialpreise aus regulären Seiten prüfen
+(`special_football_prices_v1.json`). Nur exakte aktuelle Angebote zählen;
+unter 1,20 fällt die entsprechende Zeile weg. Keine automatische SpinBetter-
+Anbindung. Eigene Preise nur zum Vergleich je Auswahl/Spielstand der Prognose,
+kein Speichern von Einsätzen. Keine Übertragung von Siegquoten.
+
+Release erst nach CI und isolierter VPS-Prüfung. Nächste Nachweise:
+tatsächliche Abdeckung mit passenden Sonderpreisen, neue Spieltage getrennt
+abrechnen; ohne Preis keine Rendite. Tenniszugang (403) weiter offen.
+[Live-Automatik #249](docs/audits/2026-12-28-live-automatik.md):
+`automatic_new` und Abrechnung beim nächsten regulären Signal nachprüfen.
+Die Messungen zu V4, E-Sport und NHL bleiben getrennt.
 
 ### Vorheriger Stand #246
 

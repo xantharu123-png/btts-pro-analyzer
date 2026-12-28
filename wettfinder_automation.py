@@ -2740,7 +2740,18 @@ def _compound_quote_options(packets, rows, quotes, *, now, model_anchors=()):
     return options
 
 
+def _publish_special_football_prices(state_path, quotes, *, now):
+    if isinstance(quotes, CompoundQuotes) and quotes.special_football:
+        try:
+            from special_football_prices import publish
+            publish(Path(state_path).parent, quotes.special_football.values(), now=now)
+            quotes.special_football.clear()
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Special football price write failed (%s)", type(exc).__name__)
+
+
 def _publish_football_compounds(state_path, publication, packets, quotes, *, now, allow_empty=False):
+    _publish_special_football_prices(state_path, quotes, now=now)
     if not packets and not allow_empty:
         return
     from football_compound_publication import FILENAME, write_football_compounds
@@ -6465,6 +6476,8 @@ def refresh_prices_only(*, state_path=STATE_PATH, config=None, now=None, quote_l
         if compound_quotes:
             _publish_football_compounds(path, document['generated_at'], compound_packets, compound_quotes,
                                         now=_utc(now or datetime.now(timezone.utc)))
+        elif isinstance(compound_quotes, CompoundQuotes) and compound_quotes.special_football:
+            _publish_special_football_prices(path, compound_quotes, now=_utc(now or datetime.now(timezone.utc)))
         # Still under the publication lock, so the nightly run cannot overlap.
         if canonical:
             summary['lead_receipt'] = _record_visible_default_leads(path, now=now)

@@ -3222,6 +3222,7 @@ class CompoundQuotes(dict):
         super().__init__()
         self.books = {}
         self.models = {}
+        self.special_football = {}
 
 
 def _football_compound_prices(entries, receipts, candidates, targets, *, fetched_at, model_anchors=(),
@@ -3476,6 +3477,16 @@ def fetch_football_consensus(
                 model_anchors=anchors_by_fixture.get(fixture_id, ()),
                 books=compound_quotes.books if isinstance(compound_quotes, CompoundQuotes) else None)
             compound_quotes.update(matched)
+            if isinstance(compound_quotes, CompoundQuotes):
+                try:
+                    from special_football_prices import capture
+                    batch = capture(entries, entry_receipts, fixture_candidates, fetched_at=fetched_at,
+                                    anchors=anchors_by_fixture.get(fixture_id, ()))
+                    if batch is not None:
+                        compound_quotes.special_football[fixture_id] = batch
+                except Exception as exc:
+                    import logging
+                    logging.getLogger(__name__).warning("Special football price parse failed (%s)", type(exc).__name__)
             compound_audit["matched_fixtures"] += bool(matched)
             compound_audit["matched_quotes"] += len(matched)
         if failure is not None:
