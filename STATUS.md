@@ -4,35 +4,26 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 28.12.2026 – codex/spielmaerkte-20261228
+## Stand: 28.12.2026 – codex/volleyball-qualitaet-20261228
 
-Release auf Basis von #250 (`ec95a69`). Wettfinder →
-Sondermärkte: [Schussmehrheit](docs/audits/2026-12-28-schussmehrheit.md)
-(alle Schüsse, Gleichstand als eigener Ausgang) und
-[NHL-Spielerpunkte](docs/audits/2026-12-28-nhl-spielerpunkte.md)
-(1+ bei Einsatz, nach vorheriger Eiszeit und Rolle). Im bestehenden
-[Fußballvergleich](docs/audits/2026-12-28-sondermaerkte-historie.md)
-bleiben Halbzeitgewinn, Rennen bis zwei und zwei Tore in Folge getrennt.
-Erklärung je Auswahl und präzisere Preiserkennung. Handball, Volleyball,
-Tennis und E-Sport unverändert. Kein Extrascan, kein Backup.
+[Volleyball-Hybrid v3](docs/audits/2026-12-28-volleyball-hybrid.md) auf
+#251: Ballpunkte, knappe Sätze, Gegner und teambezogener Heimvorteil
+bis 2:2, dann bedingte Siegerchance wie v2. [Erster Versuch](docs/audits/2026-12-28-volleyball-qualitaet.md)
+mit separater Fünftsatz-Gleichung bleibt nur im Offlinevergleich.
+796 Trainingsspiele und 2.007 spätere Vergleichsspiele: 1.444 statt
+1.420 simulierte Haupttreffer. Alle Prüfregeln bestanden; kein Renditebeleg.
 
-Nur Modellvergleich, keine Haupttipps oder Wettscheine. Erst rechnen, dann
-Fußballpreise aus den regulären Seiten exakt zuordnen; bekannte Preise
-unter 1,20 entfernen nur die betroffene Auswahl. Keine automatische
-SpinBetter-Anbindung, keine Übertragung von Siegquoten auf Spieler.
-NHL-Namen erst aus regulären neuen Spielberichten; ältere Einsätze
-bleiben für die Eiszeit nutzbar. Eigene Quoten nur zum Vergleich.
-Keine Rendite aus Modellwerten.
+V1/V2 weiter lesbar; v3 ab nächster regulärer Veröffentlichung. Sondermärkte
+nutzen die Satzpfade. Keine neuen Abrufe, keine neue Preisregel, kein Backup.
+279 gezielte Tests je Preisregel, Ruff und historischer Kartenvergleich grün.
+Release nur nach grüner CI und isolierter Prüfung des Merge-Stands auf dem VPS.
+Danach v3 und Prognosen an neuen Spieltagen separat prüfen.
 
-Lokale QA: Tests für Marktzuordnung, Preisgrenze, Filter und NHL-Import,
-inkl. Übergang von vier alten Spielberichten zum fünften mit Namen.
-Beide Preisregeln geprüft, keine Vollsuite. Veröffentlichung nur nach
-grüner CI und isolierter Prüfung des exakten Merge-Stands auf dem VPS.
-Offen: separate neue Spieltage und Verfügbarkeit passender Angebote
-prüfen. Tenniszugang (403) weiterhin offen.
-[Live-Automatik #249](docs/audits/2026-12-28-live-automatik.md):
-`automatic_new` und Abrechnung beim nächsten regulären Signal nachprüfen.
-Die Messungen zu V4, E-Sport und NHL bleiben getrennt.
+Produktionsbasis #251: Schussmehrheit, Fußball-Sondermärkte und
+NHL-Spielerpunkte im Modellvergleich. Neue Namen und passende Angebote
+im regulären Betrieb prüfen. [Live-Automatik #249](docs/audits/2026-12-28-live-automatik.md):
+`automatic_new` und Abrechnung beim nächsten regulären Signal prüfen.
+Tenniszugang (403) offen. V4, E-Sport und NHL getrennt weiter messen.
 
 ### Vorheriger Stand #246
 

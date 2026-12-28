@@ -22,6 +22,19 @@ def _game(p=.60, *, start=NOW + timedelta(hours=2), event=712):
     return volleyball_daily.VolleyballCard(game, fit, fit.markets, NOW)
 
 
+def test_hybrid_names_the_opening_set_and_does_not_assume_uniform_paths():
+    from volleyball_quality import rebuild_hybrid
+    from special_markets import build_games
+
+    original = _game(.61)
+    fit = rebuild_hybrid(original.forecast, .67)
+    card = replace(original, forecast=fit, markets=fit.markets)
+    records = surface.build_volleyball_cards(card, now=NOW)
+    assert "ersten Satz" in records[0].analysis_basis and "61.0 %" in records[0].analysis_basis
+    match, = build_games({}, now=NOW, volleyball=(card,))
+    assert "gleich gewichtet" not in match.basis
+
+
 def _page(monkeypatch, *games, sport="Volleyball", handball=(), filters=None, **kwargs):
     monkeypatch.setattr(volleyball_daily, "read_volleyball", lambda *, now: games)
     return _render(monkeypatch, handball, filters={

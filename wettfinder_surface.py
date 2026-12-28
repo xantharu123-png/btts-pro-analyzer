@@ -674,6 +674,8 @@ def _volleyball_selection(game, market) -> str:
 
 
 def _volleyball_basis(game, fit, side: str) -> str:
+    from volleyball_quality import HybridForecast
+
     # Totals have no selected team, so describe the home team's match-up.
     if side == "away":
         team, venue, own, other = game.away_name, "auswärts", fit.away_games, fit.home_games
@@ -681,7 +683,8 @@ def _volleyball_basis(game, fit, side: str) -> str:
     else:
         team, venue, own, other = game.home_name, "zu Hause", fit.home_games, fit.away_games
         chance, neutral = fit.home_set_probability, fit.neutral_home_set_probability
-    return (f"Satzchance für {team}: {format_probability(chance)} {venue}, "
+    label = "Chance auf den ersten Satz" if isinstance(fit, HybridForecast) else "Satzchance"
+    return (f"{label} für {team}: {format_probability(chance)} {venue}, "
             f"{format_probability(neutral)} auf neutralem Feld. "
             f"Mit Gegnerstärke aus {own} eigenen Ligaspielen und {other} des Gegners.")
 

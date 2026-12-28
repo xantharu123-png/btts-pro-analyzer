@@ -5,7 +5,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import product
 import json
-from math import log
+from math import exp, log
 import os
 from types import SimpleNamespace
 
@@ -57,6 +57,47 @@ def test_uses_actual_v2_score_distribution_even_when_prices_hide_some_markets():
     assert prob["WIN_DROP_SET_AWAY"] == pytest.approx(scores[1, 3] + scores[2, 3])
     assert prob == volleyball([{"volleyball_card": replace(card, markets=card.markets[:1])}])
     assert prob != volleyball([{"volleyball_card": _card()}])
+
+
+@pytest.mark.parametrize("p", [.31, .50, .73])
+def test_hybrid_streaks_by_complement_and_win_with_set_lost(p):
+    from special_sets import volleyball
+    from volleyball_quality import HYBRID_PARAMS, rebuild_hybrid
+
+    card = _card(p)
+    fit = rebuild_hybrid(card.forecast, .67)
+    result = volleyball([{"volleyball_card": replace(card, forecast=fit, markets=fit.markets[:1])}])
+    prior = _card(.67, calibrated=True).forecast.scorelines
+    for side, home in (("HOME", True), ("AWAY", False)):
+        def orient(scores):
+            return scores if home else {(a, h): v for (h, a), v in scores.items()}
+
+        old, scores = orient(prior), orient(fit.scorelines)
+        fifth = old[3, 2] / (old[3, 2] + old[2, 3])
+        # From tied sets, WL and LW return to a tie. Conditional on a one-set
+        # lead, multiply the leader's baseline odds by the state factor.
+        q = p if home else 1 - p
+        factor = exp(HYBRID_PARAMS.normal[5])
+        wl = q * (1 - q) / (1 - q + q * factor)
+        lw = (1 - q) * q / (q + (1 - q) * factor)
+        # No WW: 0:3, 1:3, WLWL followed by either outcome, WLLWL or LWLWL.
+        no_pair = scores[0, 3] + scores[1, 3] + wl**2 + (wl * lw + lw**2) * (1 - fifth)
+        assert result[f"SET_STREAK2_{side}"] == pytest.approx(1 - no_pair)
+        assert result[f"WIN_DROP_SET_{side}"] == pytest.approx(scores[3, 1] + scores[3, 2])
+
+
+def test_hybrid_rejects_mixed_or_missing_evidence_without_legacy_fallback():
+    from special_sets import volleyball
+    from volleyball_quality import rebuild_hybrid
+
+    card = _card()
+    fit = rebuild_hybrid(card.forecast, .67)
+    for bad in (replace(fit, prior_home_set_probability=float("nan")),
+                replace(fit, prior_home_set_probability=.45),
+                replace(fit, markets=card.forecast.markets),
+                replace(fit, scorelines=card.forecast.scorelines),
+                replace(fit, scorelines=card.forecast.scorelines, markets=card.forecast.markets)):
+        assert volleyball([{"volleyball_card": replace(card, forecast=bad)}]) == {}
 
 
 def test_volleyball_rejects_broken_or_mixed_evidence():

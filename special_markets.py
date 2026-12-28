@@ -148,8 +148,8 @@ def _other_games(handball, volleyball, now):
         values = special_sets.volleyball([{'volleyball_card': card}])
         if values:
             game = card.game
-            basis = ('Best of 5. Aus den Wahrscheinlichkeiten für die einzelnen Satzergebnisse. '
-                     'Gleich mögliche Reihenfolgen werden gleich gewichtet. Auch drei Sätze in Folge zählen.')
+            basis = ('Wer zuerst drei Sätze gewinnt, gewinnt das Spiel. '
+                     'Zwei Satzsiege in Folge zählen auch innerhalb einer längeren Serie.')
             yield Game('Volleyball', str(game.game_id), start, game.home_name, game.away_name, basis,
                        _picks(values, game.home_name, game.away_name), repr((observed, game.home_id, game.away_id)))
 
