@@ -718,71 +718,20 @@ def _select_featured(
 ) -> tuple[RiskBetCard, ...]:
     """Highlight checked scenarios, only after whole-event price-blind coherence."""
 
-    ordered = tuple(card for card in ordered
-                    if card.context_check_current and not card.missing_core_data
-                    and card.model_probability is not None
-                    and card.evidence_code != 'RESEARCH'
-                    and card.price_check_current)
-    established = tuple(
-        card for card in ordered if card.evidence_code != "RESEARCH"
-    )
-    research = tuple(card for card in ordered if card.evidence_code == "RESEARCH")
-    selected: list[RiskBetCard] = []
-    selected_ids: set[str] = set()
-    featured_events: set[tuple[str, str]] = set()
-    simple_selected = False
-
-    def fill_from(cohort: tuple[RiskBetCard, ...]) -> None:
-        nonlocal simple_selected
-
-        # Use informative non-basis scenarios first and keep events diverse.
-        for card in cohort:
-            if len(selected) == max_featured:
-                return
-            event = _event_identity(card)
-            if card.simple_market or event in featured_events:
-                continue
-            selected.append(card)
-            selected_ids.add(card.candidate_id)
-            featured_events.add(event)
-
-        # A single simple 1+ scenario may be featured when a concrete pro
-        # exists, but these broad safety lines can never dominate the top.
-        if not simple_selected:
-            for card in cohort:
-                if len(selected) == max_featured:
-                    return
-                event = _event_identity(card)
-                if (
-                    not card.simple_market
-                    or card.candidate_id in selected_ids
-                    or event in featured_events
-                    or not card.pros
-                ):
-                    continue
-                selected.append(card)
-                selected_ids.add(card.candidate_id)
-                featured_events.add(event)
-                simple_selected = True
-                break
-
-        # If only a few events exist, a second non-simple scenario from an
-        # event is still useful and remains inside the hard event cap applied
-        # before this selection step.
-        for card in cohort:
-            if len(selected) == max_featured:
-                return
-            if card.candidate_id in selected_ids or card.simple_market:
-                continue
-            selected.append(card)
-            selected_ids.add(card.candidate_id)
-
-    # Research and incomplete checks remain additional cards, never top-slot
-    # filler. Price-check coverage cannot change the prior direction anchor.
-    fill_from(established)
-    if len(selected_ids) == len(established):
-        fill_from(research)
-    return tuple(selected)
+    eligible = tuple(card for card in ordered
+                     if not card.simple_market and card.context_check_current
+                     and not card.missing_core_data and card.model_probability is not None
+                     and card.evidence_code != 'RESEARCH' and card.price_check_current)
+    # One per game first; only then a second risk scenario. Never promote
+    # a basic market or a research candidate to fill an unused slot.
+    first, additional = {}, []
+    for card in eligible:
+        key = _event_identity(card)
+        if key in first:
+            additional.append(card)
+        else:
+            first[key] = card
+    return (*first.values(), *additional)[:max_featured]
 
 
 def compose_riskobet_catalog(
@@ -952,6 +901,19 @@ def _price_markup(card: RiskBetCard, *, compact: bool) -> str:
     )
 
 
+def _visible_cons(card: RiskBetCard) -> tuple[str, ...]:
+    # Older snapshots include an internal explanation of the market choice.
+    # Preserve their evidence; only replace this stock sentence for the exact line.
+    if card.market_key != "underdog_team_over_0_5_90_minutes":
+        return card.cons
+    old = "Ein Tor ist ein einfacher Markt und wird nur wegen des konkreten Modellfaktors gezeigt."
+    facts = tuple(item for item in card.cons if item != old)
+    if card.model_probability is None or old not in card.cons:
+        return facts
+    chance = format_riskobet_probability(1 - card.model_probability).replace(".", ",")
+    return (f"Der Außenseiter bleibt ohne Tor: {chance} im Modell.", *facts)
+
+
 def render_riskobet_card_html(card: RiskBetCard, *, show_price: bool = True) -> str:
     """Render sport facts; evidence and cautious estimates stay internal."""
 
@@ -972,7 +934,7 @@ def render_riskobet_card_html(card: RiskBetCard, *, show_price: bool = True) -> 
     return (
         f'<article class="rb-card rb-card-featured" data-key="'
         f'{escape(card.candidate_id, quote=True)}" '
-        f'aria-label="Risiko-Szenario für {escape(card.event_label, quote=True)}">'
+        f'aria-label="{"Basismarkt" if card.simple_market else "Risiko-Szenario"} für {escape(card.event_label, quote=True)}">'
         '<div class="rb-status-row">'
         f"{_badge('sport', 'neutral', card.sport)}"
         f"{_badge('context', card.context_tone, card.context_label)}"
@@ -989,7 +951,7 @@ def render_riskobet_card_html(card: RiskBetCard, *, show_price: bool = True) -> 
         f"<strong>{escape(probability)}</strong></div></div>"
         '<div class="rb-reasons">'
         f"{_reason_block('pro', 'Modellgrundlage', card.pros)}"
-        f"{_reason_block('contra', 'Spricht dagegen', card.cons)}"
+        f"{_reason_block('contra', 'Spricht dagegen', _visible_cons(card))}"
         "</div>"
         f"{missing}"
         f"{_price_markup(card, compact=False) if show_price else ''}"
@@ -1003,7 +965,7 @@ def render_riskobet_compact_row_html(card: RiskBetCard, *, show_price: bool = Tr
 
     probability = format_riskobet_probability(card.model_probability)
     pros = tuple(text for value in card.pros if (text := customer_riskobet_note(value)))
-    cons = tuple(text for value in card.cons if (text := customer_riskobet_note(value)))
+    cons = tuple(text for value in _visible_cons(card) if (text := customer_riskobet_note(value)))
     reason_pro = ('<span class="rb-row-pro"><b>Grundlage:</b> '
                   + escape(pros[0]) + '</span>') if pros else ''
     reason_contra = ('<span class="rb-row-contra"><b>Contra:</b> '
@@ -1019,7 +981,7 @@ def render_riskobet_compact_row_html(card: RiskBetCard, *, show_price: bool = Tr
     return (
         f'<article class="rb-row" data-key="'
         f'{escape(card.candidate_id, quote=True)}" '
-        f'aria-label="Risiko-Szenario für {escape(card.event_label, quote=True)}">'
+        f'aria-label="{"Basismarkt" if card.simple_market else "Risiko-Szenario"} für {escape(card.event_label, quote=True)}">'
         '<div class="rb-row-event">'
         '<span class="rb-row-meta">'
         f"{escape(card.sport)} · {escape(card.competition)} · "

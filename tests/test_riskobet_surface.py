@@ -758,8 +758,10 @@ def test_featured_is_capped_at_three_and_simple_markets_cannot_dominate():
 
     catalog = surface.compose_riskobet_catalog([*simple, *useful])
 
-    assert len(catalog.featured) == 3
-    assert sum(card.simple_market for card in catalog.featured) == 1
+    # A simple market stays available but cannot fill an empty risk slot.
+    assert len(catalog.featured) == 2
+    assert all(not card.simple_market for card in catalog.featured)
+    assert {card.candidate_id for card in catalog.additional} == {c.candidate_id for c in simple}
     assert {card.candidate_id for card in catalog.cards} == {
         card.candidate_id for card in [*simple, *useful]
     }

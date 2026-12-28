@@ -4,7 +4,26 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 28.12.2026 – codex/nhl-underdog-20261228
+## Stand: 28.12.2026 – codex/nhl-vergleich-20261228
+
+[Marktvergleich & NHL-Prüfung](docs/audits/2026-12-28-wettfinder-30-tage-nhl.md)
+auf Basis df7ba7e (#246). RisikoBet trennt Basismärkte und Risiko-Szenarien
+nach der gemeinsamen Eignungsprüfung. Keine einfachen Märkte im Topbereich.
+Getrennte Seiten, gleiche Mobilansicht. Keine Modell- oder Preisänderung.
+
+Fußball: 12 als Haupttipp 14/14, insgesamt 71/94; Gast unter 1,5 als
+Haupttipp 48/60, insgesamt 213/324. Beide würden bei pauschalem Austausch
+je vier Treffer verlieren. Wiederholbar: `python -m scripts.market_followup`
+(Argumente im Bericht). Handball-Linien 32 Paare aus einer Woche; Volleyball
+ab 23.12. 18/23. NHL: 208 spätere Spiele, kein stabiler Modellvorteil;
+`python -m scripts.nhl_offline_review` bleibt offline.
+
+Lokal 664 Tests je Preisregel und Ruff grün. Release nur nach grüner CI
+und isolierter VPS-Prüfung. Keine Extrascans oder Backups. Offen bleiben
+die regulären Handball-, Volleyball- und NHL-Messungen inklusive eigener
+Preispaare des neuen Außenseiterprofils; separate Studien nicht öffnen.
+
+### Vorheriger Stand #246
 
 [NHL-Außenseiterprofil](docs/audits/2026-12-28-nhl-aussenseiter.md)
 auf Basis von [#245](docs/audits/2026-12-27-nhl-quotenpaket.md) (`ee7d513`).
