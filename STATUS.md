@@ -4,25 +4,32 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 28.12.2026 – codex/sondermaerkte-20261228
+## Stand: 28.12.2026 – codex/spielmaerkte-20261228
 
-[Sondermärkte: fünf Prüfungen](docs/audits/2026-12-28-sondermaerkte-historie.md)
-auf #249 (`e5622a8`). Eigene Ansicht Wettfinder → Sondermärkte. Reguläre
-Spieldaten, keine neuen Abrufe oder Backups. Fußball: mindestens eine
-Halbzeit gewinnen, zuerst zwei Tore, Torserie. Handball: Team 30+/33+.
-Volleyball: Satzserie und Sieg mit Satzverlust. ATP: beide je mindestens
-zwei Doppelfehler. E-Sport: Map-Handicaps getrennt nach Bo3/Bo5.
+Release auf Basis von #250 (`ec95a69`). Wettfinder →
+Sondermärkte: [Schussmehrheit](docs/audits/2026-12-28-schussmehrheit.md)
+(alle Schüsse, Gleichstand als eigener Ausgang) und
+[NHL-Spielerpunkte](docs/audits/2026-12-28-nhl-spielerpunkte.md)
+(1+ bei Einsatz, nach vorheriger Eiszeit und Rolle). Im bestehenden
+[Fußballvergleich](docs/audits/2026-12-28-sondermaerkte-historie.md)
+bleiben Halbzeitgewinn, Rennen bis zwei und zwei Tore in Folge getrennt.
+Erklärung je Auswahl und präzisere Preiserkennung. Handball, Volleyball,
+Tennis und E-Sport unverändert. Kein Extrascan, kein Backup.
 
-Modellvergleich, keine Haupttipp- oder Wettscheinfreigabe. Erst berechnen,
-dann bei Fußball eindeutige Spezialpreise aus regulären Seiten prüfen
-(`special_football_prices_v1.json`). Nur exakte aktuelle Angebote zählen;
-unter 1,20 fällt die entsprechende Zeile weg. Keine automatische SpinBetter-
-Anbindung. Eigene Preise nur zum Vergleich je Auswahl/Spielstand der Prognose,
-kein Speichern von Einsätzen. Keine Übertragung von Siegquoten.
+Nur Modellvergleich, keine Haupttipps oder Wettscheine. Erst rechnen, dann
+Fußballpreise aus den regulären Seiten exakt zuordnen; bekannte Preise
+unter 1,20 entfernen nur die betroffene Auswahl. Keine automatische
+SpinBetter-Anbindung, keine Übertragung von Siegquoten auf Spieler.
+NHL-Namen erst aus regulären neuen Spielberichten; ältere Einsätze
+bleiben für die Eiszeit nutzbar. Eigene Quoten nur zum Vergleich.
+Keine Rendite aus Modellwerten.
 
-Release erst nach CI und isolierter VPS-Prüfung. Nächste Nachweise:
-tatsächliche Abdeckung mit passenden Sonderpreisen, neue Spieltage getrennt
-abrechnen; ohne Preis keine Rendite. Tenniszugang (403) weiter offen.
+Lokale QA: Tests für Marktzuordnung, Preisgrenze, Filter und NHL-Import,
+inkl. Übergang von vier alten Spielberichten zum fünften mit Namen.
+Beide Preisregeln geprüft, keine Vollsuite. Veröffentlichung nur nach
+grüner CI und isolierter Prüfung des exakten Merge-Stands auf dem VPS.
+Offen: separate neue Spieltage und Verfügbarkeit passender Angebote
+prüfen. Tenniszugang (403) weiterhin offen.
 [Live-Automatik #249](docs/audits/2026-12-28-live-automatik.md):
 `automatic_new` und Abrechnung beim nächsten regulären Signal nachprüfen.
 Die Messungen zu V4, E-Sport und NHL bleiben getrennt.

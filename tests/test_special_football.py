@@ -27,7 +27,7 @@ def pair(home=1.5, away=1.1):
     return [row("HOME_OVER_0_5", 1 - math.exp(-home)), row("AWAY_UNDER_1_5", (1 + away) * math.exp(-away))]
 
 
-def test_seven_markets_no_uncorroborated_draw_or_price_effect():
+def test_ten_markets_no_uncorroborated_draw_or_price_effect():
     rows = pair()
     p = projections(rows)
     assert set(p) == {
@@ -38,9 +38,13 @@ def test_seven_markets_no_uncorroborated_draw_or_price_effect():
         "RACE2_NONE",
         "STREAK2_HOME",
         "STREAK2_AWAY",
+        "SHOTS_HOME",
+        "SHOTS_DRAW",
+        "SHOTS_AWAY",
     }
     assert all(0 < q < 1 for q in p.values())
     assert sum(p[key] for key in p if key.startswith("RACE2_")) == pytest.approx(1)
+    assert sum(p[key] for key in p if key.startswith("SHOTS_")) == pytest.approx(1)
     assert p == projections(
         [
             dict(r, reference_quote=object(), minimum_odds=0, odds=8, reference_price_bound=object())
@@ -125,3 +129,14 @@ def test_frozen_logit_inputs_and_additional_regulation_bounds():
     assert not projections(rows + [row("RESULT_HOME", 0.6), row("RESULT_AWAY", 0.6)])
     assert not projections([dict(r, model_version="another-version") for r in rows])
     assert not projections([dict(r, prediction_version="conflicting-version") for r in rows])
+
+
+def test_shot_majority_is_a_separate_three_way_market():
+    for home, away, favorite, opponent in [(2.0, 0.9, "HOME", "AWAY"), (0.9, 2.0, "AWAY", "HOME")]:
+        rows = pair(home, away)
+        p = projections(rows)
+        assert 0 < p["SHOTS_DRAW"] < 1
+        assert p["SHOTS_" + favorite] > p["SHOTS_" + opponent]
+        assert p == projections([dict(r, total_shots=99, shots_on_goal=1, odds=1.25) for r in rows])
+        assert p["SHOTS_HOME"] != p["HALF_WIN_HOME"]
+        assert p["SHOTS_HOME"] + p["SHOTS_AWAY"] < 1

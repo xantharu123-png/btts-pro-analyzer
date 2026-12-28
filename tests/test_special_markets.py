@@ -40,7 +40,10 @@ def test_calculate_first_then_use_only_matching_lines(monkeypatch):
     plain, = build_games(game(), now=NOW, price_lookup=lambda *a, **kw: {})
     checked, = build_games(game(reference_quote=None), now=NOW, price_lookup=prices)
     assert calls == ['model', 'model', 'price']
-    assert len(plain.picks) == 7
+    assert len(plain.picks) == 10
+    assert {p.key for p in plain.picks if p.family == 'Schussmehrheit'} == {
+        'SHOTS_HOME', 'SHOTS_DRAW', 'SHOTS_AWAY',
+    }
     assert [(p.key, p.probability) for p in checked.picks] == [
         (p.key, p.probability) for p in plain.picks if p.key != 'HALF_WIN_HOME']
     assert [p.probability for p in checked.picks] == sorted((p.probability for p in checked.picks), reverse=True)
@@ -116,6 +119,12 @@ def test_wettfinder_view_paging_escaping_filters_and_labels():
     assert not page.exception
     body = '\n'.join(m.value for m in page.markdown)
     assert 'zuerst' in body and 'in Folge' not in body and 'Alpha21' not in body
+    page.selectbox(key='special_family').set_value('Schussmehrheit').run()
+    assert not page.exception
+    body = '\n'.join(m.value for m in page.markdown)
+    assert 'gleich viele Schüsse' in body and 'alle Schüsse' in body
+    assert 'Torrennen' not in body and 'in Folge' not in body
+    assert 'zuerst zwei Tore' not in body and 'gewinnt mindestens eine Halbzeit' not in body
 
 
 def test_offer_binding_tracks_format_and_model_time():

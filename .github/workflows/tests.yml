@@ -208,6 +208,9 @@ jobs:
           tests/test_special_team.py
           tests/test_special_sets.py
           tests/test_special_markets.py
+          tests/test_special_market_coverage.py
+          tests/test_special_shots.py
+          tests/test_special_nhl.py
           tests/test_market_probability.py
           tests/test_multi_sport_recommendations.py
           tests/test_tip_store.py

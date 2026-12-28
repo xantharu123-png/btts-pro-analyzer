@@ -19,6 +19,7 @@ class Pick:
     title: str
     probability: float
     priced: bool = False
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -52,11 +53,13 @@ def check_offer(text: str, probability: float) -> str:
 
 def _picks(values, home, away, length=None):
     labels = {
+        'SHOTS_DRAW': ('Schussmehrheit', 'Beide Teams geben gleich viele Schüsse ab'),
         'RACE2_NONE': ('Torrennen', 'Keines der Teams erreicht zwei Tore'),
         'BOTH_DOUBLE_FAULTS_2': ('Doppelfehler', 'Beide Spieler machen jeweils mindestens zwei Doppelfehler'),
     }
     for side, name in (('HOME', home), ('AWAY', away)):
         labels.update({
+            f'SHOTS_{side}': ('Schussmehrheit', f'{name} gibt mehr Schüsse ab'),
             f'HALF_WIN_{side}': ('Halbzeitgewinn', f'{name} gewinnt mindestens eine Halbzeit'),
             f'RACE2_{side}': ('Torrennen', f'{name} erzielt zuerst zwei Tore'),
             f'STREAK2_{side}': ('Torserie', f'{name} erzielt mindestens zwei Tore in Folge'),
@@ -102,9 +105,8 @@ def _signals(signals, now):
                 market_key=x.market_key, probability=x.probability, model_version=x.model_version,
                 modeled_at=x.modeled_at, input_cutoff_at=x.input_cutoff_at, scheduled_start=x.scheduled_start
             ) for x in group])
-            basis = ('Aus den Torchancen beider Teams und früheren Spielverläufen. Jede Halbzeit zählt separat. '
-                     'Beim Torrennen zählt, wer sein zweites Tor zuerst erzielt. Für eine Serie darf dazwischen '
-                     'kein Gegentor fallen. Reguläre Spielzeit inklusive Nachspielzeit.')
+            basis = ('Aus dem Torprofil beider Teams und früheren Spielverläufen. '
+                     'Reguläre Spielzeit inklusive Nachspielzeit.')
         else:
             if len(group) != 1:
                 continue
@@ -152,6 +154,53 @@ def _other_games(handball, volleyball, now):
                        _picks(values, game.home_name, game.away_name), repr((observed, game.home_id, game.away_id)))
 
 
+def _nhl_games(signals, now):
+    nhl_signals = [
+        s for s in signals if s.source == 'team_sport_research' and s.sport == 'Eishockey'
+        and s.fixture_source == 'NHL' and s.competition == 'NHL'
+    ]
+    if not nhl_signals:
+        return
+    from special_nhl import player_points
+    from team_customer_facts import team_display_names
+
+    projections = player_points(nhl_signals, now=now)
+    for s in nhl_signals:
+        event = str(s.provider_event_id)
+        players = projections.get(str(s.key), ())
+        if not players:
+            continue
+        start, decision = _clock(s.scheduled_start), _clock(s.modeled_at)
+        if start is None or decision is None or not decision <= now < start:
+            continue
+        home, away = team_display_names(s)
+        if not all(isinstance(x, str) and x.strip() for x in (home, away)) or home.strip().casefold() == away.strip().casefold():
+            continue
+        basis = ('Erfahrungswert für dieselbe Position und Eiszeitgruppe. '
+                 'Es zählt ein Tor oder eine Vorlage inklusive Verlängerung, ohne Penaltyschießen. '
+                 'Gilt nur bei Einsatz.')
+        picks = []
+        for player in players:
+            if (player.side not in ('HOME', 'AWAY') or not player.name.strip()
+                    or not 0 < player.probability < 1 or not 0 < player.minutes < 66):
+                continue
+            team = home if player.side == 'HOME' else away
+            minutes = f'{player.minutes:.1f}'.replace('.', ',')
+            picks.append(Pick(
+                key=f'PLAYER_POINT_{player.side}_{player.player_id}',
+                family='NHL-Spielerpunkte',
+                title=f'{player.name} ({team}) · mindestens ein Scorerpunkt',
+                probability=player.probability,
+                detail=(f'{player.name} · {player.role} · Ø {minutes} Min. Eiszeit '
+                        f'in den letzten fünf belegten Einsätzen. {basis}'),
+            ))
+        if not picks or len({p.key for p in picks}) != len(picks):
+            continue
+        picks.sort(key=lambda p: (-p.probability, p.key))
+        yield Game('Eishockey', event, start, home, away, basis, tuple(picks),
+                   repr((s.model_version, decision, s.competitor_a_id, s.competitor_b_id)))
+
+
 def football_prices(*ids, now):
     from special_football_prices import prices_for
     return prices_for(*ids, now=now)
@@ -159,7 +208,8 @@ def football_prices(*ids, now):
 
 def build_games(signals, *, now, handball=(), volleyball=(), price_lookup=None):
     # Finish ALL calculations and rankings before the first look at a price.
-    games = [*_signals(signals, now), *_other_games(handball, volleyball, now)]
+    signals = tuple(signals)
+    games = [*_signals(signals, now), *_other_games(handball, volleyball, now), *_nhl_games(signals, now)]
     groups = defaultdict(list)
     for game in sorted(games, key=lambda g: (g.start, g.sport, g.event)):
         groups[game.sport, game.event].append(game)

@@ -14,7 +14,7 @@ from datetime import datetime
 from statistics import median
 
 
-MODEL_VERSION = "football-special:nov2026-ridge10-race-simplex-v1"
+MODEL_VERSION = "football-special:nov2026-ridge10-race-simplex-shots-v2"
 _INPUT_VERSION = "challenge-engine:legacy-form-strength-joint-calibration-v1"
 _TEAM_LINE = re.compile(r"(HOME|AWAY)_(OVER|UNDER)_([012])_5")
 _SIDES = ("HOME", "AWAY")
@@ -30,6 +30,23 @@ _WEIGHTS = {
     "STREAK2_AWAY": (-1.426366173254275, 0.11951555067377789, 0.20016477293638796, -1.0194680468741741),
     "STREAK2_HOME": (-3.4560144549720557, 0.8897045284722234, 0.16125258197038467, 0.5982020300548047),
 }
+
+
+# Multinomial ridge logits for regulation Total Shots, not Shots on Goal.
+# November archive only; see scripts/fit_special_shots.py for the full fit.
+_SHOTS = {
+    "SHOTS_HOME": (0.21149718180256857, 0.6333872163643903),
+    "SHOTS_DRAW": (-2.305337003452252, 0.0),
+    "SHOTS_AWAY": (-0.21149718180256857, -0.6333872163643903),
+}
+
+
+def _shot_majority(home: float, away: float) -> dict[str, float]:
+    logits = {k: offset + slope * (home - away) for k, (offset, slope) in _SHOTS.items()}
+    maximum = max(logits.values())
+    values = {k: math.exp(value - maximum) for k, value in logits.items()}
+    total = sum(values.values())
+    return {k: value / total for k, value in values.items()}
 
 
 def _snapshot(row: dict) -> tuple | None:
@@ -171,4 +188,7 @@ def projections(rows: list[dict]) -> dict[str, float]:
     home, away = (_team_profile(lines, side) for side in _SIDES)
     if not home or not away:
         return {}
-    return _constrain(_raw(home[0], away[0]), home, away, lines)
+    out = _constrain(_raw(home[0], away[0]), home, away, lines)
+    if out:
+        out.update(_shot_majority(home[0], away[0]))
+    return out
