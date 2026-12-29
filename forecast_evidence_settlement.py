@@ -487,6 +487,12 @@ def run_forecast_evidence_settlements(
                 else:
                     if first_observation and statistics is not None:
                         _reuse_live_terminal(item, observed, statistics=statistics)
+            if form_comparison_path is not None and status_code == 'FT' and provider_start == start:
+                try:
+                    from corner_joint_review import settle as settle_corner_study
+                    settle_corner_study(Path(form_comparison_path).parent, item, statistics, observed_at=observed)
+                except Exception as exc:
+                    logging.getLogger(__name__).warning("Corner settlement unavailable (%s)", type(exc).__name__)
             try:
                 digest = evidence._hash({"fixture": item, "statistics": statistics})
             except (ValueError, TypeError):

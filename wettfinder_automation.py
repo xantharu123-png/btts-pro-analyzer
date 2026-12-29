@@ -2679,6 +2679,7 @@ def _default_football_scan(
     form_comparison_capture=None,
     one_x_capture=None,
     supplemental_capture=None,
+    corner_joint_capture=None,
 ) -> dict[str, Any]:
     if not config.api_football_key:
         raise RuntimeError("API_FOOTBALL_KEY is not configured")
@@ -2703,6 +2704,7 @@ def _default_football_scan(
             **({"form_comparison_capture": form_comparison_capture} if form_comparison_capture is not None else {}),
             **({"one_x_capture": one_x_capture} if one_x_capture is not None else {}),
             **({"supplemental_capture": supplemental_capture} if supplemental_capture is not None else {}),
+            **({"corner_joint_capture": corner_joint_capture} if corner_joint_capture is not None else {}),
         )
     if capture is not None:
         snapshot["context_capture"] = capture.report()
@@ -2714,7 +2716,8 @@ _FORM_COMPARISON_DB = "football_form_comparison.db"
 
 
 def _compound_quote_options(packets, rows, quotes, *, now, model_anchors=()):
-    if not packets or quotes is None:
+    study = isinstance(quotes, CompoundQuotes)
+    if (not packets and not study) or quotes is None:
         return {}
     from football_compound_publication import compound_price_targets
     # Use frozen football rows only as identity proof for fixtures already
@@ -2732,7 +2735,7 @@ def _compound_quote_options(packets, rows, quotes, *, now, model_anchors=()):
                and row.get('fixture_id') in need_anchor]
     targets = compound_price_targets(packets, [*rows, *anchors], now=now,
                                      target_models=quotes.models if isinstance(quotes, CompoundQuotes) else None)
-    if not targets:
+    if not targets and not study:
         return {}
     options = {'compound_targets': targets, 'compound_quotes': quotes}
     if anchors:
@@ -2741,6 +2744,14 @@ def _compound_quote_options(packets, rows, quotes, *, now, model_anchors=()):
 
 
 def _publish_special_football_prices(state_path, quotes, *, now):
+    if isinstance(quotes, CompoundQuotes) and (quotes.corner_models or quotes.corner_batches):
+        try:
+            from corner_joint_review import save
+            save(Path(state_path).parent, quotes.corner_models, quotes.corner_batches.values(), now=now)
+            quotes.corner_models.clear()
+            quotes.corner_batches.clear()
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Corner study write failed (%s)", type(exc).__name__)
     if isinstance(quotes, CompoundQuotes) and quotes.special_football:
         try:
             from special_football_prices import publish
@@ -4472,7 +4483,8 @@ def run_wettfinder(
     )
     form_comparison_pairs = []
     compound_packets, compound_quotes = [], CompoundQuotes() if compound_capture_enabled else {}
-    compound_options = ({'supplemental_capture': compound_packets.append}
+    compound_options = ({'supplemental_capture': compound_packets.append,
+                         'corner_joint_capture': compound_quotes.corner_models.append}
                         if compound_capture_enabled else {})
     if compound_options and previous.get('generated_at'):
         from football_compound_publication import load_football_compounds
@@ -5799,6 +5811,13 @@ def run_wettfinder(
     if receipt_failures:
         _log_held_receipts_failure(receipt_failures[0], 'failed_raised')
         raise receipt_failures[0]
+    if compound_capture_enabled and due.due:
+        # Only after today's and tomorrow's publications. No provider calls.
+        try:
+            from corner_joint_review import write_review
+            write_review(Path(state_path).parent, now=current if fixed_now else _utc(runtime_clock()))
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Corner profile unavailable (%s)", type(exc).__name__)
     if away_study is not None:
         try:
             counts = away_study.publish(Path(state_path).parent,
@@ -6235,7 +6254,7 @@ def _refresh_scheduled_prices(document, *, path, config, now, compound_packets=(
             now=now, scheduled=True, extra_rows=[r for r in extras
                 if r['source'] == ('football_challenge' if sport == 'football' else 'tennis_shadow')],
             **({'compound_packets': compound_packets, 'compound_quotes': compound_quotes}
-               if sport == 'football' and compound_packets else {}))
+               if sport == 'football' and (compound_packets or isinstance(compound_quotes, CompoundQuotes)) else {}))
     document['candidates'] = []
     document['challenge_release_candidates'] = []
     document['riskobet_price_observations'] = extras
@@ -6438,7 +6457,7 @@ def refresh_prices_only(*, state_path=STATE_PATH, config=None, now=None, quote_l
                 path.with_name(FILENAME), document.get('generated_at'), now=_utc(now or datetime.now(timezone.utc))
             ).values())
         compound_options = ({'compound_packets': compound_packets, 'compound_quotes': compound_quotes}
-                            if compound_packets else {})
+                            if compound_packets or isinstance(compound_quotes, CompoundQuotes) else {})
         nhl_revisions = []
         if quote_sport == 'all':
             summary = _refresh_scheduled_prices(document, path=path, config=config, now=now,
@@ -6476,7 +6495,8 @@ def refresh_prices_only(*, state_path=STATE_PATH, config=None, now=None, quote_l
         if compound_quotes:
             _publish_football_compounds(path, document['generated_at'], compound_packets, compound_quotes,
                                         now=_utc(now or datetime.now(timezone.utc)))
-        elif isinstance(compound_quotes, CompoundQuotes) and compound_quotes.special_football:
+        elif isinstance(compound_quotes, CompoundQuotes) and (
+                compound_quotes.special_football or compound_quotes.corner_batches):
             _publish_special_football_prices(path, compound_quotes, now=_utc(now or datetime.now(timezone.utc)))
         # Still under the publication lock, so the nightly run cannot overlap.
         if canonical:
@@ -6567,6 +6587,14 @@ def main(argv: Optional[list[str]] = None) -> int:
                     }
                 except Exception as exc:
                     summary["football_compound_review"] = {"status": "unavailable", "error_type": type(exc).__name__}
+            if monotonic() - process_started < 650:
+                try:
+                    from corner_joint_review import review as corner_review
+                    report = corner_review(STATE_PATH.parent, now=datetime.now(timezone.utc))
+                    summary['corner_joint_review'] = {k: v for k, v in report.items()
+                                                      if k not in ('markets', 'observed_titles')}
+                except Exception as exc:
+                    summary['corner_joint_review'] = {'status': 'unavailable', 'error_type': type(exc).__name__}
             if monotonic() - process_started < 650:
                 try:
                     from nhl_market_review import report as nhl_review

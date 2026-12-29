@@ -4,7 +4,18 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 28.12.2026 – codex/volleyball-qualitaet-20261228
+## Stand: 29.12.2026 – codex/eckkombis-20261229
+
+[Eckkombis](docs/audits/2026-12-29-eckkombis.md), Basis 6346cf4 (#252).
+Folgeauftrag: reguläre Live-Profile und preisblinde Vorabmessung der
+beiden Familien (Torsieg bzw. Eckenmehrheit mit Gesamtecken). 14
+trainierte Ligen, 20.453 Lern- und 8.319 spätere Spiele. Keine neuen
+Abrufe, keine öffentlichen Tipps. Offen: erste echte Kombipreise und
+Abrechnung im Journal sowie Profilabdeckung in corner_joint_review.json
+nach den regulären Läufen prüfen. Keine Flanken aus Schüssen ableiten.
+Tenniszugang und weitere Prüfungen wie unten.
+
+### Vorheriger Stand #252 – codex/volleyball-qualitaet-20261228
 
 [Volleyball-Hybrid v3](docs/audits/2026-12-28-volleyball-hybrid.md) auf
 #251: Ballpunkte, knappe Sätze, Gegner und teambezogener Heimvorteil

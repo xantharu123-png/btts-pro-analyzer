@@ -132,6 +132,7 @@ jobs:
           tests/test_live_automatic.py
           tests/test_live_football_schedule.py
           tests/test_live_stat_archive.py
+          tests/test_live_corner_profile.py
           tests/test_live_stat_archive_report.py
           tests/test_live_comparison_ledger.py
           tests/test_live_display_contract.py
@@ -224,6 +225,10 @@ jobs:
           tests/test_football_compound_price_binding.py
           tests/test_football_compound_publication.py
           tests/test_football_compound_offers.py
+          tests/test_corner_joint_prices.py
+          tests/test_corner_joint_model.py
+          tests/test_corner_joint_review.py
+          tests/test_corner_joint_replay.py
           tests/test_football_supplemental_market_math.py
           tests/test_wettfinder_next_day.py
           tests/test_wettfinder_next_day_other_sports.py
