@@ -3064,10 +3064,12 @@ def _capture_supplemental_goals(callback, fixture, identity, model, *, model_sco
     probabilities = supplemental_goal_probabilities(model)
     if not probabilities:
         return
-    callback({"fixture_id": identity["fixture_id"], "league_id": identity["league_id"],
+    packet = {"fixture_id": identity["fixture_id"], "league_id": identity["league_id"],
               "home_id": identity["home_team_id"], "away_id": identity["away_team_id"],
               "scheduled_start": identity["kickoff"], "modeled_at": modeled_at.isoformat(),
-              "model_version": basis_version, "model_scope": model_scope, "probabilities": probabilities})
+              "model_version": basis_version, "model_scope": model_scope, "probabilities": probabilities}
+    callback(packet)
+    return packet
 
 
 def build_fixture_candidates(
@@ -3145,8 +3147,11 @@ def build_fixture_candidates(
     if (supplemental_capture is not None and candidate_profile == CANDIDATE_PROFILE_WETTFINDER
             and goal_model == PRODUCTION_GOAL_MODEL):
         try:
-            _capture_supplemental_goals(supplemental_capture, fixture, identity, model,
-                                        model_scope=model_scope, basis_version=basis_version)
+            packet = _capture_supplemental_goals(supplemental_capture, fixture, identity, model,
+                                                 model_scope=model_scope, basis_version=basis_version)
+            if (packet and model_scope == MODEL_SCOPE_SAME_COMPETITION and team_history is None
+                    and "national_samples" not in model and hasattr(type(supplemental_capture), "observe_dc_btts")):
+                supplemental_capture.observe_dc_btts(packet, fixture, league_history, model)
         except Exception as exc:
             logging.getLogger(__name__).warning("Football supplemental projection failed (%s)", type(exc).__name__)
 

@@ -3066,6 +3066,7 @@ _COMPOUND_SIDES = {
 }
 _COMPOUND_BET_NAMES = {
     **dict.fromkeys(("result & both teams to score", "result & both teams score"), "BTTS"),
+    **dict.fromkeys(("double chance & both teams to score", "double chance & both teams score"), "DC_BTTS"),
     **dict.fromkeys(("result & goals over/under", "result & total goals over/under",
                      "result & total over/under"), "TOTAL"),
     **dict.fromkeys(("result & total goals range", "result & total goals by range"), "RANGE"),
@@ -3097,8 +3098,34 @@ def _compound_family(name: object) -> Optional[str]:
             break
     else:
         return None
-    label = re.sub(r"\s*(?:&)\s*|\s+and\s+", " & ", label)
-    return _COMPOUND_BET_NAMES.get(label.removeprefix("match "))
+    label = re.sub(r"\s*(?:&)\s*|\s+and\s+", " & ", label).removeprefix("match ")
+    if label.startswith("double chance"):
+        label = re.sub(r"\s*[+/]\s*", " & ", label)
+    return _COMPOUND_BET_NAMES.get(label)
+
+
+_DC_BTTS_SIDES = {"12", "1X", "X2"}
+_DC_BTTS_ALIASES = {"2x": "X2", "away/draw": "X2"}
+_DC_BTTS_KEYS = {f"RESULT_BTTS_{side}_{flag}" for side in _DC_BTTS_SIDES for flag in ("YES", "NO")}
+# Known other markets from the 17 October inventories and the range contracts (186/223).
+_DC_BTTS_OTHER_IDS = {
+    *range(1, 51), *range(54, 61), 62, 63, 72, *range(77, 84), 85, 86, 87, 92, 93, 94, 97, 99, 100,
+    *range(104, 109), 110, 111, 112, *range(114, 118), 125, 126, 127, *range(130, 140), *range(144, 163),
+    *range(164, 178), 181, 184, 185, 186, 192, 193, 211, 213, 215, 218, 219, 222, 223, 226, 228, 229, 231, 232,
+    233, 239, 240, 241, 245, 247, 249, 250, 257, 266, 267, 269, 275, 276, 295, 297, 299, 338, 339, 340,
+    343, 349,
+}
+
+
+def _dc_btts_id_ok(bet_id):
+    return type(bet_id) is int and bet_id > 0 and bet_id not in _DC_BTTS_OTHER_IDS
+
+
+def _compound_side(label, family):
+    side = re.sub(r"\s*/\s*", "/", label)
+    if family in ("BTTS", "DC_BTTS") and side in _DC_BTTS_ALIASES:
+        return _DC_BTTS_ALIASES[side]
+    return _COMPOUND_SIDES.get(side)
 
 
 def _compound_selection_key(family: str, value: object, *, native: bool = False) -> Optional[str]:
@@ -3109,12 +3136,17 @@ def _compound_selection_key(family: str, value: object, *, native: bool = False)
         parts = re.split(r"\s*/\s*", label)
         if len(parts) != 2 or parts[0] not in {"home", "draw", "away"}:
             return None
+    elif family == "DC_BTTS" and re.search(r"/\s*(?:yes|no)$", label):
+        # Only this explicitly scoped DC header permits a slash after a pair.
+        parts = [part.strip() for part in label.rsplit("/", 1)]
     else:
         parts = re.split(r"\s*&\s*|\s+(?:and|\+)\s+", label, maxsplit=1)
-    if len(parts) != 2 or (side := _COMPOUND_SIDES.get(re.sub(r"\s*/\s*", "/", parts[0]))) is None:
+    if len(parts) != 2 or (side := _compound_side(parts[0], family)) is None:
         return None
     selection = parts[1]
-    if family == "BTTS" and selection in {"yes", "no"}:
+    if family == "DC_BTTS" and side not in _DC_BTTS_SIDES:
+        return None
+    if family in ("BTTS", "DC_BTTS") and selection in {"yes", "no"}:
         return f"RESULT_BTTS_{side}_{selection.upper()}"
     if family == "TOTAL":
         line = re.fullmatch(r"(over|under) (0|[1-9][0-9]?)[.,]5(?: goals?)?", selection)
@@ -3227,6 +3259,93 @@ class CompoundQuotes(dict):
         self.corner_batches = {}
 
 
+def _dc_btts_current_books(entries, receipts, fixture_id, fetched_at):
+    """A later bookmaker snapshot can withdraw a line by omitting it."""
+    stamps, names, invalid = {}, {}, set()
+    for entry, receipt in zip(entries, receipts, strict=True):
+        if entry["fixture"]["id"] != fixture_id:
+            continue
+        stamp = _parse_utc(entry.get("update"))
+        for book in entry["bookmakers"]:
+            identifier = book.get("id")
+            if type(identifier) is not int or identifier <= 0:
+                continue
+            name = _normalize(book.get("name")) if isinstance(book.get("name"), str) else ""
+            if (not name or names.setdefault(identifier, name) != name
+                    or stamp is None or not stamp <= receipt <= fetched_at):
+                invalid.add(identifier)
+                continue
+            stamps[identifier] = max(stamps.get(identifier, stamp), stamp)
+    return {identifier: stamp for identifier, stamp in stamps.items() if identifier not in invalid}
+
+
+def _dc_btts_price(entry, book, bet, value):
+    # Check IDs here, not while resolving the heading: an invalid duplicate
+    # at the same clock must also invalidate an otherwise matching quote.
+    if not _dc_btts_id_ok(bet.get("id")):
+        return None
+    for item in (entry, entry["fixture"], book, bet, value):
+        if not _compound_available(item):
+            return None
+        if any(item.get(k) is not None for k in ("line", "handicap", "total", "spread", "half")):
+            return None
+        if any(_normalize(item[k]) not in _COMPOUND_FULL_TIME for k in ("scope", "time_period") if k in item):
+            return None
+        if any(item.get(k, False) is not False for k in (
+            "live", "inplay", "extra_time", "include_overtime", "alternate", "alternative",
+        )):
+            return None
+    try:
+        price = validate_decimal_odds(value.get("odd"))
+    except (BettingMathError, OverflowError):
+        return None
+    return price if price <= 1000 else None
+
+
+def _dc_btts_coverage(report, fixture_id, entries, targets, matched):
+    """Count each full fixture once per signal, not each bookmaker or page.
+
+    Only a strict selection can be observed. Loose recognition below explains
+    missing prices; it must never bind a price or store the provider's text.
+    """
+    report["complete_fixtures"] += 1
+    flags = set()
+    for side in _DC_BTTS_SIDES:
+        key = f"RESULT_BTTS_{side}_YES"
+        if any(_candidate_value(row, "market_key") == key for row in targets):
+            flags.add((side, "targeted"))
+        if any(offer["market_key"] == key for offer in matched.values()):
+            flags.add((side, "valid"))
+    unattributed = False
+    for bet in (bet for entry in entries if entry["fixture"]["id"] == fixture_id
+                for book in entry["bookmakers"] for bet in book["bets"]):
+        title = _normalize(bet.get("name"))
+        if "both teams" not in title and "btts" not in title:
+            continue
+        dc = "double chance" in title
+        if not dc and "result" not in title:
+            continue
+        family = _compound_family(title) if _dc_btts_id_ok(bet.get("id")) else None
+        for value in bet["values"]:
+            label = _normalize(value.get("value"))
+            if family in ("BTTS", "DC_BTTS"):
+                key = _compound_selection_key(family, label)
+                if key:
+                    side = key.split("_")[2]
+                    if side in _DC_BTTS_SIDES and key.endswith("_YES"):
+                        flags.add((side, "observed"))
+                    continue
+            hint = re.match(r"(1x|12|x2|2x|(?:home|draw|away)\s*/\s*(?:home|draw|away))\b", label)
+            side = _compound_side(hint[1], "DC_BTTS") if hint else None
+            if side in _DC_BTTS_SIDES:
+                flags.add((side, "unclear_value" if family else "unclear_title"))
+            elif dc:
+                unattributed = True
+    report["unattributed_value"] += unattributed
+    for side, field in flags:
+        report[side][field] += 1
+
+
 def _football_compound_prices(entries, receipts, candidates, targets, *, fetched_at, model_anchors=(),
                               books=None):
     """Read exact actual offers from the existing complete pre-match fixture pages only."""
@@ -3244,6 +3363,8 @@ def _football_compound_prices(entries, receipts, candidates, targets, *, fetched
     if not targets_by_key:
         return {}
     kickoff = _parse_utc(binding[1])
+    current_dc = (_dc_btts_current_books(entries, receipts, binding[0], fetched_at)
+                  if _DC_BTTS_KEYS.intersection(targets_by_key) else {})
     # Keep only the latest provider snapshot per bookmaker and market. Same-
     # clock contradictory duplicates or missing offers do not resurrect odds.
     latest: dict[tuple[str, int], tuple[datetime, datetime, Optional[float]]] = {}
@@ -3270,7 +3391,11 @@ def _football_compound_prices(entries, receipts, candidates, targets, *, fetched
                     if key not in targets_by_key:
                         continue
                     odd = None
-                    if all(_compound_available(item) for item in (entry, book, bet, value)):
+                    if key in _DC_BTTS_KEYS:
+                        if observed != current_dc.get(book_id):
+                            continue
+                        odd = _dc_btts_price(entry, book, bet, value)
+                    elif all(_compound_available(item) for item in (entry, book, bet, value)):
                         try:
                             odd = validate_decimal_odds(value.get("odd"))
                         except BettingMathError:
@@ -3351,6 +3476,12 @@ def fetch_football_consensus(
     compound_audit = dict(diagnostic="football_compound_quotes", targeted_fixtures=len(compound_by_fixture),
                           complete_fixtures=0, fixtures_with_native_24=0, fixtures_with_native_25=0,
                           matched_fixtures=0, matched_quotes=0)
+    if isinstance(compound_quotes, CompoundQuotes) and grouped:
+        compound_audit["dc_btts_yes"] = {
+            "complete_fixtures": 0, "unattributed_value": 0,
+            **{side: dict(targeted=0, observed=0, valid=0, unclear_title=0, unclear_value=0)
+               for side in ("12", "1X", "X2")},
+        }
     quotes: dict[str, MarketConsensus] = {}
     errors: list[str] = []
     headers = {"x-apisports-key": str(api_key or "").strip()}
@@ -3477,8 +3608,9 @@ def fetch_football_consensus(
         if range_price_bounds is not None and fetched_at is not None and failure is None:
             range_price_bounds.update(_team_range_price_bounds(
                 entries, entry_receipts, fixture_candidates, fetched_at=fetched_at))
-        if (compound_quotes is not None and fetched_at is not None and failure is None
-                and (targets := compound_by_fixture.get(fixture_id))):
+        targets = compound_by_fixture.get(fixture_id, ())
+        matched = {}
+        if compound_quotes is not None and fetched_at is not None and failure is None and targets:
             compound_audit["complete_fixtures"] += 1
             families = {_compound_native_family(bet) for entry in entries
                         if entry["fixture"]["id"] == fixture_id
@@ -3502,6 +3634,8 @@ def fetch_football_consensus(
                     logging.getLogger(__name__).warning("Special football price parse failed (%s)", type(exc).__name__)
             compound_audit["matched_fixtures"] += bool(matched)
             compound_audit["matched_quotes"] += len(matched)
+        if "dc_btts_yes" in compound_audit and fetched_at is not None and failure is None:
+            _dc_btts_coverage(compound_audit["dc_btts_yes"], fixture_id, entries, targets, matched)
         if failure is not None:
             deferred = failure == "DEADLINE"
             if not deferred:
@@ -3528,7 +3662,7 @@ def fetch_football_consensus(
                         )
                         if total_pages is not None:
                             diagnostics[candidate_id]["pagination_total_pages"] = total_pages
-    if compound_by_fixture:
+    if compound_by_fixture or "dc_btts_yes" in compound_audit:
         try:
             print(json.dumps(compound_audit), file=sys.stderr, flush=True)
         except (OSError, ValueError):

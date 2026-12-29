@@ -65,6 +65,22 @@ def rows(folder):
         }
 
 
+def test_double_chance_yes_prices_keep_the_exact_side_and_book_in_the_archive(monkeypatch, tmp_path):
+    model = projection(probabilities={f"RESULT_BTTS_{s}_YES": 0.4 for s in ("1X", "12", "X2")})
+    title = "Double Chance & Both Teams To Score (90 Minutes)"
+    sample = with_combo(title, "1X & Yes", odd="3.20")
+    sample["bookmakers"][0]["bets"][1]["values"].extend([
+        dict(value="12 / Yes", odd="2.245"), dict(value="2X / Yes", odd="1.94"),
+        dict(value="1X / No", odd="1.28"),
+    ])
+    offers = fetch(monkeypatch, {1: page(1, 1, sample)}, model=model)
+    _publish_football_compounds(tmp_path / STATE, NOW, [model], offers, now=NOW)
+    assert rows(tmp_path) == {
+        f"RESULT_BTTS_{side}_YES": [[1, NOW.isoformat(), NOW.isoformat(), odds]]
+        for side, odds in [("1X", 3.20), ("12", 2.245), ("X2", 1.94)]
+    }
+
+
 def test_keep_every_book_not_just_the_median_and_only_first_snapshot(
     monkeypatch, tmp_path
 ):

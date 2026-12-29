@@ -1,4 +1,5 @@
 from datetime import timedelta
+import json
 
 import pytest
 
@@ -20,6 +21,7 @@ def with_combo(name, value, *, odd='2.40', extra_value=None, bet_id=908, **kwarg
 
 
 BTTS = 'Match Result & Both Teams To Score (90 Minutes)'
+DC_BTTS = 'Double Chance & Both Teams To Score (90 Minutes)'
 TOTAL = 'Result and Goals Over/Under (Full Time)'
 RANGE = 'Full Time Result & Total Goals Range'
 
@@ -28,6 +30,11 @@ RANGE = 'Full Time Result & Total Goals Range'
     ('RESULT_BTTS_1_YES', BTTS, 'Home & Yes'),
     ('RESULT_BTTS_X_NO', BTTS, 'Draw and No'),
     ('RESULT_BTTS_2_YES', BTTS, 'Away + Yes'),
+    ('RESULT_BTTS_X2_YES', BTTS, '2X and Yes'),
+    ('RESULT_BTTS_12_YES', DC_BTTS, '12 / Yes'),
+    ('RESULT_BTTS_1X_YES', 'Full Time Double Chance/Both Teams Score', 'Home / Draw / Yes'),
+    ('RESULT_BTTS_X2_YES', '90 Minutes Double Chance + Both Teams To Score', 'Away/Draw & Yes'),
+    ('RESULT_BTTS_X2_NO', DC_BTTS, '2X + No'),
     ('RESULT_TOTAL_1X_UNDER_3_5', TOTAL, 'Home/Draw and Under 3,5'),
     ('RESULT_TOTAL_X2_UNDER_3_5', TOTAL, 'Draw/Away & Under 3.5'),
     ('RESULT_TOTAL_12_OVER_1_5', TOTAL, 'Home/Away & Over 1.5'),
@@ -113,6 +120,124 @@ def test_only_existing_complete_fixture_fetches_may_fill_compound_sidecar(monkey
     quotes, errors = prices.fetch_football_consensus('secret', [candidate('BTTS_YES')], now=NOW,
         compound_targets=[row], compound_quotes=supplemental)
     assert len(calls) == 2 and quotes and errors and not supplemental
+
+
+@pytest.mark.parametrize("title,value,bet_id", [
+    ("Double Chance & Both Teams To Score", "12 & Yes", 908),
+    ("First Half Double Chance & Both Teams To Score", "1X & Yes", 908),
+    ("Double Chance or Both Teams To Score (Full Time)", "Home/Draw/Yes", 908),
+    ("Results/Both Teams Score", "Home/Draw/Yes", 24),
+    ("Double Chance", "12", 12),
+    (DC_BTTS, "1X / Yes", 24),
+    (BTTS, "2X & Yes", 24),
+    (BTTS, "Home/Draw & Yes", 12),
+    (BTTS, "12 & Yes", 8),
+    (DC_BTTS, "2X / Yes", 33),
+    (DC_BTTS, "2X / Yes", 49),
+    (DC_BTTS, "2X / Yes", 186),
+    (DC_BTTS, "2X / Yes", 223),
+    (DC_BTTS, "Home & Yes", 908),
+    (DC_BTTS, "Draw/Away/Yes/No", 908),
+    (DC_BTTS, "1X or Yes", 908),
+])
+def test_double_chance_never_borrows_a_single_price_or_guesses_scope(monkeypatch, title, value, bet_id):
+    native = with_combo(title, value, bet_id=bet_id)
+    calls = serve(monkeypatch, {1: page(1, 1, native)})
+    samples = prices.CompoundQuotes()
+    targets = [compound(f"RESULT_BTTS_{side}_YES") for side in ("1", "12", "1X", "X2")]
+    prices.fetch_football_consensus("offline", [candidate("BTTS_YES")], now=NOW,
+        compound_targets=targets, compound_quotes=samples)
+    assert calls == [{"fixture": 42}] and not samples and not samples.books
+
+
+@pytest.mark.parametrize("level", ["entry", "fixture", "book", "bet", "value"])
+@pytest.mark.parametrize("modification", [
+    {"scope": "first half"}, {"time_period": "second half"}, {"period": "extra time"},
+    {"line": 1.5}, {"handicap": 2.5}, {"spread": 0}, {"total": 2.5}, {"half": 1},
+    {"live": True}, {"inplay": True}, {"extra_time": True}, {"include_overtime": True},
+    {"alternate": True}, {"alternative": True}, {"suspended": True},
+])
+def test_dc_btts_modifiers_at_every_level_void_an_older_price(monkeypatch, level, modification):
+    old = with_combo(DC_BTTS, "X2/Yes", updated=NOW-timedelta(hours=1))
+    current = with_combo(DC_BTTS, "X2/Yes")
+    book = current["bookmakers"][0]
+    bet = book["bets"][1]
+    levels = dict(entry=current, fixture=current["fixture"], book=book, bet=bet, value=bet["values"][0])
+    levels[level].update(modification)
+    serve(monkeypatch, {1: page(1, 1, old, current)})
+    samples = prices.CompoundQuotes()
+    prices.fetch_football_consensus("offline", [candidate("BTTS_YES")], now=NOW,
+        compound_targets=[compound("RESULT_BTTS_X2_YES")], compound_quotes=samples)
+    assert not samples and not samples.books
+
+
+@pytest.mark.parametrize("replacement", ["absent", "conflicting_id", "conflicting_name", "invalid_stamp"])
+def test_dc_btts_uses_only_the_latest_snapshot_of_each_book(monkeypatch, replacement):
+    old = with_combo(DC_BTTS, "X2/Yes", updated=NOW-timedelta(hours=1))
+    current = entry(market="btts")
+    if replacement == "conflicting_id":
+        current = with_combo(BTTS, "2X & Yes", bet_id=24)
+    elif replacement == "conflicting_name":
+        current = with_combo(DC_BTTS, "2X/Yes")
+        current["bookmakers"][0]["name"] = "Different bookmaker"
+    elif replacement == "invalid_stamp":
+        current["update"] = "unknown"
+    other = with_combo(DC_BTTS, "Draw/Away & Yes", odd="2.06", book=2,
+                       extra_value={"include_overtime": False, "scope": "full time"})
+    serve(monkeypatch, {1: page(1, 2, current, other), 2: page(2, 2, old)})
+    samples = prices.CompoundQuotes()
+    target = compound("RESULT_BTTS_X2_YES")
+    prices.fetch_football_consensus("offline", [candidate("BTTS_YES")], now=NOW,
+        compound_targets=[target], compound_quotes=samples)
+    assert samples.books == {target["candidate_id"]: ((2, NOW.isoformat(), NOW.isoformat(), 2.06),)}
+    assert samples[target["candidate_id"]]["odds"] == 2.06
+
+
+def test_dc_btts_same_stamp_ambiguity_no_generic_id_backdoor(monkeypatch):
+    valid = with_combo(DC_BTTS, "1X / Yes")
+    ambiguous = with_combo(BTTS, "1X & Yes", bet_id=24)
+    serve(monkeypatch, {1: page(1, 1, valid, ambiguous)})
+    samples = prices.CompoundQuotes()
+    prices.fetch_football_consensus("offline", [candidate("BTTS_YES")], now=NOW,
+        compound_targets=[compound("RESULT_BTTS_1X_YES")], compound_quotes=samples)
+    assert not samples and not samples.books
+
+
+@pytest.mark.parametrize("targeted", [True, False])
+def test_dc_audit_counts_fixtures_not_books_even_without_targets(monkeypatch, capsys, targeted):
+    native = with_combo(DC_BTTS, "2X/Yes")
+    native["bookmakers"][0]["bets"].extend([
+        dict(id=908, name=DC_BTTS, values=[dict(value="1X & Yes", odd="2.00", blocked=True),
+                                         dict(value="2X & No", odd="1.80"),
+                                         dict(value="12 & unknown", odd="2.40")]),
+        dict(id=909, name="Double Chance/Both Teams Score", values=[dict(value="Home/Away/Yes", odd="2.20")]),
+        dict(id=24, name="Results/Both Teams Score", values=[dict(value="Home/Yes", odd="4.10")]),
+    ])
+    calls = serve(monkeypatch, {1: page(1, 2, native), 2: page(2, 2, with_combo(DC_BTTS, "X2/Yes", book=2))})
+    samples = prices.CompoundQuotes()
+    targets = [compound(f"RESULT_BTTS_{side}_YES") for side in ("12", "1X", "X2")] if targeted else []
+    prices.fetch_football_consensus("offline", [candidate("BTTS_YES")], now=NOW,
+        compound_targets=targets, compound_quotes=samples)
+    assert calls == [{"fixture": 42}, {"fixture": 42, "page": 2}]
+    assert len(samples.books) == int(targeted)
+    audit = json.loads(capsys.readouterr().err)["dc_btts_yes"]
+    assert audit == {
+        "complete_fixtures": 1,
+        "unattributed_value": 0,
+        "12": dict(targeted=int(targeted), observed=0, valid=0, unclear_title=1, unclear_value=1),
+        "1X": dict(targeted=int(targeted), observed=1, valid=0, unclear_title=0, unclear_value=0),
+        "X2": dict(targeted=int(targeted), observed=1, valid=int(targeted), unclear_title=0, unclear_value=0),
+    }
+
+
+def test_dc_audit_never_counts_partial_pages(monkeypatch, capsys):
+    serve(monkeypatch, {1: page(1, 2, with_combo(DC_BTTS, "X2/Yes")), 2: {"errors": ["failed"]}})
+    samples = prices.CompoundQuotes()
+    prices.fetch_football_consensus("offline", [candidate("BTTS_YES")], now=NOW,
+        compound_targets=[compound("RESULT_BTTS_X2_YES")], compound_quotes=samples)
+    audit = json.loads(capsys.readouterr().err)["dc_btts_yes"]
+    assert audit["complete_fixtures"] == 0 and not any(audit["X2"].values())
+    assert not samples.books
 
 
 @pytest.mark.parametrize("defect", ["future_update", "stale_update", "timestamp_conflict", "not_regulation"])

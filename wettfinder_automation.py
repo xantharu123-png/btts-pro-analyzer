@@ -4497,7 +4497,13 @@ def run_wettfinder(
     )
     away_study = None
     one_x_study = None
+    dc_study = None
     if form_comparison_options and due.due:
+        try:
+            from dc_btts_review import Collector as DCCollector
+            dc_study = DCCollector(compound_packets)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("DC BTTS study unavailable: %s", type(exc).__name__)
         try:
             from football_1x_review import Trace
             one_x_study = Trace()
@@ -4516,7 +4522,8 @@ def run_wettfinder(
             app_config = config or load_app_config()
             scanner = football_scanner or (
                 lambda scan_date: _default_football_scan(scan_date, app_config,
-                    **original_capture_options(app_config), **form_comparison_options, **compound_options)
+                    **original_capture_options(app_config), **form_comparison_options,
+                    **(compound_options | {"supplemental_capture": dc_study} if dc_study else compound_options))
             )
             snapshot = stage('football_discovery', scanner, target)
             if not isinstance(snapshot, dict):
@@ -5624,6 +5631,16 @@ def run_wettfinder(
                     state_path, form_comparison_pairs,
                     recorded_at=current if fixed_now else _utc(runtime_clock()),
                 )
+                if dc_study is not None:
+                    try:
+                        from dc_btts_review import save as save_dc
+                        inserted = save_dc(Path(state_path).parent, dc_study.pending,
+                                           now=current if fixed_now else _utc(runtime_clock()))
+                        print(json.dumps({"diagnostic": "dc_btts_capture", "evaluated": dc_study.observed,
+                                          "pairs": len(dc_study.pending), "inserted": inserted}),
+                              file=sys.stderr, flush=True)
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning("DC BTTS evidence failed: %s", type(exc).__name__)
 
     if football_next_day_due:
         # Audit H5 (16.11.2026): today is public, with its tip receipts, before tomorrow
@@ -5813,6 +5830,7 @@ def run_wettfinder(
         raise receipt_failures[0]
     if compound_capture_enabled and due.due:
         # Only after today's and tomorrow's publications. No provider calls.
+        _dc_btts_report(Path(state_path).parent, current if fixed_now else _utc(runtime_clock()))
         try:
             from corner_joint_review import write_review
             write_review(Path(state_path).parent, now=current if fixed_now else _utc(runtime_clock()))
@@ -6552,6 +6570,18 @@ def _scheduled_nhl_reports(args, process_started):
         return {"status": "unavailable", "error_type": type(exc).__name__}
 
 
+def _dc_btts_report(folder, now, *, quotes_only=False):
+    try:
+        from dc_btts_review import DB, write_review
+        if quotes_only and not (folder / DB).exists():
+            return {"paired": 0, "settled": 0}
+        report = write_review(folder, now=now)
+        return {key: report[key] for key in ("paired", "settled")}
+    except Exception as exc:
+        logging.getLogger(__name__).warning("DC BTTS review failed: %s", type(exc).__name__)
+        return {"status": "unavailable", "error_type": type(exc).__name__}
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     process_started = monotonic()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -6595,6 +6625,9 @@ def main(argv: Optional[list[str]] = None) -> int:
                                                       if k not in ('markets', 'observed_titles')}
                 except Exception as exc:
                     summary['corner_joint_review'] = {'status': 'unavailable', 'error_type': type(exc).__name__}
+            if monotonic() - process_started < 650:
+                summary["dc_btts_review"] = _dc_btts_report(STATE_PATH.parent, datetime.now(timezone.utc),
+                                                           quotes_only=True)
             if monotonic() - process_started < 650:
                 try:
                     from nhl_market_review import report as nhl_review
