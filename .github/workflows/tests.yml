@@ -229,6 +229,10 @@ jobs:
           tests/test_corner_joint_model.py
           tests/test_corner_joint_review.py
           tests/test_corner_joint_replay.py
+          tests/test_english_history_aliases.py
+          tests/test_xg_english_join.py
+          tests/test_shadow_english_join.py
+          tests/test_corner_live_final.py
           tests/test_football_supplemental_market_math.py
           tests/test_wettfinder_next_day.py
           tests/test_wettfinder_next_day_other_sports.py

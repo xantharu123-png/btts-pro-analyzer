@@ -328,11 +328,69 @@ def review(folder, *, now):
     return result
 
 
+def _reuse_live_finals(folder, now):
+    """Import verified FT pairs, including study games outside the regular tip queue."""
+    path = _path(folder / DB)
+    archive = _path(folder / "live_stat_archive.db")
+    if not path or not archive:
+        return
+    cutoff = _clock(now)
+    with closing(_open(path, "ro", timeout=0.2)) as db:
+        _schema(db)
+        known = {
+            (game, home, away, league, start): final
+            for game, home, away, league, start, final in db.execute(
+                """SELECT fixture,home,away,league,kickoff,final FROM models
+                   WHERE conflict=0 AND modeled<=recorded AND recorded<kickoff AND kickoff<?""",
+                (cutoff,),
+            )
+        }
+    if not known:
+        return
+    updates = []
+    sources = {"ticker", "forecast_inline", "forecast_stats"}
+    with closing(_open(archive, "ro", timeout=0.2)) as live:
+        if live.execute("PRAGMA user_version").fetchone()[0] != 1:
+            return
+        for row in live.execute(
+            """SELECT id,home_id,away_id,league,kickoff,result_conflict,corner_conflict,
+                      result_at,corners_at,result_source,corners_source,
+                      final_home,final_away,final_home_corners,final_away_corners
+               FROM fixtures WHERE kickoff<?""", (cutoff,)
+        ):
+            key = row[:5]
+            if key not in known:
+                continue
+            if row[5] or row[6]:
+                updates.append((1, None, None, *key))
+                continue
+            if row[9] not in sources or row[10] not in sources:
+                continue
+            try:
+                result_at, corners_at = _clock(row[7]), _clock(row[8])
+                final = _dump([_integer(v, 0) for v in row[11:]])
+            except (ValueError, OverflowError):
+                continue
+            if key[4] < result_at <= corners_at <= cutoff and final != known[key]:
+                updates.append((0, final, corners_at, *key))
+    if updates:
+        with closing(_open(path, "rw", timeout=0.2)) as db, db:
+            _schema(db)
+            db.executemany(
+                """UPDATE models SET conflict=(? OR (final IS NOT NULL AND final!=?2)),
+                          final=coalesce(final,?2),settled=coalesce(settled,?3)
+                   WHERE fixture=?4 AND home=?5 AND away=?6 AND league=?7 AND kickoff=?8
+                     AND conflict=0 AND modeled<=recorded AND recorded<kickoff""",
+                updates,
+            )
+
+
 def write_review(folder, *, now):
     """Daily profile after publication; quote-only reports stay read only."""
     from live_corner_profile import report
     from runtime_paths import atomic_write_text
 
+    _reuse_live_finals(folder, now)
     data = review(folder, now=now)
     profile = report(folder / "live_stat_archive.db", as_of=now)
     if data.get("status") != "empty" or profile["fixtures"]:

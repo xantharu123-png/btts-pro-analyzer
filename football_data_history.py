@@ -77,6 +77,24 @@ NAME_ALIASES = {
 }
 
 
+# Only for joining sources. Keep stored CSV names, fixture hashes and pseudo-IDs stable.
+ENGLISH_TEAM_ALIASES = {
+    39: {"hull city": "hull"},
+    40: {"stoke city": "stoke", "sheffield utd": "sheffield united"},
+    41: {
+        "sheffield wednesday": "sheffield weds", "peterborough": "peterboro",
+        "stockport county": "stockport", "oxford united": "oxford",
+        "cambridge united": "cambridge", "burton albion": "burton",
+        "mansfield town": "mansfield",
+    },
+    42: {
+        "salford city": "salford", "swindon town": "swindon",
+        "bristol rovers": "bristol rvs", "exeter city": "exeter",
+        "accrington st": "accrington",
+    },
+}
+
+
 def _normalized_team_name(value: Any) -> str:
     text = unicodedata.normalize("NFKD", str(value or ""))
     text = "".join(character for character in text if not unicodedata.combining(character))
@@ -135,10 +153,19 @@ def history_url(league_id: int, season_start_year: int) -> Optional[str]:
 def _current_team_mapping(
     history_names: set[str],
     upcoming_fixtures: list[dict[str, Any]],
+    *,
+    league_id: Optional[int] = None,
+    allow_fuzzy: bool = True,
 ) -> dict[str, int]:
+    aliases = ENGLISH_TEAM_ALIASES.get(league_id, {})
     current_teams: dict[int, str] = {}
+    ids_by_key: dict[str, set[int]] = {}
+    conflicting_ids: set[int] = set()
     for fixture in upcoming_fixtures:
         if not isinstance(fixture, dict) or not isinstance(fixture.get("teams"), dict):
+            continue
+        league = fixture.get("league", {})
+        if aliases and (not isinstance(league, dict) or league.get("id", league_id) != league_id):
             continue
         for side in ("home", "away"):
             team = fixture["teams"].get(side)
@@ -153,15 +180,36 @@ def _current_team_mapping(
                 or not normalized
             ):
                 continue
+            if aliases:
+                normalized = aliases.get(normalized, normalized)
+                ids_by_key.setdefault(normalized, set()).add(team_id)
+                if team_id in current_teams and current_teams[team_id] != normalized:
+                    conflicting_ids.add(team_id)
             current_teams[team_id] = normalized
 
     mapping: dict[str, int] = {}
     used_team_ids: set[int] = set()
-    for team_id, normalized in current_teams.items():
-        if normalized in history_names and normalized not in mapping:
-            mapping[normalized] = team_id
-            used_team_ids.add(team_id)
+    if aliases:
+        # Resolve only unique pairs, never let fuzzy matching undo a conflict.
+        by_key: dict[str, set[str]] = {}
+        for name in history_names:
+            by_key.setdefault(aliases.get(name, name), set()).add(name)
+        for key, ids in ids_by_key.items():
+            names = by_key.get(key, set())
+            if len(ids) == len(names) == 1 and ids.isdisjoint(conflicting_ids):
+                mapping[next(iter(names))] = next(iter(ids))
+            if names or len(ids) > 1 or key in aliases.values():
+                used_team_ids.update(ids)
+        used_team_ids.update(conflicting_ids)
+        history_names = history_names.difference(aliases, aliases.values(), ids_by_key)
+    else:
+        for team_id, normalized in current_teams.items():
+            if normalized in history_names and normalized not in mapping:
+                mapping[normalized] = team_id
+                used_team_ids.add(team_id)
 
+    if not allow_fuzzy:
+        return mapping
     candidates = []
     for team_id, normalized in current_teams.items():
         if team_id in used_team_ids:
@@ -219,7 +267,7 @@ def parse_history_csv(
         for name in pd.concat((frame["HomeTeam"], frame["AwayTeam"])).dropna().unique()
     }
     normalized_names.discard("")
-    current_mapping = _current_team_mapping(normalized_names, upcoming_fixtures)
+    current_mapping = _current_team_mapping(normalized_names, upcoming_fixtures, league_id=league_id)
     team_ids = {
         name: current_mapping.get(name, _pseudo_team_id(name))
         for name in normalized_names
@@ -334,6 +382,81 @@ def _fixture_played_at(item: dict[str, Any]) -> Optional[datetime]:
     return parsed.astimezone(timezone.utc)
 
 
+def bind_cached_history(
+    history: list[dict[str, Any]], league_id: int, fixture: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Rebind proven CSV pseudo-IDs for this fixture, never the on-disk league cache."""
+    if league_id not in ENGLISH_TEAM_ALIASES or not isinstance(history, list):
+        return history
+    season = (fixture.get("league") or {}).get("season")
+    # A short current season is deliberately warmed together with the previous
+    # one. Reproduce that cold path, never bind an unrelated season on its own.
+    seasons = {season}
+    if type(season) is int and any(
+        isinstance(row, dict) and isinstance(row.get("league"), dict)
+        and row["league"].get("id") == league_id and row["league"].get("season") == season
+        for row in history
+    ):
+        seasons.add(season - 1)
+    aliases = ENGLISH_TEAM_ALIASES[league_id]
+    owners: dict[int, set[str]] = {}
+    slots: dict[str, list[tuple[int, str, int]]] = {}
+    by_event: dict[tuple[str, str, str], list[int]] = {}
+    for i, row in enumerate(history):
+        if not isinstance(row, dict) or row.get("challenge_source") not in (
+            "football-data-results-only", "api-football-ft-tail",
+        ):
+            continue
+        league = row.get("league")
+        if not isinstance(league, dict) or league.get("id") != league_id:
+            continue
+        if league.get("season") not in seasons:
+            continue
+        event = (row.get("fixture") or {}).get("id")
+        csv_row = row["challenge_source"] == "football-data-results-only"
+        if type(event) is not int or not event or (event < 0) != csv_row:
+            continue
+        key = _tail_match_key(row)
+        if key:
+            by_event.setdefault(key, []).append(i)
+        for side in ("home", "away"):
+            team = (row.get("teams") or {}).get(side) or {}
+            name = _normalized_team_name(team.get("name"))
+            old = team.get("id")
+            if type(old) is int and old > 0:
+                owners.setdefault(old, set()).add(aliases.get(name, name))
+            if name and (csv_row or (type(old) is int and old < 0)):
+                slots.setdefault(name, []).append((i, side, old))
+
+    mapping = _current_team_mapping(set(slots), [fixture], league_id=league_id, allow_fuzzy=False)
+    result = list(history)
+    for name, target in mapping.items():
+        if owners.get(target, set()) - {aliases.get(name, name)}:
+            continue
+        pseudo = _pseudo_team_id(name)
+        if any(type(old) is not int or old not in (target, pseudo) for _, _, old in slots[name]):
+            continue
+        for i, side, old in slots[name]:
+            if old == pseudo:
+                teams = dict(result[i]["teams"])
+                teams[side] = dict(teams[side], id=target)
+                result[i] = dict(result[i], teams=teams)
+    # Old warm-ups can contain the same FT both in the CSV and as API tail.
+    # Keep the detailed CSV once; do not choose between conflicting outcomes.
+    skip = set()
+    for indexes in by_event.values():
+        if len(indexes) < 2:
+            continue
+        csv = [i for i in indexes if history[i]["challenge_source"] == "football-data-results-only"]
+        if len(csv) != 1:
+            continue
+        goals = history[csv[0]].get("goals")
+        skip.update(indexes)
+        if goals and all(history[i].get("goals") == goals for i in indexes):
+            skip.remove(csv[0])
+    return [row for i, row in enumerate(result) if i not in skip]
+
+
 def _tail_match_key(item: dict[str, Any]) -> Optional[tuple[str, str, str]]:
     """Dedupe-Schlüssel: Spieltag + normalisierte Teamnamen (aliasbereinigt)."""
     teams = item.get("teams") if isinstance(item, dict) else None
@@ -348,7 +471,13 @@ def _tail_match_key(item: dict[str, Any]) -> Optional[tuple[str, str, str]]:
     away_name = _normalized_team_name(away.get("name"))
     if not home_name or not away_name or home_name == away_name:
         return None
-    return (played_at.date().isoformat(), home_name, away_name)
+    day = played_at.date().isoformat()
+    league = item.get("league")
+    league_id = league.get("id") if isinstance(league, dict) else None
+    if type(league_id) is int and league_id in ENGLISH_TEAM_ALIASES:
+        aliases = ENGLISH_TEAM_ALIASES[league_id]
+        return (f"{league_id}:{day}", aliases.get(home_name, home_name), aliases.get(away_name, away_name))
+    return (day, home_name, away_name)
 
 
 def merge_api_tail(
@@ -386,8 +515,9 @@ def merge_api_tail(
             continue
         known.add(key)
         teams = item.get("teams", {})
-        for side, normalized in (("home", key[1]), ("away", key[2])):
+        for side in ("home", "away"):
             team = teams.get(side)
+            normalized = _normalized_team_name(team.get("name"))
             team_id = team.get("id") if isinstance(team, dict) else None
             if (
                 normalized not in name_to_id
@@ -438,7 +568,8 @@ def merge_api_tail(
             side: dict(teams.get(side))
             for side in ("home", "away")
         }
-        for side, normalized in (("home", key[1]), ("away", key[2])):
+        for side in ("home", "away"):
+            normalized = _normalized_team_name(patched_teams[side].get("name"))
             if normalized in name_to_id:
                 patched_teams[side]["id"] = name_to_id[normalized]
         entry["teams"] = patched_teams
