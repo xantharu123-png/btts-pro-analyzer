@@ -193,9 +193,41 @@ def test_dc_btts_uses_only_the_latest_snapshot_of_each_book(monkeypatch, replace
     assert samples[target["candidate_id"]]["odds"] == 2.06
 
 
-def test_dc_btts_same_stamp_ambiguity_no_generic_id_backdoor(monkeypatch):
+@pytest.mark.parametrize("title,period,selection,side", [
+    (DC_BTTS, None, "1X+Yes", "1X"),
+    ("DC & BTTS (90 Minutes)", None, "12/Yes", "12"),
+    ("Double Chance/BTTS", "Full Time", "Away/Draw+Yes", "X2"),
+    ("Double Chance & Both Teams Score", "90 Minutes", "1X & Yes", "1X"),
+])
+def test_compact_dc_offers_reach_prices_and_audit(monkeypatch, capsys, title, period, selection, side):
+    native = with_combo(title, selection)
+    if period:
+        native["bookmakers"][0]["bets"][-1]["period"] = period
+    calls = serve(monkeypatch, {1: page(1, 1, native)})
+    target = compound(f"RESULT_BTTS_{side}_YES")
+    samples = prices.CompoundQuotes()
+    prices.fetch_football_consensus("offline", [candidate("BTTS_YES")], now=NOW,
+        compound_targets=[target], compound_quotes=samples)
+    assert calls == [{"fixture": 42}]
+    assert samples.books == {target["candidate_id"]: ((1, NOW.isoformat(), NOW.isoformat(), 2.40),)}
+    audit = json.loads(capsys.readouterr().err)["dc_btts_yes"][side]
+    assert audit == dict(targeted=1, observed=1, valid=1, unclear_title=0, unclear_value=0)
+
+
+def test_compact_dc_conflict_at_same_clock_invalidates_price(monkeypatch):
+    native = with_combo(DC_BTTS, "1X + Yes")
+    native["bookmakers"][0]["bets"][-1]["values"].append(dict(value="1X+Yes", odd="3.00"))
+    serve(monkeypatch, {1: page(1, 1, native)})
+    samples = prices.CompoundQuotes()
+    prices.fetch_football_consensus("offline", [candidate("BTTS_YES")], now=NOW,
+        compound_targets=[compound("RESULT_BTTS_1X_YES")], compound_quotes=samples)
+    assert not samples and not samples.books
+
+
+@pytest.mark.parametrize("value", ["1X & Yes", "1X+Yes", "Home/Draw+Yes"])
+def test_dc_btts_same_stamp_ambiguity_no_generic_id_backdoor(monkeypatch, value):
     valid = with_combo(DC_BTTS, "1X / Yes")
-    ambiguous = with_combo(BTTS, "1X & Yes", bet_id=24)
+    ambiguous = with_combo(BTTS, value, bet_id=24)
     serve(monkeypatch, {1: page(1, 1, valid, ambiguous)})
     samples = prices.CompoundQuotes()
     prices.fetch_football_consensus("offline", [candidate("BTTS_YES")], now=NOW,
@@ -230,12 +262,74 @@ def test_dc_audit_counts_fixtures_not_books_even_without_targets(monkeypatch, ca
     }
 
 
+def test_compact_generic_result_does_not_extend_to_unrequested_singles():
+    assert prices._compound_selection_key("BTTS", "1+Yes") is None
+    assert prices._compound_selection_key("BTTS", "1X+Yes", native=True) is None
+
+
+@pytest.mark.parametrize("bad_metadata", [
+    {"get": "odds/live"}, {"parameters": {"fixture": "18"}}, {"parameters": {"page": 2}},
+    {"results": 2}, {"results": True},
+])
+def test_contradictory_page_metadata_is_not_complete_joint_evidence(monkeypatch, capsys, bad_metadata):
+    native = with_combo(DC_BTTS, "1X+Yes")
+    native["bookmakers"][0]["bets"].append(dict(id=909, name="Match Result/Total Corners (90 Minutes)",
+                                              values=[dict(value="Home/Over 9.5", odd="1.80")]))
+    calls = serve(monkeypatch, {1: page(1, 1, native) | bad_metadata})
+    samples = prices.CompoundQuotes()
+    ordinary, _ = prices.fetch_football_consensus("offline", [candidate("BTTS_YES")], now=NOW,
+        compound_targets=[compound("RESULT_BTTS_1X_YES")], compound_quotes=samples)
+    assert calls == [{"fixture": 42}] and ordinary
+    assert not samples and not samples.books and not samples.corner_batches
+    report = json.loads(capsys.readouterr().err)
+    assert report["inconsistent_pages_fixtures"] == 1 and not report["native_ids"]
+    assert report["dc_btts_yes"]["complete_fixtures"] == report["corner_joint"]["complete_fixtures"] == 0
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_one_id_cannot_describe_incompatible_families_across_pages(monkeypatch, conflict):
+    first = with_combo(DC_BTTS, "1X+Yes")
+    second = (with_combo("Match Result/Total Corners (90 Minutes)", "Home/Under 9.5", book=2)
+              if conflict else with_combo("DC/BTTS (Full Time)", "1X / Yes", book=2))
+    second["bookmakers"][0]["bets"].append(dict(id=909, name="Corners 1X2/Total Corners (90 Minutes)",
+                                              values=[dict(value="Away/Over 10.5", odd="1.80")]))
+    serve(monkeypatch, {1: page(1, 2, first), 2: page(2, 2, second)})
+    samples = prices.CompoundQuotes()
+    prices.fetch_football_consensus("offline", [candidate("BTTS_YES")], now=NOW,
+        compound_targets=[compound("RESULT_BTTS_1X_YES")], compound_quotes=samples)
+    assert bool(samples.books) == (not conflict)
+    assert [b[1] for b in samples.corner_batches[42]["books"]] == ["CORNERS_AWAY_OVER_10_5"]
+
+
+def test_joint_inventory_separates_returned_from_usable_without_new_calls(monkeypatch, capsys):
+    native = with_combo("Match Result/Total Corners (90 Minutes)", "Home/Under 9.5")
+    native["bookmakers"][0]["bets"].extend([
+        dict(id=909, name="Corners 1X2 & Total Corners", period="Full Time",
+             values=[dict(value="Away/Over 10.5", odd="2.20", suspended=True)]),
+        dict(id=910, name="Most Corners & Total Corners", values=[dict(value="Home/Over 10.5", odd="2.40")]),
+        dict(id=911, name="Unknown Title", values=[dict(value="private label", odd="1.70")]),
+    ])
+    other = with_combo("Match Result & Total Corners (90 Minutes)", "Home/Under 9.5", book=2)
+    calls = serve(monkeypatch, {1: page(1, 2, native), 2: page(2, 2, other)})
+    samples = prices.CompoundQuotes()
+    prices.fetch_football_consensus("offline", [candidate("BTTS_YES")], now=NOW, compound_quotes=samples)
+    assert calls == [{"fixture": 42}, {"fixture": 42, "page": 2}]
+    log = capsys.readouterr().err
+    assert "Unknown Title" not in log and "private label" not in log
+    audit = json.loads(log)
+    assert audit["native_ids"] == [8, 908, 909, 910, 911]
+    assert audit["corner_joint"] == dict(complete_fixtures=1, unbound=0, unclear_title=1,
+        GOALS=dict(observed=1, valid=1), CORNERS=dict(observed=1, valid=0))
+
+
 def test_dc_audit_never_counts_partial_pages(monkeypatch, capsys):
     serve(monkeypatch, {1: page(1, 2, with_combo(DC_BTTS, "X2/Yes")), 2: {"errors": ["failed"]}})
     samples = prices.CompoundQuotes()
     prices.fetch_football_consensus("offline", [candidate("BTTS_YES")], now=NOW,
         compound_targets=[compound("RESULT_BTTS_X2_YES")], compound_quotes=samples)
-    audit = json.loads(capsys.readouterr().err)["dc_btts_yes"]
+    report = json.loads(capsys.readouterr().err)
+    assert report["native_ids"] == [] and report["corner_joint"]["complete_fixtures"] == 0
+    audit = report["dc_btts_yes"]
     assert audit["complete_fixtures"] == 0 and not any(audit["X2"].values())
     assert not samples.books
 

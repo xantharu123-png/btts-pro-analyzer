@@ -13,17 +13,15 @@ from market_consensus import (
     _COMPOUND_FULL_TIME,
     _compound_available,
     _compound_candidate_binding,
+    _compound_family,
     _compound_native_binding,
     _football_odds_entry_has_shape,
+    _joint_market_id_ok,
     _normalize,
     _parse_utc,
 )
 
 
-# Known incompatible pre-match IDs in the saved 17 October inventories.
-# In particular 55 is Corners 1x2, NOT a SpinBetter group number.
-_OTHER_BETS = {1, 24, 25, 45, 55, 56, 57, 58, 77, 85, 125, 126, 127, 130, 131,
-               132, 133, 134, 135, 239, 247, 249, 295, 297, 338, 339}
 _MARKETS = {
     "match winner & total corners": "GOALS",
     "match result & total corners": "GOALS",
@@ -72,11 +70,28 @@ def _family(name, bet):
     else:
         if _normalize(bet.get("period")) not in _COMPOUND_FULL_TIME:
             return None
-    return _MARKETS.get(re.sub(r"\s*[&+]\s*| (?:and|und) ", " & ", text))
+    return _MARKETS.get(re.sub(r"\s*[&+/]\s*| (?:and|und) ", " & ", text))
 
 
-def _price(levels, bet, value):
-    if "id" in bet and (type(bet["id"]) is not int or bet["id"] <= 0 or bet["id"] in _OTHER_BETS):
+def conflicting_ids(bets):
+    """One provider ID cannot stand for two different contracts on the same fixture."""
+    seen, conflicts = {}, set()
+    for bet in bets:
+        identifier = bet.get("id")
+        if not _joint_market_id_ok(identifier):
+            continue
+        name = bet.get("name")
+        title = _label(name)
+        family = (_family(title, bet) if title else None) or _compound_family(name, bet_period=bet.get("period"))
+        if seen.setdefault(identifier, family) != family:
+            conflicts.add(identifier)
+    return conflicts
+
+
+def _price(levels, bet, value, conflicts):
+    if "id" in bet and not _joint_market_id_ok(bet["id"]):
+        return None
+    if bet.get("id") in conflicts:
         return None
     for item in (*levels, bet, value):
         if not _compound_available(item):
@@ -96,7 +111,41 @@ def _price(levels, bet, value):
     return price if price <= 1000 else None
 
 
-def _selections(entry, book, headings):
+def _selection_key(family, title, value):
+    match = _PICK.fullmatch(_normalize(value.get("value")))
+    if not match:
+        return None
+    team, direction, line = match.groups()
+    side = "HOME" if team == "home" or team.endswith("1") else "AWAY"
+    if ("1, " in title and side != "HOME") or ("2, " in title and side != "AWAY"):
+        return None
+    action = "OVER" if direction in ("over", "über", "gü") else "UNDER"
+    return f"{family}_{side}_{action}_{line}_5"
+
+
+def record_coverage(report, bets, batch):
+    """Count complete responses before any price checks, once per fixture."""
+    report["complete_fixtures"] += 1
+    report["unbound"] += batch is None
+    observed = set()
+    unclear = False
+    for bet in bets:
+        title = _label(bet.get("name"))
+        if not title:
+            continue
+        family = _family(title, bet)
+        if family and any(_selection_key(family, title, v) for v in bet["values"]):
+            observed.add(family)
+        elif not family:
+            unclear = True
+    report["unclear_title"] += unclear
+    valid = {row[1].split("_", 1)[0] for row in batch["books"]} if batch else set()
+    for family in ("GOALS", "CORNERS"):
+        report[family]["observed"] += family in observed
+        report[family]["valid"] += family in valid
+
+
+def _selections(entry, book, headings, conflicts):
     for bet in book["bets"]:
         title = _label(bet.get("name"))
         if not title:
@@ -107,19 +156,11 @@ def _selections(entry, book, headings):
         if not family:
             continue
         for value in bet["values"]:
-            match = _PICK.fullmatch(_normalize(value.get("value")))
-            if not match:
-                continue
-            team, direction, line = match.groups()
-            side = "HOME" if team == "home" or team.endswith("1") else "AWAY"
-            if ("1, " in title and side != "HOME") or ("2, " in title and side != "AWAY"):
-                continue
-            action = "OVER" if direction in ("over", "über", "gü") else "UNDER"
-            key = f"{family}_{side}_{action}_{line}_5"
-            yield key, _price((entry, entry["fixture"], book), bet, value)
+            if key := _selection_key(family, title, value):
+                yield key, _price((entry, entry["fixture"], book), bet, value, conflicts)
 
 
-def capture(entries, receipts, candidates, *, fetched_at, anchors=()):
+def capture(entries, receipts, candidates, *, fetched_at, anchors=(), conflicts=frozenset()):
     """One price per book and exact contract, no merging of component markets."""
     binding = _compound_candidate_binding(candidates, anchors)
     if binding is None:
@@ -147,7 +188,7 @@ def capture(entries, receipts, candidates, *, fetched_at, anchors=()):
             name = book.get("name")
             names.setdefault(identifier, set()).add(_normalize(name) if isinstance(name, str) else "")
             latest[identifier] = max(stamp, latest.get(identifier, stamp))
-            for key, price in _selections(entry, book, headings):
+            for key, price in _selections(entry, book, headings, conflicts):
                 token = identifier, key, stamp
                 old = quotes.get(token)
                 if old:
