@@ -1,6 +1,13 @@
 from datetime import datetime, timedelta, timezone
+import sqlite3
+
+import pytest
+
+import corner_joint_model
+import corner_joint_review as corners
 
 from football_compound_publication import (
+    FILENAME, load_compound_view,
     compound_fixture_identity, compound_price_targets, load_football_compounds,
     render_football_compound_html, write_football_compounds,
 )
@@ -213,3 +220,114 @@ def test_scheduled_riskobet_only_request_reuses_frozen_model_identity(monkeypatc
     record, = load_football_compounds(tmp_path / FILENAME, document['generated_at'], now=FETCH_AT).values()
     assert record['probabilities'] == {KEY: .27}
     assert '4,50' in render_football_compound_html(record)
+
+
+DC = {'RESULT_BTTS_12_YES': .39, 'RESULT_BTTS_1X_YES': .38, 'RESULT_BTTS_X2_YES': .31}
+
+
+def prepare_corner_view(folder, **changes):
+    match = packet(probabilities=DC | {KEY: .23})
+    path = folder / FILENAME
+    write_football_compounds(path, NOW, [match], {}, now=NOW)
+    ps = {key: .15 for key in corners.KEYS}
+    ps.update(GOALS_HOME_UNDER_9_5=.172, GOALS_HOME_OVER_9_5=.128,
+              GOALS_HOME_UNDER_10_5=.192, GOALS_HOME_OVER_10_5=.108,
+              CORNERS_AWAY_OVER_10_5=.113, CORNERS_AWAY_UNDER_10_5=.187)
+    frozen = dict(fixture=10, home=11, away=12, league=7, kickoff=match['scheduled_start'],
+                  version=corner_joint_model.VERSION, probabilities=ps, modeled=NOW.isoformat())
+    corners.save(folder, [frozen | changes], [], now=NOW)
+    return path
+
+
+def render_view(path):
+    record, = load_compound_view(path, NOW, now=NOW).values()
+    return render_football_compound_html(record)
+
+
+def test_all_five_in_analysis_without_prices_no_duplicates_and_no_extra_targets(tmp_path):
+    path = prepare_corner_view(tmp_path)
+    before = path.read_bytes()
+    html = render_view(path)
+    assert 'Quote' not in html and 'keine Tippempfehlung' in html
+    assert 'Doppelte Chance + beide treffen: Ja' in html
+    assert 'Heimsieg oder Remis (1X)' in html and 'Auswärtssieg oder Remis (X2)' in html
+    assert 'Kein Remis (12)' in html
+    assert 'Spielausgang + Gesamtecken' in html and 'Eckballmehrheit + Gesamtecken' in html
+    assert 'Heimsieg · unter 9,5 Ecken</th><td>17,2 %' in html
+    assert 'Gastteam mehr Ecken · über 10,5 Ecken</th><td>11,3 %' in html
+    assert html.count(' %') == 20 and html.count('39,0 %') == 1
+    assert path.read_bytes() == before
+    raw, = load_football_compounds(path, NOW, now=NOW).values()
+    assert 'corner_probabilities' not in raw
+    targets = compound_price_targets([raw], [packet()], now=NOW)
+    assert {r['market_key'] for r in targets} == set(DC) | {KEY}
+    match = packet(probabilities=DC | {KEY: .23})
+    prices = {k: offer(match, market_key=k, odds=odds) for k, odds in zip(DC, [1.1, 3.1, 2.0])}
+    write_football_compounds(path, NOW, [match], prices, now=NOW)
+    assert render_view(path) == html
+
+
+@pytest.mark.parametrize('clause', [
+    'home=12, away=11', 'league=99', "kickoff='2026-12-01T13:05:00+00:00'",
+    "version='other'", 'conflict=1', "final='[]'", "settled='2026-12-01T06:00:00+00:00'",
+    "recorded='2026-12-01T08:05:00+00:00'", "modeled='2026-12-01T08:05:00+00:00'",
+    "ps='{}'", "ps='['", "ps='null'", "ps=replace(ps, '0.172', '1.72')",
+    "ps=replace(ps, '0.172', '0.272')",
+])
+def test_bad_corners_do_not_hide_goal_analysis(tmp_path, clause):
+    path = prepare_corner_view(tmp_path)
+    with sqlite3.connect(tmp_path / corners.DB) as db:
+        db.execute('UPDATE models SET ' + clause)
+    html = render_view(path)
+    assert 'Gesamtecken' not in html
+    assert '39,0 %' in html
+
+
+def test_optional_database_never_created_or_repaired_by_view(tmp_path):
+    path = tmp_path / FILENAME
+    write_football_compounds(path, NOW, [packet(probabilities=DC)], {}, now=NOW)
+    db = tmp_path / corners.DB
+    assert '39,0 %' in render_view(path) and not db.exists()
+    db.write_bytes(b'broken')
+    assert '39,0 %' in render_view(path) and db.read_bytes() == b'broken'
+
+
+def test_independent_corner_model_on_matching_card_even_without_goals(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from test_daily3_selection import football
+
+    import app
+    from test_wettfinder_game_groups import card
+    from test_workflow_integrity import _RecordingStreamlit
+    from wettfinder_surface import WettfinderCatalog
+    from ev_signal_sources import row_competition
+
+    prepare_corner_view(tmp_path, league=39)
+    path = tmp_path / 'not-published.json'
+    lead = replace(card(), fixture_id=10, home_team_id=11, away_team_id=12,
+                   scheduled_start=datetime.fromisoformat(packet()['scheduled_start']),
+                   model_version='verified-law', model_scope='same_competition')
+    signal = replace(football(10, 'DC_X2', now=NOW, start_hours=5), home_team_id=11, away_team_id=12,
+                     model_version='verified-law', competition=row_competition({'league_id': 39}))
+    records = load_compound_view(path, NOW, now=NOW, forecasts=(signal,))
+    for revision, shows in [(lead, True), (replace(lead, model_scope='other'), False),
+                            (replace(lead, model_version='other'), False)]:
+        recording = _RecordingStreamlit()
+        monkeypatch.setattr(app, 'st', recording)
+        app._render_wettfinder_games(WettfinderCatalog((revision,), (), ()), {revision.key: (signal, revision)},
+                                     sport_filter='Alle', compound_records=records)
+        output = [(html, ctx) for html, _, ctx in recording.markdown_calls if 'Gesamtecken' in html]
+        assert len(output) == int(shows)
+        if shows:
+            html, ctx = output[0]
+            assert ('expander', 'Analyse anzeigen') in ctx
+            assert html.count(' %') == 16 and 'Doppelte Chance' not in html
+    signal = replace(signal, competition=row_competition({'league_id': 78}))
+    assert not load_compound_view(path, NOW, now=NOW, forecasts=(signal,))
+
+
+def test_bad_quote_key_cannot_suppress_the_five_models(tmp_path):
+    path = prepare_corner_view(tmp_path)
+    match = packet(probabilities=DC)
+    write_football_compounds(path, NOW, [match], {'bad': offer(match, market_key=[])}, now=NOW)
+    assert render_view(path).count(' %') == 19

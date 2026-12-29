@@ -18,6 +18,11 @@ _FAMILIES = {
     'RESULT_TOTAL_': 'Resultat & Gesamttore',
     'RESULT_RANGE_': 'Resultat & Torbereich',
 }
+_DC_YES = {
+    'RESULT_BTTS_12_YES': 'Kein Remis (12)',
+    'RESULT_BTTS_1X_YES': 'Heimsieg oder Remis (1X)',
+    'RESULT_BTTS_X2_YES': 'Auswärtssieg oder Remis (X2)',
+}
 
 
 def _specs():
@@ -74,6 +79,7 @@ def _packet(record, specs, now):
 
 def _observed_quote(raw, record, *, now):
     if (compound_fixture_identity(raw) != compound_fixture_identity(record)
+            or not isinstance(raw.get('market_key'), str)
             or raw.get('market_key') not in record['probabilities']):
         return None
     key = raw['market_key']
@@ -180,18 +186,91 @@ def load_football_compounds(path, publication, *, now):
     return records
 
 
+def _corner_anchors(forecasts, now):
+    """The validated football signals carry the catalog label, not a league ID."""
+    from ev_signal_sources import row_competition
+    from league_catalog import LEAGUE_BY_ID
+
+    leagues = {}
+    for league in LEAGUE_BY_ID:
+        leagues.setdefault(row_competition({'league_id': league}), []).append(league)
+    anchors = {}
+    for signal in forecasts:
+        if getattr(signal, 'sport', None) not in ('Fußball', 'Fussball'):
+            continue
+        row = vars(signal)
+        key = compound_fixture_identity(row)
+        version = row.get('model_version')
+        ids = leagues.get(row.get('competition'), [])
+        if (not key or len(ids) != 1 or row.get('model_scope') != 'same_competition'
+                or not isinstance(version, str) or not version.strip()
+                or not now < _clock(key[3]) <= now + timedelta(days=3)):
+            continue
+        anchor = dict(model_version=version, model_scope='same_competition', league_id=ids[0],
+                      probabilities={}, quotes={})
+        if anchors.setdefault(key, anchor) != anchor:
+            anchors[key] = None
+    return {key: anchor for key, anchor in anchors.items() if anchor}
+
+
+def load_compound_view(path, publication, *, now, forecasts=()):
+    """Enrich the display only. The price worker still reads the original packets."""
+    from corner_joint_review import models_for_analysis
+
+    published = _clock(publication)
+    if published is None or not now - timedelta(hours=54) <= published <= now:
+        return {}
+    records = load_football_compounds(path, publication, now=now)
+    anchors = _corner_anchors(forecasts, now) if forecasts else records
+    anchors = dict(sorted(anchors.items(), key=lambda item: item[0][3])[:MAX_GAMES])
+    for key, ps in models_for_analysis(Path(path).parent, anchors, now=now).items():
+        anchor = anchors[key]
+        record = records.setdefault(key, anchor)
+        if all(record[k] == anchor[k] for k in ('league_id', 'model_scope', 'model_version')):
+            record['corner_probabilities'] = ps
+    return records
+
+
 def _de(value, digits):
     return f'{value:.{digits}f}'.replace('.', ',')
 
 
+def _model_sections(record):
+    """Joint probabilities, with no price gating, re-ranking or manufactured prices."""
+    probabilities = record['probabilities']
+    groups = {'Doppelte Chance + beide treffen: Ja': [
+        (label, probabilities[key]) for key, label in _DC_YES.items() if key in probabilities
+    ]}
+    corners = record.get('corner_probabilities', {})
+    for family, heading, sides in (
+        ('GOALS', 'Spielausgang + Gesamtecken', ('Heimsieg', 'Auswärtssieg')),
+        ('CORNERS', 'Eckballmehrheit + Gesamtecken', ('Heimteam mehr Ecken', 'Gastteam mehr Ecken')),
+    ):
+        groups[heading] = [
+            (f'{label} · {direction} {line},5 Ecken', corners[key])
+            for side, label in zip(('HOME', 'AWAY'), sides)
+            for line in (9, 10)
+            for op, direction in (('UNDER', 'unter'), ('OVER', 'über'))
+            if (key := f'{family}_{side}_{op}_{line}_5') in corners
+        ]
+    for heading, entries in groups.items():
+        if not entries:
+            continue
+        body = ''.join(f'<tr><th scope="row">{label}</th><td>{_de(100*p, 1)} %</td></tr>'
+                       for label, p in sorted(entries, key=lambda entry: -entry[1]))
+        yield (f'<details><summary>{heading}</summary><table><thead><tr>'
+               f'<th scope="col">Auswahl</th><th scope="col">Modell</th>'
+               f'</tr></thead><tbody>{body}</tbody></table></details>')
+
+
 def render_football_compound_html(record):
     """A per-game model table, never a wager selector or artificial current offer."""
-    specs, sections = _specs(), []
+    specs, sections = _specs(), list(_model_sections(record))
     prices = record['quotes']
     for prefix, heading in _FAMILIES.items():
         entries = []
         for key, p in record['probabilities'].items():
-            if not key.startswith(prefix):
+            if key in _DC_YES or not key.startswith(prefix):
                 continue
             found = prices.get(key)
             if found is not None and found['odds'] < MINIMUM_RECOMMENDED_DECIMAL_ODDS:

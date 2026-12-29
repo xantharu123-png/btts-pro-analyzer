@@ -4851,7 +4851,8 @@ def _render_wettfinder_game(group, row_by_key, featured_keys, *, compound_record
         if compound_records and display_lead is not None and display_lead.sport == 'Fußball':
             from football_compound_publication import compound_fixture_identity, render_football_compound_html
             packet = compound_records.get(compound_fixture_identity(vars(display_lead)))
-            if packet is not None and packet['model_version'] == display_lead.model_version:
+            if (packet is not None and packet['model_version'] == display_lead.model_version
+                    and packet['model_scope'] == display_lead.model_scope):
                 compound_html = render_football_compound_html(packet)
         from match_stakes import schedule_stakes
         schedule = schedule_stakes(first, (card for _, card in row_by_key.values()))
@@ -5182,9 +5183,10 @@ def _render_automated_daily_selection() -> None:
                 compound_records = {}
                 if status is not None and sport_filter in {'Alle', 'Fußball'}:
                     from ev_signal_sources import AUTOMATED_WETTFINDER_PATH
-                    from football_compound_publication import FILENAME, load_football_compounds
-                    compound_records = load_football_compounds(AUTOMATED_WETTFINDER_PATH.with_name(FILENAME),
-                                                               status.generated_at, now=evaluation_now)
+                    from football_compound_publication import FILENAME, load_compound_view
+                    compound_records = load_compound_view(
+                        AUTOMATED_WETTFINDER_PATH.with_name(FILENAME), status.generated_at,
+                        now=evaluation_now, forecasts=snapshot.forecasts)
                 shown_leads = _render_wettfinder_games(catalog, row_by_key, sport_filter=sport_filter, sort_mode=sort_mode,
                     **({'page_view': page_view} if page_view is not None else {}),
                     **({'compound_records': compound_records} if compound_records else {}),
