@@ -122,7 +122,7 @@ def _direction(active, season):
     return None
 
 
-def _entry(conn, row, key):
+def _entry(conn, row, key, *, revision=None, as_of=None):
     from decimal import Decimal
     from betting_math import MINIMUM_RECOMMENDED_DECIMAL_ODDS
     from market_consensus import WETTFINDER_FETCH_MAX_AGE, WETTFINDER_QUOTE_MAX_AGE
@@ -133,15 +133,19 @@ def _entry(conn, row, key):
     # The fixture can already have quotes from yesterday's preview. Never
     # use one retrieved before the two model variants had been calculated.
     records = conn.execute(
-        """SELECT modeled_at, recorded_at, books FROM offers
+        """SELECT modeled_at, recorded_at, books, probability FROM offers
            WHERE fixture_id=? AND kickoff=? AND market=? AND league_id=? AND home_id=? AND away_id=?
              AND version=? AND scope=? ORDER BY recorded_at""",
         (row[0], start.isoformat(), key, *row[1:4], *row[6:8]),
     )
-    for modeled_at, recorded_at, raw in records:
+    for modeled_at, recorded_at, raw, probability in records:
+        if revision is not None and (modeled_at, probability) != revision:
+            continue
         modeled, at = map(projection._clock, (modeled_at, recorded_at))
         if at is None or modeled is None or not modeled <= at < start:
             raise ValueError("invalid offer clocks")
+        if as_of is not None and at > as_of:
+            continue
         books = json.loads(raw)
         if not _valid_books(books, modeled, at):
             raise ValueError("invalid stored book receipts")

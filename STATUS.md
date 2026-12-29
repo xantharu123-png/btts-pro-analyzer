@@ -4,17 +4,17 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 29.12.2026 – codex/england-teamnamen-20261229
+## Stand: 29.12.2026 – codex/dc-btts-20261229
 
-[Englische Spielhistorie](docs/audits/2026-12-29-england-teamnamen.md),
-Basis dedc960 (#253). Vier englische Ligen: 15 eng begrenzte Namenspaare,
-eindeutige xG-Bindung, Shadow-Cache pro Paarung, 15 doppelte Ergebnisse
-beim Lesen entfernt. Tagesvergleich: 41 statt 28 Spiele zuordenbar;
-448 bestehende Eckmodellwerte unverändert. Studienabrechnung nutzt im
-Tagesbericht zusätzlich vollständige FT-Paare aus dem Live-Archiv.
-Offen: echte Kombiquoten, heutige Endstände und Endecken sowie die
-erste reguläre Publikation nach dem Release. Keine öffentliche Freigabe
-der Eckkombis aus der Studie, keine Änderung der Preisschwellen.
+[Doppelchance + beide treffen](docs/audits/2026-12-29-dc-btts-lauf.md), Basis
+6ff2ddc (#254). Eindeutige 90-Minuten-Kombiquoten, Diagnose je 12/1X/X2,
+beide Modelle vor Quote. Regulärer Vergleich ab 45,5 %, Treffer, Brier und
+Renditen je Preisalter. Keine Umstellung der öffentlichen Modellwerte:
+[historische Prüfung](docs/audits/2026-12-29-dc-btts-ergebnis.md) ohne Sieger.
+800 gezielte Tests je Preisregel grün. Kein Extrascan, kein Backup.
+Nach grüner CI und isolierter VPS-Prüfung: beim regulären Lauf die erste
+Messung und tatsächliche Preisabdeckung prüfen. Davon getrennt bleibt die
+Auswertung der Endstände und Endecken der 41 Spiele nach #254 offen.
 
 ### Vorheriger Stand #253 – codex/eckkombis-20261229
 
