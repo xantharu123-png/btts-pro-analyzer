@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from statistics import median
 import json
+import sqlite3
 
 from betting_math import MINIMUM_RECOMMENDED_DECIMAL_ODDS
 from football_form_comparison import _clock, _final, _integer, _open, _path
@@ -169,6 +170,67 @@ def save(folder, models, batches, *, now):
             _model(db, m, now)
         for b in sorted(batches, key=lambda row: _clock(row["fetched"])):
             _batch(db, b, now)
+
+
+def _coherent_lines(ps):
+    # Both cuts partition the same marginal outcome. A draw is not a win.
+    tolerance = 1e-8
+    for family in ("GOALS", "CORNERS"):
+        decided = 0.0
+        for side in ("HOME", "AWAY"):
+            prefix = f"{family}_{side}_"
+            low, high = (ps[prefix + f"UNDER_{line}_5"] for line in (9, 10))
+            total9 = low + ps[prefix + "OVER_9_5"]
+            total10 = high + ps[prefix + "OVER_10_5"]
+            if low > high + tolerance or abs(total9 - total10) > tolerance:
+                return False
+            decided += total9
+        if decided > 1 + tolerance:
+            return False
+    return True
+
+
+def models_for_analysis(folder, records, *, now):
+    """Read only the first frozen pre-match distribution, never checks or prices."""
+    from corner_joint_model import VERSION
+
+    # The publication loader has already bounded and validated these identities.
+    games = {key[0] for key, row in records.items() if row["model_scope"] == "same_competition"}
+    if not games:
+        return {}
+    result = {}
+    try:
+        path = _path(folder / DB)
+        if not path:
+            return {}
+        with closing(_open(path, "ro", timeout=0.2)) as db:
+            db.execute("BEGIN")
+            _schema(db)
+            marks = ",".join("?" for _ in games)
+            rows = db.execute(
+                f"""SELECT fixture,home,away,league,kickoff,modeled,recorded,ps
+                    FROM models WHERE fixture IN ({marks}) AND version=? AND conflict=0
+                    AND final IS NULL AND settled IS NULL AND length(CAST(ps AS BLOB))<=4096""",
+                (*games, VERSION),
+            )
+            for game, home, away, league, start, modeled, recorded, raw in rows:
+                try:
+                    kickoff = datetime.fromisoformat(_clock(start))
+                    key = (game, home, away, kickoff.isoformat())
+                    match = records.get(key)
+                    if (not match or match["league_id"] != league
+                            or match["model_scope"] != "same_competition"
+                            or not _clock(now - timedelta(hours=54)) <= _clock(modeled)
+                            <= _clock(recorded) <= _clock(now) < _clock(start)):
+                        continue
+                    ps = json.loads(raw)
+                    if isinstance(ps, dict) and _dump(ps) == raw and _coherent_lines(_probs(ps)):
+                        result[key] = ps
+                except (TypeError, ValueError, OverflowError, RecursionError):
+                    continue
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        return {}
+    return result
 
 
 def _corners(lines, home, away):

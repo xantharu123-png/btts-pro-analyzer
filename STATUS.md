@@ -4,20 +4,18 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 29.12.2026 – codex/kombiquoten-20261229
+## Stand: 29.12.2026 – codex/kombimodelle-20261229
 
-[Fünf Kombimärkte](docs/audits/2026-12-29-kombiquoten-abruf.md), Basis
-6ee8c94 (#255). Um 18:15 kein Preisnachweis für 12/1X/X2 + beide
-treffen: Ja in 50 vollständigen Spielantworten. 28/41 Eckspiele im
-regulären Abruf, für beide Eckkombis kein Beleg. 13 separat nacherfasste
-Spiele nicht im Preisauftrag. Kein vollständiges Archiv der Rohantworten.
-Eindeutige kompakte Titel und Werte ergänzt, widersprüchliche Quellen
-abgewiesen, Marktnummern und Abdeckung im Journal nachprüfbar. 587
-gezielte Tests je Preisregel grün. Kein Extrascan, kein Backup.
-Betrieb: nach grüner CI und isolierter VPS-Prüfung beim nächsten
-regulären Abruf die neuen Zähler gegen die gespeicherten Preise prüfen.
-Endstände und Endecken der 41 Partien separat nach dem Tageslauf prüfen.
-Modell und [DC-Vergleich](docs/audits/2026-12-29-dc-btts-lauf.md) unverändert.
+[Kombimodelle](docs/audits/2026-12-29-kombimodelle.md) auf 602e4d4 (#256).
+Wettfinder → Analyse anzeigen: 12/1X/X2 + beide Teams treffen: Ja
+und zwei Eckfamilien (je 8 Varianten). Nur Modellvergleich, unabhängig
+von Quoten. Keine neuen Abrufe oder Tipps. 631 gezielte Tests je
+Preisregel bestanden; isolierter Leser vor Anpfiff bei Benfica–Sporting
+mit allen 19 Werten geprüft. Kein automatischer SpinBetter-Import ohne
+Freigabe. Freigabeweg: grüne CI, isolierter VPS-Test, nur App-Neustart.
+Offen: 41 Eckspiele nach dem regulären Tageslauf abrechnen und echte
+Kombinationsquoten weiter separat prüfen. [Preisdiagnose
+#256](docs/audits/2026-12-29-kombiquoten-abruf.md) bleibt aktiv.
 
 ### Vorheriger Stand #253 – codex/eckkombis-20261229
 
