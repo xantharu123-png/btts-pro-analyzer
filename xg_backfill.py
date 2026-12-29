@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from api_budget import APIBudgetPriority, api_football_get
-from football_data_history import _current_team_mapping, _normalized_team_name
+from football_data_history import ENGLISH_TEAM_ALIASES, _current_team_mapping, _normalized_team_name
 
 XG_CACHE_PATH = Path(__file__).resolve().with_name("xg_cache.db")
 SEASON_INDEX_MAX_AGE = timedelta(hours=6)
@@ -524,9 +524,26 @@ def annotate_history(
     # Schnellpfad: API-Historien tragen echte (positive) Fixture-IDs.
     index = season_fixture_index(league_id, season, fetch_list, db_path)
     by_pair = _index_by_teams_and_date(index or [])
+    english = league_id in ENGLISH_TEAM_ALIASES
+
+    def _eligible_name_join(row: dict[str, Any]) -> bool:
+        if not english:
+            return True
+        # API-Tail und CSV können denselben Verein verschieden benennen.
+        # Nur Pseudo-IDs aus dem passenden CSV dürfen Alias-Kandidaten liefern.
+        fixture_id = (row.get("fixture") or {}).get("id")
+        league = row.get("league", {})
+        return (
+            type(fixture_id) is int and fixture_id < 0
+            and isinstance(league, dict)
+            and league.get("id", league_id) == league_id
+            and league.get("season", season) == season
+        )
+
     history_names = {
         _normalized_team_name((row.get("teams") or {}).get(side, {}).get("name"))
         for row in history
+        if _eligible_name_join(row)
         for side in ("home", "away")
     }
     history_names.discard("")
@@ -539,13 +556,25 @@ def annotate_history(
         }
         for entry in (index or [])
     ]
-    name_to_team_id = _current_team_mapping(history_names, api_fixtures_for_mapping)
+    name_to_team_id = _current_team_mapping(history_names, api_fixtures_for_mapping, league_id=league_id)
 
     def _api_id_for(row: dict[str, Any]) -> Optional[int]:
         fixture_data = row.get("fixture") or {}
         fixture_id = fixture_data.get("id")
         if isinstance(fixture_id, int) and not isinstance(fixture_id, bool) and fixture_id > 0:
             return fixture_id
+        if not _eligible_name_join(row):
+            return None
+        if english:
+            for side in ("home", "away"):
+                team = (row.get("teams") or {}).get(side) or {}
+                known_id = team.get("id")
+                if known_id is None:
+                    continue
+                if type(known_id) is not int or known_id == 0:
+                    return None
+                if known_id > 0 and known_id != name_to_team_id.get(_normalized_team_name(team.get("name"))):
+                    return None
         return _resolve_api_fixture(row, name_to_team_id, by_pair)
 
     def _annotate_from_cache() -> None:

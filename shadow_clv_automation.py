@@ -57,7 +57,7 @@ from challenge_engine import (  # noqa: E402
 from clv_tracker import CLVTracker, DuplicatePredictionError  # noqa: E402
 from config_loader import load_app_config  # noqa: E402
 from football_data_history import fetch_history as fetch_stat_history  # noqa: E402
-from football_data_history import merge_api_tail  # noqa: E402
+from football_data_history import ENGLISH_TEAM_ALIASES, merge_api_tail  # noqa: E402
 from football_coverage_cache import load_coverage, remember_coverage  # noqa: E402
 from league_catalog import LEAGUES  # noqa: E402
 from model_loss_statistics import paired_advantage_statistics  # noqa: E402
@@ -745,6 +745,8 @@ def _cache_path(kind: str, league_id: int, season: int, day: str, model_version=
     CACHE_DIR.mkdir(exist_ok=True)
     base = SHADOW_MODEL_VERSION if model_version is None else str(model_version)
     version = f"{base}-national-pooled-v1" if league_id == 5 else base
+    if league_id in ENGLISH_TEAM_ALIASES and kind in ("validation", "calibration"):
+        version += "-english-join-v1"
     return CACHE_DIR / (
         f"{kind}_{version}_{league_id}_{season}_{day}.pkl"
     )
@@ -755,7 +757,7 @@ def _cached_history(provider, league_id, season, fixture, day):
     if path.exists():
         try:
             with open_trusted_pickle(path) as handle:
-                return pickle.load(handle)
+                cached = pickle.load(handle)
         except (
             pickle.PickleError,
             EOFError,
@@ -764,6 +766,14 @@ def _cached_history(provider, league_id, season, fixture, day):
             ImportError,
         ):
             path.unlink(missing_ok=True)
+        else:
+            # The league/day cache was warmed for a different pair. Bind this
+            # match in memory; a binding error is not a corrupt pickle.
+            if league_id in ENGLISH_TEAM_ALIASES:
+                from football_data_history import bind_cached_history
+
+                return bind_cached_history(cached, league_id, fixture)
+            return cached
     if league_id == 5:
         from challenge_15k import ChallengeDataProvider
 

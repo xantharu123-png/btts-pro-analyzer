@@ -4,7 +4,19 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 29.12.2026 – codex/eckkombis-20261229
+## Stand: 29.12.2026 – codex/england-teamnamen-20261229
+
+[Englische Spielhistorie](docs/audits/2026-12-29-england-teamnamen.md),
+Basis dedc960 (#253). Vier englische Ligen: 15 eng begrenzte Namenspaare,
+eindeutige xG-Bindung, Shadow-Cache pro Paarung, 15 doppelte Ergebnisse
+beim Lesen entfernt. Tagesvergleich: 41 statt 28 Spiele zuordenbar;
+448 bestehende Eckmodellwerte unverändert. Studienabrechnung nutzt im
+Tagesbericht zusätzlich vollständige FT-Paare aus dem Live-Archiv.
+Offen: echte Kombiquoten, heutige Endstände und Endecken sowie die
+erste reguläre Publikation nach dem Release. Keine öffentliche Freigabe
+der Eckkombis aus der Studie, keine Änderung der Preisschwellen.
+
+### Vorheriger Stand #253 – codex/eckkombis-20261229
 
 [Eckkombis](docs/audits/2026-12-29-eckkombis.md), Basis 6346cf4 (#252).
 Folgeauftrag: reguläre Live-Profile und preisblinde Vorabmessung der
