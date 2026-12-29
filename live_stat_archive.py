@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 import sqlite3
 
+import live_corner_profile as corner_profile
 import redcard_events as football
 from runtime_paths import (RUNTIME_STATE_DIR, RuntimeArtifactTrustError,
                            prepare_trusted_runtime_database_path)
@@ -19,7 +20,7 @@ MAX_SAMPLES_PER_FIXTURE = 130
 MAX_PAGES = 16_384  # 64 MiB main file at the pinned 4096-byte page size.
 _LOG = logging.getLogger(__name__)
 _CANCELLED = frozenset({"PST", "CANC", "ABD", "AWD", "WO"})
-_FIELDS = ("total shots", "shots on goal", "corner kicks", "red cards", "expected_goals")
+_FIELDS = ("total shots", "shots on goal", "corner kicks", "red cards", "expected_goals") + corner_profile.FIELDS
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS fixtures (
     id INTEGER PRIMARY KEY, home_id INTEGER NOT NULL, away_id INTEGER NOT NULL,
@@ -132,6 +133,8 @@ def _counts(payload, fid, names):
         for field in group["statistics"]:
             label = _mapping(field).get("type")
             key = label.strip().casefold() if isinstance(label, str) else None
+            if key == "total crosses":
+                key = "crosses"
             if key in _FIELDS:
                 # This provider explicitly uses null for zero red cards only.
                 value = field.get("value")
@@ -209,8 +212,9 @@ def _sample(row, identity, names, received):
     except (ValueError, TypeError, KeyError, AttributeError):
         digest = home_own = away_own = None
     xg = (_numeric_xg(home), _numeric_xg(away))
+    attack = tuple(_count(team, key) for key in corner_profile.FIELDS for team in (home, away))
     return (*clock[1:], phase, *score, *shots, *targets, *corners, *reds,
-            home_own, away_own, digest, int(None not in xg), xg)
+            home_own, away_own, digest, int(None not in xg), (xg, attack))
 
 
 def _store_sample(conn, identity, sample, received):
@@ -223,7 +227,7 @@ def _store_sample(conn, identity, sample, received):
     elif not _same_fixture(started, identity) or started["result_at"] is not None or started["result_conflict"]:
         return False
 
-    minute, extra, phase, *facts, xg = sample
+    minute, extra, phase, *facts, (xg, attack) = sample
     prior = conn.execute(
         "SELECT * FROM live_samples WHERE fixture_id=? ORDER BY phase DESC,minute DESC,extra DESC LIMIT 1", (fid,),
     ).fetchone()
@@ -235,6 +239,7 @@ def _store_sample(conn, identity, sample, received):
         if started["season"] is None and identity[5] is not None:
             conn.execute("UPDATE fixtures SET season=? WHERE id=?", (identity[5], fid))
         if (phase, minute, extra) == previous_clock:
+            corner_profile.record(conn, (fid, phase, minute, extra), attack, repeat_at=stamp)
             conn.execute("""UPDATE live_xg_v1 SET xg_revised_at=?
                          WHERE fixture_id=? AND phase=? AND minute=? AND extra=?
                          AND xg_revised_at IS NULL AND (home_xg IS NOT ? OR away_xg IS NOT ?)""",
@@ -250,6 +255,7 @@ def _store_sample(conn, identity, sample, received):
     conn.execute("INSERT INTO live_samples VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,NULL)",
                  (fid, phase, minute, extra, stamp, *facts))
     conn.execute("INSERT INTO live_xg_v1 VALUES (?,?,?,?,?,?,NULL)", (fid, phase, minute, extra, *xg))
+    corner_profile.record(conn, (fid, phase, minute, extra), attack)
     return True
 
 
@@ -366,6 +372,7 @@ def _ingest(rows, received_at, db_path, *, only_terminal=False, statistics=None,
             if not only_terminal:
                 conn.execute(_XG_SCHEMA)
                 conn.execute(_PAIR_SCHEMA)
+                conn.execute(corner_profile.SCHEMA)
             if automatic_clock is not None:
                 conn.execute(live_automatic.SCHEMA)
             active = automatic_clock is not None or conn.execute(

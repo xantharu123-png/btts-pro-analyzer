@@ -3223,6 +3223,8 @@ class CompoundQuotes(dict):
         self.books = {}
         self.models = {}
         self.special_football = {}
+        self.corner_models = []
+        self.corner_batches = {}
 
 
 def _football_compound_prices(entries, receipts, candidates, targets, *, fetched_at, model_anchors=(),
@@ -3341,10 +3343,10 @@ def fetch_football_consensus(
             if type(fixture_id) is int and fixture_id in grouped:
                 compound_by_fixture.setdefault(fixture_id, []).append(target)
     anchors_by_fixture = {}
-    if compound_by_fixture:
+    if compound_by_fixture or isinstance(compound_quotes, CompoundQuotes):
         for anchor in compound_model_anchors:
             fixture_id = _candidate_value(anchor, "fixture_id")
-            if type(fixture_id) is int and fixture_id in compound_by_fixture:
+            if type(fixture_id) is int and fixture_id in grouped:
                 anchors_by_fixture.setdefault(fixture_id, []).append(anchor)
     compound_audit = dict(diagnostic="football_compound_quotes", targeted_fixtures=len(compound_by_fixture),
                           complete_fixtures=0, fixtures_with_native_24=0, fixtures_with_native_25=0,
@@ -3461,6 +3463,17 @@ def fetch_football_consensus(
             if fetched_at is not None else {}
         )
         quotes.update(fixture_quotes)
+        if isinstance(compound_quotes, CompoundQuotes) and fetched_at is not None and failure is None:
+            # Observe only existing, complete native pages. No additional request targets.
+            try:
+                from corner_joint_prices import capture as corner_capture
+                batch = corner_capture(entries, entry_receipts, fixture_candidates, fetched_at=fetched_at,
+                                       anchors=anchors_by_fixture.get(fixture_id, ()))
+                if batch is not None:
+                    compound_quotes.corner_batches[fixture_id] = batch
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).warning("Corner offer capture failed (%s)", type(exc).__name__)
         if range_price_bounds is not None and fetched_at is not None and failure is None:
             range_price_bounds.update(_team_range_price_bounds(
                 entries, entry_receipts, fixture_candidates, fetched_at=fetched_at))

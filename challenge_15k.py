@@ -2583,6 +2583,7 @@ def scan_daily_challenge(
     form_comparison_capture=None,
     one_x_capture=None,
     supplemental_capture=None,
+    corner_joint_capture=None,
 ) -> dict[str, Any]:
     """Run one explicit, quota-aware scan over at most fourteen days."""
     if not isinstance(allow_above_challenge_probability, bool):
@@ -2989,6 +2990,8 @@ def scan_daily_challenge(
                     and ("season" not in league or _positive_integer(league["season"]) == competition[1])
                     and search_date <= kickoff.astimezone(CHALLENGE_TIMEZONE).date() <= end_date):
                 comparison_options["supplemental_capture"] = supplemental_capture
+                if corner_joint_capture is not None:
+                    comparison_options["corner_joint_capture"] = corner_joint_capture
         fixture_candidates = build_fixture_candidates(
             fixture,
             histories.get(competition, []),

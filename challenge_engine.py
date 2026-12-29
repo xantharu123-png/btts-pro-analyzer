@@ -3087,6 +3087,7 @@ def build_fixture_candidates(
     live_goal_prior_capture=None,
     form_comparison_capture=None,
     supplemental_capture=None,
+    corner_joint_capture=None,
 ) -> list[ChallengeCandidate]:
     """Build price-independent candidates for one fixture.
 
@@ -3131,6 +3132,15 @@ def build_fixture_candidates(
         )
     if identity is None or model is None:
         return []
+
+    if (corner_joint_capture is not None and candidate_profile == CANDIDATE_PROFILE_WETTFINDER
+            and goal_model == PRODUCTION_GOAL_MODEL and model_scope == MODEL_SCOPE_SAME_COMPETITION
+            and team_history is None and "national_samples" not in model):
+        try:
+            from corner_joint_review import capture_model
+            capture_model(corner_joint_capture, fixture, identity, league_history)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Corner joint study unavailable (%s)", type(exc).__name__)
 
     if (supplemental_capture is not None and candidate_profile == CANDIDATE_PROFILE_WETTFINDER
             and goal_model == PRODUCTION_GOAL_MODEL):
