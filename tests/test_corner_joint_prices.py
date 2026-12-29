@@ -42,6 +42,25 @@ def test_exact_joint_prices_keep_venue_type_line_book_and_pre_floor_value():
     ]
 
 
+def test_slash_joint_titles_preserve_two_distinct_contracts_and_conflicts():
+    goals = quote("Match Result/Total Corners (90 Minutes)", odd="2.05")
+    corners = quote("Corners 1X2/Total Corners", "Away+Over 10.5", "2.30", period="Full Time")
+    result = read(row(goals, corners))
+    assert {key: price for _, key, _, _, price in result["books"]} == {
+        "GOALS_HOME_UNDER_9_5": 2.05, "CORNERS_AWAY_OVER_10_5": 2.30,
+    }
+    assert not read(row(quote(), goals))["books"]
+    assert not read(row(dict(corners, period="First Half")))["books"]
+
+
+@pytest.mark.parametrize("wrong_id", [8, 12, 24, 25, 45, 55, 186, 223])
+def test_known_individual_and_unrelated_ids_cannot_be_relabelled_as_corner_combos(wrong_id):
+    assert not read(row(
+        quote("Match Result/Total Corners (90 Minutes)", id=wrong_id),
+        quote("Full Time Corners 1X2/Total Corners", id=wrong_id),
+    ))["books"]
+
+
 def test_single_markets_and_ambiguous_results_never_form_joint_price():
     data = row(
         quote("Match Winner", "Home", id=1),

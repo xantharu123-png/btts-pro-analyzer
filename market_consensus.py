@@ -3066,7 +3066,8 @@ _COMPOUND_SIDES = {
 }
 _COMPOUND_BET_NAMES = {
     **dict.fromkeys(("result & both teams to score", "result & both teams score"), "BTTS"),
-    **dict.fromkeys(("double chance & both teams to score", "double chance & both teams score"), "DC_BTTS"),
+    **dict.fromkeys(("double chance & both teams to score", "double chance & both teams score",
+                     "double chance & btts"), "DC_BTTS"),
     **dict.fromkeys(("result & goals over/under", "result & total goals over/under",
                      "result & total over/under"), "TOTAL"),
     **dict.fromkeys(("result & total goals range", "result & total goals by range"), "RANGE"),
@@ -3086,7 +3087,7 @@ def _compound_native_family(bet: Mapping) -> Optional[str]:
     return _COMPOUND_NATIVE_BETS.get((bet_id, label))
 
 
-def _compound_family(name: object) -> Optional[str]:
+def _compound_family(name: object, *, bet_period=None) -> Optional[str]:
     """Only explicit 90-minute scope and literal conjunction, never a guessed bet ID."""
     label = _normalize(name)
     for period in _COMPOUND_FULL_TIME:
@@ -3097,8 +3098,12 @@ def _compound_family(name: object) -> Optional[str]:
             label = label[:-(len(period) + 3)]
             break
     else:
-        return None
+        # Only a dedicated double-chance title can use separate period metadata.
+        if (_normalize(bet_period) not in _COMPOUND_FULL_TIME
+                or not re.match(r"^(?:match )?(?:double chance|dc)\b", label)):
+            return None
     label = re.sub(r"\s*(?:&)\s*|\s+and\s+", " & ", label).removeprefix("match ")
+    label = re.sub(r"^dc\b", "double chance", label)
     if label.startswith("double chance"):
         label = re.sub(r"\s*[+/]\s*", " & ", label)
     return _COMPOUND_BET_NAMES.get(label)
@@ -3108,7 +3113,7 @@ _DC_BTTS_SIDES = {"12", "1X", "X2"}
 _DC_BTTS_ALIASES = {"2x": "X2", "away/draw": "X2"}
 _DC_BTTS_KEYS = {f"RESULT_BTTS_{side}_{flag}" for side in _DC_BTTS_SIDES for flag in ("YES", "NO")}
 # Known other markets from the 17 October inventories and the range contracts (186/223).
-_DC_BTTS_OTHER_IDS = {
+_OTHER_PREMATCH_IDS = {
     *range(1, 51), *range(54, 61), 62, 63, 72, *range(77, 84), 85, 86, 87, 92, 93, 94, 97, 99, 100,
     *range(104, 109), 110, 111, 112, *range(114, 118), 125, 126, 127, *range(130, 140), *range(144, 163),
     *range(164, 178), 181, 184, 185, 186, 192, 193, 211, 213, 215, 218, 219, 222, 223, 226, 228, 229, 231, 232,
@@ -3117,8 +3122,8 @@ _DC_BTTS_OTHER_IDS = {
 }
 
 
-def _dc_btts_id_ok(bet_id):
-    return type(bet_id) is int and bet_id > 0 and bet_id not in _DC_BTTS_OTHER_IDS
+def _joint_market_id_ok(bet_id):
+    return type(bet_id) is int and bet_id > 0 and bet_id not in _OTHER_PREMATCH_IDS
 
 
 def _compound_side(label, family):
@@ -3139,6 +3144,9 @@ def _compound_selection_key(family: str, value: object, *, native: bool = False)
     elif family == "DC_BTTS" and re.search(r"/\s*(?:yes|no)$", label):
         # Only this explicitly scoped DC header permits a slash after a pair.
         parts = [part.strip() for part in label.rsplit("/", 1)]
+    elif family == "DC_BTTS" or (family == "BTTS" and "+" in label
+            and _compound_side(label.split("+", 1)[0].strip(), family) in _DC_BTTS_SIDES):
+        parts = re.split(r"\s*[&+]\s*|\s+and\s+", label, maxsplit=1)
     else:
         parts = re.split(r"\s*&\s*|\s+(?:and|\+)\s+", label, maxsplit=1)
     if len(parts) != 2 or (side := _compound_side(parts[0], family)) is None:
@@ -3282,7 +3290,7 @@ def _dc_btts_current_books(entries, receipts, fixture_id, fetched_at):
 def _dc_btts_price(entry, book, bet, value):
     # Check IDs here, not while resolving the heading: an invalid duplicate
     # at the same clock must also invalidate an otherwise matching quote.
-    if not _dc_btts_id_ok(bet.get("id")):
+    if not _joint_market_id_ok(bet.get("id")):
         return None
     for item in (entry, entry["fixture"], book, bet, value):
         if not _compound_available(item):
@@ -3322,10 +3330,11 @@ def _dc_btts_coverage(report, fixture_id, entries, targets, matched):
         title = _normalize(bet.get("name"))
         if "both teams" not in title and "btts" not in title:
             continue
-        dc = "double chance" in title
+        dc = "double chance" in title or bool(re.search(r"\bdc\b", title))
         if not dc and "result" not in title:
             continue
-        family = _compound_family(title) if _dc_btts_id_ok(bet.get("id")) else None
+        family = (_compound_family(title, bet_period=bet.get("period"))
+                  if _joint_market_id_ok(bet.get("id")) else None)
         for value in bet["values"]:
             label = _normalize(value.get("value"))
             if family in ("BTTS", "DC_BTTS"):
@@ -3347,7 +3356,7 @@ def _dc_btts_coverage(report, fixture_id, entries, targets, matched):
 
 
 def _football_compound_prices(entries, receipts, candidates, targets, *, fetched_at, model_anchors=(),
-                              books=None):
+                              books=None, conflicts=frozenset()):
     """Read exact actual offers from the existing complete pre-match fixture pages only."""
     binding = _compound_candidate_binding(candidates, model_anchors)
     if binding is None:
@@ -3383,7 +3392,7 @@ def _football_compound_prices(entries, receipts, candidates, targets, *, fetched
                 continue
             for bet in book["bets"]:
                 native_family = _compound_native_family(bet)
-                family = native_family or _compound_family(bet.get("name"))
+                family = native_family or _compound_family(bet.get("name"), bet_period=bet.get("period"))
                 if family is None:
                     continue
                 for value in bet["values"]:
@@ -3394,7 +3403,8 @@ def _football_compound_prices(entries, receipts, candidates, targets, *, fetched
                     if key in _DC_BTTS_KEYS:
                         if observed != current_dc.get(book_id):
                             continue
-                        odd = _dc_btts_price(entry, book, bet, value)
+                        if type(bet.get("id")) is int and bet["id"] not in conflicts:
+                            odd = _dc_btts_price(entry, book, bet, value)
                     elif all(_compound_available(item) for item in (entry, book, bet, value)):
                         try:
                             odd = validate_decimal_odds(value.get("odd"))
@@ -3422,6 +3432,17 @@ def _football_compound_prices(entries, receipts, candidates, targets, *, fetched
                                for book, (observed, received, odd) in sorted(by_book.items()))
                 books.update((identifier, source) for identifier in identifiers)
     return result
+
+
+def _joint_page_consistent(payload, fixture_id, page_number):
+    """Native pages may omit metadata, but never contradict this pre-match request."""
+    params = payload.get("parameters", {})
+    count = payload.get("results", len(payload["response"]))
+    return (payload.get("get", "odds") == "odds"
+            and type(count) is int and count == len(payload["response"])
+            and isinstance(params, Mapping)
+            and str(params.get("fixture", fixture_id)) == str(fixture_id)
+            and str(params.get("page", page_number)) == str(page_number))
 
 
 def fetch_football_consensus(
@@ -3476,7 +3497,12 @@ def fetch_football_consensus(
     compound_audit = dict(diagnostic="football_compound_quotes", targeted_fixtures=len(compound_by_fixture),
                           complete_fixtures=0, fixtures_with_native_24=0, fixtures_with_native_25=0,
                           matched_fixtures=0, matched_quotes=0)
+    native_ids = set()
     if isinstance(compound_quotes, CompoundQuotes) and grouped:
+        compound_audit["inconsistent_pages_fixtures"] = 0
+        compound_audit["conflicting_id_fixtures"] = 0
+        compound_audit["corner_joint"] = dict(complete_fixtures=0, unbound=0, unclear_title=0,
+            GOALS=dict(observed=0, valid=0), CORNERS=dict(observed=0, valid=0))
         compound_audit["dc_btts_yes"] = {
             "complete_fixtures": 0, "unattributed_value": 0,
             **{side: dict(targeted=0, observed=0, valid=0, unclear_title=0, unclear_value=0)
@@ -3497,6 +3523,7 @@ def fetch_football_consensus(
         entries: list[object] = []
         entry_receipts: list[datetime] = []
         received_pages: list[list[object]] = []
+        consistent_pages = True
         fetched_at: Optional[datetime] = None
         checked_at: Optional[datetime] = None
         total_pages: Optional[int] = None
@@ -3546,6 +3573,7 @@ def fetch_football_consensus(
                 failure_facts = {"error_type": "INVALID_RESPONSE"}
                 break
             page_entries = payload["response"]
+            consistent_pages &= _joint_page_consistent(payload, fixture_id, page_number)
             # Preserve genuinely received prices even if page metadata is bad.
             entries.extend(page_entries)
             entry_receipts.extend([received_at] * len(page_entries))
@@ -3594,14 +3622,27 @@ def fetch_football_consensus(
             if fetched_at is not None else {}
         )
         quotes.update(fixture_quotes)
-        if isinstance(compound_quotes, CompoundQuotes) and fetched_at is not None and failure is None:
+        complete = fetched_at is not None and failure is None and consistent_pages
+        if "dc_btts_yes" in compound_audit and not consistent_pages:
+            compound_audit["inconsistent_pages_fixtures"] += 1
+        conflicts = frozenset()
+        if compound_quotes is not None and complete:
+            from corner_joint_prices import conflicting_ids
+            bets = [bet for entry in entries if entry["fixture"]["id"] == fixture_id
+                    for book in entry["bookmakers"] for bet in book["bets"]]
+            conflicts = conflicting_ids(bets)
+        if isinstance(compound_quotes, CompoundQuotes) and complete:
             # Observe only existing, complete native pages. No additional request targets.
             try:
-                from corner_joint_prices import capture as corner_capture
+                from corner_joint_prices import capture as corner_capture, record_coverage
+                compound_audit["conflicting_id_fixtures"] += bool(conflicts)
+                # Independent of recognised headings. Journal only bounded numeric IDs.
+                native_ids.update(b["id"] for b in bets if type(b.get("id")) is int and 0 < b["id"] <= 9999)
                 batch = corner_capture(entries, entry_receipts, fixture_candidates, fetched_at=fetched_at,
-                                       anchors=anchors_by_fixture.get(fixture_id, ()))
+                                       anchors=anchors_by_fixture.get(fixture_id, ()), conflicts=conflicts)
                 if batch is not None:
                     compound_quotes.corner_batches[fixture_id] = batch
+                record_coverage(compound_audit["corner_joint"], bets, batch)
             except Exception as exc:
                 import logging
                 logging.getLogger(__name__).warning("Corner offer capture failed (%s)", type(exc).__name__)
@@ -3610,7 +3651,7 @@ def fetch_football_consensus(
                 entries, entry_receipts, fixture_candidates, fetched_at=fetched_at))
         targets = compound_by_fixture.get(fixture_id, ())
         matched = {}
-        if compound_quotes is not None and fetched_at is not None and failure is None and targets:
+        if compound_quotes is not None and complete and targets:
             compound_audit["complete_fixtures"] += 1
             families = {_compound_native_family(bet) for entry in entries
                         if entry["fixture"]["id"] == fixture_id
@@ -3619,7 +3660,7 @@ def fetch_football_consensus(
             compound_audit["fixtures_with_native_25"] += "TOTAL" in families
             matched = _football_compound_prices(
                 entries, entry_receipts, fixture_candidates, targets, fetched_at=fetched_at,
-                model_anchors=anchors_by_fixture.get(fixture_id, ()),
+                model_anchors=anchors_by_fixture.get(fixture_id, ()), conflicts=conflicts,
                 books=compound_quotes.books if isinstance(compound_quotes, CompoundQuotes) else None)
             compound_quotes.update(matched)
             if isinstance(compound_quotes, CompoundQuotes):
@@ -3634,7 +3675,7 @@ def fetch_football_consensus(
                     logging.getLogger(__name__).warning("Special football price parse failed (%s)", type(exc).__name__)
             compound_audit["matched_fixtures"] += bool(matched)
             compound_audit["matched_quotes"] += len(matched)
-        if "dc_btts_yes" in compound_audit and fetched_at is not None and failure is None:
+        if "dc_btts_yes" in compound_audit and complete:
             _dc_btts_coverage(compound_audit["dc_btts_yes"], fixture_id, entries, targets, matched)
         if failure is not None:
             deferred = failure == "DEADLINE"
@@ -3662,6 +3703,9 @@ def fetch_football_consensus(
                         )
                         if total_pages is not None:
                             diagnostics[candidate_id]["pagination_total_pages"] = total_pages
+    if "dc_btts_yes" in compound_audit:
+        compound_audit["native_ids"] = sorted(native_ids)[:384]
+        compound_audit["native_ids_omitted"] = max(0, len(native_ids) - 384)
     if compound_by_fixture or "dc_btts_yes" in compound_audit:
         try:
             print(json.dumps(compound_audit), file=sys.stderr, flush=True)
