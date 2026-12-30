@@ -88,8 +88,12 @@ def _new(league, team, state):
                 **dict.fromkeys(_METRICS), **{k + "_minutes": 0 for k in _METRICS})
 
 
-def report(db_path, *, as_of):
-    """Read confirmed FT games known strictly before as_of. No bridging gaps or estimating opening totals."""
+def report(db_path, *, as_of, on_interval=None):
+    """Read confirmed FT games known strictly before as_of. Never bridge gaps.
+
+    Optional observer receives (fixture, minutes, home goal difference,
+    home corner gain, away corner gain) once per verified interval.
+    """
     if not isinstance(as_of, datetime) or as_of.utcoffset() is None:
         raise ValueError("as_of must have a timezone")
     cutoff = as_of.astimezone(timezone.utc).isoformat(timespec="microseconds")
@@ -142,6 +146,10 @@ def report(db_path, *, as_of):
                 if not minutes:
                     continue
                 intervals += 1
+                if on_interval is not None:
+                    on_interval(f, minutes, a["home_goals"] - a["away_goals"],
+                                b["home_corners"] - a["home_corners"],
+                                b["away_corners"] - a["away_corners"])
                 for side, other in (("home", "away"), ("away", "home")):
                     lead = a[side + "_goals"] - a[other + "_goals"]
                     state = "leading" if lead > 0 else "trailing" if lead < 0 else "level"

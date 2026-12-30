@@ -194,7 +194,7 @@ def _probabilities(x, params):
     return result if all(0 < p < 1 for p in result.values()) else {}
 
 
-def predict(fixture, league_history, *, as_of: datetime) -> dict[str, float]:
+def predict(fixture, league_history, *, as_of: datetime, input_sink=None) -> dict[str, float]:
     """Sixteen research probabilities or none. Never fetch missing history."""
     from football_data_history import FOOTBALL_DATA_DIVISIONS
 
@@ -222,8 +222,10 @@ def predict(fixture, league_history, *, as_of: datetime) -> dict[str, float]:
         teams = _teams(fixture, native=True)
         prior = _prior(fixture, league_history, start, as_of)
         params = parameters()
-        return _probabilities(
-            _inputs(prior, teams, division, params["divisions"]), params
-        )
+        x = _inputs(prior, teams, division, params["divisions"])
+        probabilities = _probabilities(x, params)
+        if probabilities and input_sink is not None:
+            input_sink(x)
+        return probabilities
     except (AttributeError, KeyError, ValueError, TypeError, ArithmeticError):
         return {}

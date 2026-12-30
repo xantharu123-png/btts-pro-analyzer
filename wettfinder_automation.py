@@ -4483,9 +4483,13 @@ def run_wettfinder(
     )
     form_comparison_pairs = []
     compound_packets, compound_quotes = [], CompoundQuotes() if compound_capture_enabled else {}
-    compound_options = ({'supplemental_capture': compound_packets.append,
-                         'corner_joint_capture': compound_quotes.corner_models.append}
-                        if compound_capture_enabled else {})
+    compound_options = {}
+    if compound_capture_enabled:
+        from corner_tempo_review import Capture as CornerCapture
+        compound_options = {
+            'supplemental_capture': compound_packets.append,
+            'corner_joint_capture': CornerCapture(Path(state_path).parent, compound_quotes.corner_models.append),
+        }
     if compound_options and previous.get('generated_at'):
         from football_compound_publication import load_football_compounds
         compound_packets.extend(load_football_compounds(
