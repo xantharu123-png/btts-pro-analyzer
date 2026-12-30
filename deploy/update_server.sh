@@ -1844,7 +1844,7 @@ if ((kind == "backup" and len(args) == 2 and os.geteuid() == 0)
         raise SystemExit("invalid trusted backup child")
     with helper.open("rb") as source:
         checksum = hashlib.file_digest(source, "sha256").hexdigest()
-    if checksum != "3ded868c0469dd42829e445b3617d92b8f841f03bb6446a8003007d1a11f0503":
+    if checksum != "93c30218be218a64221723f2efede35f2f5f54b89b4d5e0ab3a19b6dc3a9eb26":
         raise SystemExit("backup child pin differs")
     executable = "/usr/bin/python3"
     command = [executable, "-I", "-B", str(helper), "--verify-only", str(archive)]

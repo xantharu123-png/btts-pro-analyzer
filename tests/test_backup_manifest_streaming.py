@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import tempfile
 import zipfile
+from contextlib import closing
 from datetime import datetime, timezone
 
 import pytest
@@ -55,6 +57,27 @@ def test_complete_restore_never_reads_a_whole_database_member(manifest_archive, 
     monkeypatch.setattr(zipfile.ZipExtFile, "read", bounded_read)
     assert backup.verify_archive(path) == 1
     assert len(reads) > 3
+
+
+def test_verify_archive_treats_uri_characters_in_temp_path_as_filename(manifest_archive, tmp_path, monkeypatch):
+    root = tmp_path / "prüfen #1 %23"
+    root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    assert backup.verify_archive(manifest_archive[0]) == 1
+
+
+def test_database_read_preserves_literal_fragment_and_percent_in_path(tmp_path):
+    root = tmp_path / "Daten %23 #1"
+    root.mkdir()
+    database = root / "Spiel.db"
+    with closing(sqlite3.connect(database)) as source:
+        source.execute("CREATE TABLE results (points INTEGER)")
+        source.execute("INSERT INTO results VALUES (114)")
+        source.commit()
+    destination = tmp_path / "result.db"
+    backup.backup_database(database, destination)
+    with closing(sqlite3.connect(destination)) as result:
+        assert result.execute("SELECT points FROM results").fetchall() == [(114,)]
 
 
 @pytest.mark.parametrize("mutation", ["digest", "declared_size", "member_size"])

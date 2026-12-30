@@ -1,6 +1,7 @@
 """The live reader consumes bounded, published fixture priors, not a market shortlist."""
 from datetime import date, datetime, timezone
 import json
+import os
 import sys
 from types import SimpleNamespace
 
@@ -127,6 +128,20 @@ def test_post_kickoff_republication_keeps_only_an_authenticated_earlier_row_cloc
     assert read(files, section) is None
     section["rows"][0]["published_at"] = PUBLISHED  # inherited from a previous publication
     assert read(files, section) == (1.625, .875)
+
+
+@pytest.mark.parametrize("first, second", [(START, PUBLISHED), (PUBLISHED, START)])
+def test_equal_length_row_clock_rewrite_cannot_reuse_stale_eligibility(files, first, second):
+    path, fixture, document = files
+    document["decision_at"] = MODELED
+    section = compact([row(published_at=first)], published_at=START)
+    assert read(files, section) == ((1.625, .875) if first == PUBLISHED else None)
+    before = path.stat()
+    section["rows"][0]["published_at"] = second
+    path.write_text(json.dumps(document), encoding="utf-8")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert path.stat().st_size == before.st_size
+    assert priors.stored_goal_priors(fixture) == ((1.625, .875) if second == PUBLISHED else None)
 
 
 def test_preexisting_format_still_reads_legacy_goals_until_new_state_is_published(files):

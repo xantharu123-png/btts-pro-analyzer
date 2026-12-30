@@ -70,6 +70,8 @@ jobs:
           tests/test_riskobet_candidates.py
           tests/test_riskobet_selection_comparison.py
           tests/test_riskobet_catalog_coherence.py
+          tests/test_riskobet_render_checks.py
+          tests/test_riskobet_multigoal_history.py
           tests/test_riskobet_ui.py
           tests/test_riskobet_surface.py
           tests/test_nhl_offline_review.py
@@ -106,6 +108,9 @@ jobs:
           tests/test_handball_line_study.py
           tests/test_handball_lines.py
           tests/test_price_refresh_schedule.py
+          tests/test_basketball_periods.py
+          tests/test_basketball_api_periods.py
+          tests/test_backup_manifest_streaming.py
           tests/test_completed_sports_history.py
           tests/test_model_loss_statistics.py
           tests/test_live_tip_settlement_job.py

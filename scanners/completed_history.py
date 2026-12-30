@@ -12,6 +12,7 @@ from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+import logging
 import math
 from pathlib import Path
 import sqlite3
@@ -21,6 +22,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 from runtime_paths import RUNTIME_STATE_DIR
+from scanners.basketball_periods import PeriodFinal, archive_native, check_duplicates, with_periods
 from context_sources.team_sports_capture import observe_completed_team_sports_response
 
 UTC = timezone.utc
@@ -181,13 +183,15 @@ class CompletedHistoryStore:
 
     def record(self, provider: str, key: str, rows: Iterable[dict], *, error: str | None = None):
         observed = self.clock()
+        if provider in {"NBA-Slate", "ESPN", "EuroLeague"} and observed.tzinfo is not None:
+            observed = observed.astimezone(UTC)
         with closing(self._connect()) as connection, connection:
             for row in rows:
                 identity = text(row.get("event_id"))
                 if row.get("provider") != provider or not identity:
                     continue
                 previous = connection.execute(
-                    "SELECT digest,payload FROM history_result_revisions WHERE provider=? AND event_id=? "
+                    "SELECT digest,payload,observed_at FROM history_result_revisions WHERE provider=? AND event_id=? "
                     "ORDER BY observed_at DESC LIMIT 1", (provider, identity),
                 ).fetchone()
                 if row.get("status") == "retracted":
@@ -207,11 +211,20 @@ class CompletedHistoryStore:
                 payload = json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False)
                 digest = hashlib.sha256(payload.encode()).hexdigest()
                 if previous and previous[0] == digest:
-                    continue
-                connection.execute(
-                    "INSERT OR IGNORE INTO history_result_revisions VALUES(?,?,?,?,?)",
-                    (provider, row["event_id"], observed.isoformat(), digest, payload),
-                )
+                    result_at = previous[2]
+                else:
+                    result_at = observed.isoformat()
+                    inserted = connection.execute(
+                        "INSERT OR IGNORE INTO history_result_revisions VALUES(?,?,?,?,?)",
+                        (provider, row["event_id"], result_at, digest, payload),
+                    )
+                    if not inserted.rowcount:
+                        continue
+                if isinstance(row, PeriodFinal) and result_at <= observed.isoformat():
+                    try:
+                        archive_native(connection, row, observed, result_at)
+                    except (sqlite3.Error, TypeError, ValueError, KeyError, OverflowError) as exc:
+                        logging.getLogger(__name__).warning("Basketball periods: %s", type(exc).__name__)
             connection.execute(
                 "UPDATE history_requests SET success_at=CASE WHEN ? IS NULL THEN ? ELSE success_at END, "
                 "error=? WHERE cache_key=?",
@@ -422,8 +435,8 @@ def parse_espn_results(payload) -> list[dict]:
                 periods=whole(status.get("period")), result_scope="including_overtime",
             )
             if row:
-                results.append(row)
-    return results
+                results.append(with_periods(row, h, a, period=status.get("period"), detail=kind.get("shortDetail")))
+    return check_duplicates(results)
 
 
 def parse_euroleague_results(payload) -> list[dict]:
@@ -455,8 +468,8 @@ def parse_euroleague_results(payload) -> list[dict]:
             result_scope="including_overtime",
         )
         if row:
-            results.append(row)
-    return results
+            results.append(with_periods(row, h, a))
+    return check_duplicates(results)
 
 
 def parse_nhl_results(payload) -> list[dict]:

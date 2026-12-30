@@ -4,7 +4,39 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 30.12.2026 – codex/ecktempo-20261230
+## Stand: 30.12.2026 – codex/basketball-perioden-20261230
+
+[Hockey und Basketball](docs/audits/2026-12-30-hockey-und-basketballperioden.md):
+7/7 NHL-Tage beendet; Zusatzfilter entfernt nur zwei Gewinner, bleibt aus.
+1.186 historische Prüfspiele: kleines Gruppensignal insbesondere bei NHL-Dritteln,
+kein einzelner neuer Markt unabhängig bestätigt. Kein Modellwechsel.
+Release auf Basis fd2a7dd: Basketball-Viertel und Verlängerungen separat
+aus bestehenden Antworten erfassen. Keine Vermischung mit Modell oder Quote.
+RisikoBet zeigt eine Torhistorie je sichtbarem Spiel; Basismärkte bleiben separat.
+Windows: SQLite-Pfade mit Sonderzeichen korrigiert und Live-Index gegen
+gleich grosse Neuschreibungen bei gleicher Änderungszeit abgesichert.
+
+Vollsuite plus gezielte Nachprüfung: 19.648 eindeutige Tests bestanden,
+99 Skips, 115 Untertests bestanden (Einzelläufe und Abgleich im Bericht).
+Nach Veröffentlichung: Abdeckung pro Quelle erst im regulären Lauf prüfen.
+Keine zusätzlichen Abrufe, keine Sicherung, keine Schwellwertänderung.
+
+Wettarten-Nachprüfung lokal: [Bericht](C:/Projekt/BetBoy/output/wettarten-nachpruefung-20261230/Ergebnis.md).
+74 Pakete und 42.338 Positionen abgeglichen. 509/1.664 Titel mit mindestens
+einer direkt zählbaren Ereignisdefinition (342 vollständig), 260 nur bedingt,
+145 nur Grenzen, 44 nur Vergleich, 706 offen. Kein historischer SpinBetter-ROI.
+Der Marktkatalog selbst ändert weder App noch VPS.
+
+### Vorherige Veröffentlichung · codex/ecktempo-20261230
+
+[PR #258](https://github.com/xantharu123-png/btts-pro-analyzer/pull/258)
+gemergt: main und VPS fd2a7dd, 08:57 MEZ. 6 CI-Prüfungen und 686
+gezielte Tests je Preisvertrag grün. Isolierter Vorabtest und beide
+Healthchecks ok, Veröffentlichungsdateien unverändert. Kein Extrascan
+oder Backup. Keine vollständige lokale Regression: drei unveränderte
+Archivtests scheitern bei # im Temp-Pfad, alle drei ohne # bestanden.
+Tägliche Kontrolle auf diesem Gerät ab 31.12., 05:10 Europe/Zurich.
+Erste echte Tripel und Endstände sind noch nicht nachgewiesen.
 
 Auf a23342a (#257): [prospektiver Vergleich](docs/superpowers/plans/2026-12-30-ecktempo.md)
 für Sieg bzw. Eckballmehrheit + Gesamtecken. Nur die Messung ist zur

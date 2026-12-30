@@ -424,7 +424,7 @@ def classify_refresh_error(sport, exc):
 
 
 def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, governor=None, get=requests.get,
-                             nhl_pages=None, min_gap=REFRESH_AFTER):
+                             nhl_pages=None, min_gap=REFRESH_AFTER, capture_periods=False):
     """One bounded refresh in the existing worker; no new scheduler or database."""
     current = now or datetime.now(timezone.utc)
     if not api_key:
@@ -448,6 +448,7 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
     ambiguous = {key for keys in identities.values() if len(keys) > 1 for key in keys}
     target = Path(path)
     errors, checked, matched = [], 0, 0
+    basketball_pages = []
     study, plans, outcomes, receipts = {}, {}, {}, {}
     if nhl_pages is not None:
         # Only the scheduled worker. Freeze all native projections before
@@ -576,6 +577,9 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
                         if _minute_allowance(sport, api_key, governor) < 2:
                             raise _MinuteDeferred()
                         games_cache[sport, date] = _json_get(sport, 'games', {'date': date}, api_key, governor=governor, get=get)
+                        if capture_periods is True and sport == 'basketball':
+                            observed = current if now is not None else datetime.now(timezone.utc)
+                            basketball_pages.append((date, observed, games_cache[sport, date]))
                     game = None if hint else match_game(group[0], games_cache[sport, date], names)
                     if game is not None:
                         matched += 1
@@ -676,12 +680,21 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
                 status = 'budget_deferred'
             else:
                 status = 'complete'
-            return {'status': status, 'checked': checked, 'matched_games': matched, 'quotes': len(doc['quotes']),
-                    **({'nhl_lines': study} if study else {}),
-                    'errors': errors, 'identity_gaps': buckets['identity_gaps'],
-                    'budget_deferred': buckets['budget_deferred']}
+            report = {'status': status, 'checked': checked, 'matched_games': matched, 'quotes': len(doc['quotes']),
+                      **({'nhl_lines': study} if study else {}),
+                      'errors': errors, 'identity_gaps': buckets['identity_gaps'],
+                      'budget_deferred': buckets['budget_deferred']}
     except OSError as exc:
         return {'status': 'unavailable', 'error_type': type(exc).__name__, 'quotes': 0}
+    # Research only, after committing and unlocking the price cache. No extra
+    # requests, no odds pages and no effects on the price status or attempts.
+    if basketball_pages:
+        try:
+            from scanners.basketball_api_periods import capture
+            report['basketball_periods'] = capture(target.parent / 'sports_completed_history.db', basketball_pages)
+        except Exception:
+            report['basketball_periods'] = {'pages': len(basketball_pages), 'errors': 1}
+    return report
 
 
 def attach_cached_team_prices(rows, *, now=None, path=CACHE_PATH):

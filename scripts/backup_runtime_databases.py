@@ -600,7 +600,7 @@ def backup_database(source: Path, destination: Path) -> None:
     ):
         raise RuntimeError("Backup database must be one regular, non-linked file")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    source_uri = f"file:{source.resolve().as_posix()}?mode=ro"
+    source_uri = source.resolve().as_uri() + "?mode=ro"
     with closing(
         sqlite3.connect(source_uri, uri=True, timeout=30)
     ) as source_conn:
@@ -2289,7 +2289,7 @@ def verify_archive(archive_path: Path, *, recovery_mode: bool = False) -> int:
                     with archive.open(info) as source:
                         with restored.open("wb") as destination:
                             shutil.copyfileobj(source, destination)
-                    uri = f"file:{restored.resolve().as_posix()}?mode=ro"
+                    uri = restored.resolve().as_uri() + "?mode=ro"
                     with closing(
                         sqlite3.connect(uri, uri=True, timeout=30)
                     ) as connection:

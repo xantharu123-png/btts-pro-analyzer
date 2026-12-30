@@ -846,6 +846,12 @@ def test_frozen_reviewed_preflight_algorithms_are_copied_without_drift():
 '''
     assert raw.count(lock_guard) == 1 and unlocked_guard not in raw
     raw = raw.replace(lock_guard, unlocked_guard)
+    # Encode literal SQLite path characters in the two read-only archive URIs.
+    # Reconstruct the exact predecessor, including its original byte pin.
+    uri_helper = b"93c30218be218a64221723f2efede35f2f5f54b89b4d5e0ab3a19b6dc3a9eb26"
+    old_uri_helper = b"3ded868c0469dd42829e445b3617d92b8f841f03bb6446a8003007d1a11f0503"
+    assert raw.count(uri_helper) == 1 and old_uri_helper not in raw
+    raw = raw.replace(uri_helper, old_uri_helper)
     # The 96-market addition changes only the helper's exact byte pin. Keep
     # the 95-market predecessor and all older preflight pins frozen below.
     current_helper = b"3ded868c0469dd42829e445b3617d92b8f841f03bb6446a8003007d1a11f0503"
@@ -951,6 +957,12 @@ def test_frozen_reviewed_preflight_algorithms_are_copied_without_drift():
     old_helper = b"65f28869e773fcaa5bcc186648f440e1f764ffafa656b92211180eb857f09646"
     new_helper = b"6a58f24766d84624c13c4a0fa1b4a01de0318aaa9899f9361550029e49cbe0dd"
     helper = (ROOT / "scripts/backup_runtime_databases.py").read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(helper).hexdigest().encode("ascii") == uri_helper
+    for name in (b"source", b"restored"):
+        encoded = name + b'.resolve().as_uri() + "?mode=ro"'
+        previous_uri = b'f"file:{' + name + b'.resolve().as_posix()}?mode=ro"'
+        assert helper.count(encoded) == 1 and previous_uri not in helper
+        helper = helper.replace(encoded, previous_uri)
     assert hashlib.sha256(helper).hexdigest().encode("ascii") == current_helper
     additive_definition = b'        "TOTAL_RANGE_2_3": ("total_range", None, None, 2, 3),\n'
     assert helper.count(additive_definition) == 1
