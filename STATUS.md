@@ -4,7 +4,28 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 30.12.2026 – codex/basketball-perioden-20261230
+## Stand: 30.12.2026 – codex/marktforschung-20261230 · Freigabestand
+
+[Forschungsstand](C:/Projekt/BetBoy/output/marktforschung-20261230/Gesamt/Uebersicht.md)
+und [Betrieb, Grenzen und Nachweise](docs/audits/2026-12-30-marktforschung.md).
+8 Sportarten, 74 Pakete, 1.664 Titel, 42.338 Auswahlen. Die festen Referenzen und die
+täglich neu gelesenen Prognosen sind getrennt. 509 Titel mit direktem Zeitvergleich,
+230 Vergleiche unter Annahmen, 92 zusätzliche Titel mit ersten Abschnittszählungen.
+Kein Modellwechsel, keine automatische Freigabe, kein Abruf beim Anbieter.
+Regelbetrieb: am Ende des 03:35-Laufs nach Veröffentlichung, nie im Quotenlauf.
+Journal: `market_research`; letzter vollständiger Bericht mit eigener Uhr
+`runtime_reports/market_lab_latest.json.gz`. Benötigt einmalig die private geprüfte
+Referenz `runtime_state/market-research-dc8a100fb22f.jsonl.gz` ausserhalb von Git.
+Keine Produktionsdatenbank kopieren oder einen Dienst für den Nachweis vorziehen.
+
+Geprüfter Code 5b23a76. Vollsuite und Wiederholung über 88 Dateien: 19.757
+bestanden, 99 übersprungen. Sämtliche 19.856 Test-IDs abgeglichen, 11/11
+anfangs fehlgeschlagene Fälle jetzt grün. 453 gezielte Tests je Preisregel.
+Freigabeweg: CI, PR-Merge, privates Referenzpaket prüfen, isolierter VPS-Test
+und beide Healthchecks. Den ersten echten Lauf anschliessend separat am Journal
+und am Berichtszeitpunkt prüfen. Lokale Prüfbelege: C:/Projekt/BetBoy/output/marktforschung-20261230/.
+
+### Vorherige Veröffentlichung · codex/basketball-perioden-20261230
 
 [Hockey und Basketball](docs/audits/2026-12-30-hockey-und-basketballperioden.md):
 7/7 NHL-Tage beendet; Zusatzfilter entfernt nur zwei Gewinner, bleibt aus.

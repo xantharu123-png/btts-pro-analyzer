@@ -6677,6 +6677,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 handball = {'status': 'unavailable', 'error_type': type(exc).__name__}
     reports = _scheduled_nhl_reports(args, process_started) if argv is None else None
     volleyball = None
+    market_research = None
     # Only the unmodified daily service command, after the existing jobs.
     if (argv is None and os.getenv("INVOCATION_ID") and not args.force_football
             and _same_artifact_path(args.state_path, ROOT / "runtime_state" / "wettfinder_latest.json")):
@@ -6689,6 +6690,13 @@ def main(argv: Optional[list[str]] = None) -> int:
                 volleyball = scheduled_volleyball()
             except Exception as exc:
                 volleyball = {"status": "unavailable", "error_type": type(exc).__name__}
+        if len(sys.argv) == 1:
+            try:
+                from scripts.market_lab.daily import scheduled
+
+                market_research = scheduled(process_started + 58 * 60)
+            except Exception as exc:
+                market_research = {"status": "unavailable", "error_type": type(exc).__name__}
     print(
         json.dumps(
             {
@@ -6709,6 +6717,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 **({"nhl_personnel": reports} if reports is not None else {}),
                 **({"handball_pilot": handball} if handball is not None else {}),
                 **({"volleyball": volleyball} if volleyball is not None else {}),
+                **({"market_research": market_research} if market_research is not None else {}),
             },
             ensure_ascii=True,
         )
