@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from statistics import median
 import json
+import logging
 import sqlite3
 
 from betting_math import MINIMUM_RECOMMENDED_DECIMAL_ODDS
@@ -70,21 +71,25 @@ def capture_model(callback, fixture, identity, history):
     cutoff = datetime.now(timezone.utc)
     if _clock(cutoff) >= start:
         return
-    ps = predict(fixture, history, as_of=cutoff)
+    features = []
+    options = {"input_sink": features.append} if hasattr(callback, "with_tempo") else {}
+    ps = predict(fixture, history, as_of=cutoff, **options)
     modeled = _clock(datetime.now(timezone.utc))
     if ps and modeled < start:
-        callback(
-            dict(
-                fixture=identity["fixture_id"],
-                league=identity["league_id"],
-                home=identity["home_team_id"],
-                away=identity["away_team_id"],
-                kickoff=start,
-                modeled=modeled,
-                version=VERSION,
-                probabilities=_probs(ps),
-            )
+        packet = dict(
+            fixture=identity["fixture_id"],
+            league=identity["league_id"],
+            home=identity["home_team_id"],
+            away=identity["away_team_id"],
+            kickoff=start,
+            modeled=modeled,
+            version=VERSION,
+            probabilities=_probs(ps),
         )
+        if features:
+            callback.with_tempo(packet, fixture, features[0], as_of=cutoff)
+        else:
+            callback(packet)
 
 
 def _model(db, m, now):
@@ -94,11 +99,12 @@ def _model(db, m, now):
     start, modeled = _clock(m["kickoff"]), _clock(m["modeled"])
     if not modeled <= now < start or home == away or not m["version"]:
         return
-    db.execute(
+    return db.execute(
         """INSERT INTO models (fixture,home,away,league,kickoff,version,modeled,recorded,ps)
                 VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(fixture) DO UPDATE SET conflict=1
                 WHERE (home,away,league,kickoff,version) !=
-                 (excluded.home,excluded.away,excluded.league,excluded.kickoff,excluded.version)""",
+                 (excluded.home,excluded.away,excluded.league,excluded.kickoff,excluded.version)
+                 RETURNING conflict""",
         (
             game,
             home,
@@ -110,7 +116,7 @@ def _model(db, m, now):
             now,
             _dump(_probs(m["probabilities"])),
         ),
-    )
+    ).fetchone() == (0,)
 
 
 def _batch(db, b, now):
@@ -166,10 +172,18 @@ def save(folder, models, batches, *, now):
     with closing(_open(path, "rwc", timeout=0.4)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         _schema(db, create=True)
+        paired = []
         for m in models:
-            _model(db, m, now)
+            if _model(db, m, now) and "tempo" in m:
+                paired.append(m)
         for b in sorted(batches, key=lambda row: _clock(row["fetched"])):
             _batch(db, b, now)
+    if paired:
+        try:
+            from corner_tempo_review import freeze
+            freeze(folder, paired, now=now)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Corner tempo write failed (%s)", type(exc).__name__)
 
 
 def _coherent_lines(ps):
@@ -456,6 +470,11 @@ def write_review(folder, *, now):
     data = review(folder, now=now)
     profile = report(folder / "live_stat_archive.db", as_of=now)
     if data.get("status") != "empty" or profile["fixtures"]:
+        try:
+            from corner_tempo_review import report as tempo_report
+            data["tempo"] = tempo_report(folder, now=now)
+        except Exception as exc:
+            data["tempo"] = {"status": "unavailable", "error_type": type(exc).__name__}
         atomic_write_text(
             folder / "corner_joint_review.json",
             _dump(dict(data, generated_at=_clock(now), profile=profile)),

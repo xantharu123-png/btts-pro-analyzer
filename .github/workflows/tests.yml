@@ -233,6 +233,9 @@ jobs:
           tests/test_corner_joint_model.py
           tests/test_corner_joint_review.py
           tests/test_corner_joint_replay.py
+          tests/test_corner_tempo_profiles.py
+          tests/test_corner_tempo_metrics.py
+          tests/test_corner_tempo_review.py
           tests/test_english_history_aliases.py
           tests/test_xg_english_join.py
           tests/test_shadow_english_join.py

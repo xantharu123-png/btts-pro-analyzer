@@ -4,7 +4,31 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 29.12.2026 – codex/kombimodelle-20261229
+## Stand: 30.12.2026 – codex/ecktempo-20261230
+
+Auf a23342a (#257): [prospektiver Vergleich](docs/superpowers/plans/2026-12-30-ecktempo.md)
+für Sieg bzw. Eckballmehrheit + Gesamtecken. Nur die Messung ist zur
+Veröffentlichung bestimmt, weiterhin v1 in der App. Regulärer Tageslauf:
+erste gemeinsame Prognose vor Anpfiff in corner_tempo_v1.db an das
+Original gebunden, Abrechnung aus corner_joint_v1.db. Prüfung morgens:
+corner_joint_review.json → tempo; fehlende Profile nicht nachtragen.
+Kein Anbieterabruf und keine Quoten im Modell. Offene Aufgabe: erst bei
+bestandenem Vergleich je Familie die Umstellung getrennt prüfen und testen.
+
+[Eckentempo](docs/audits/2026-12-30-ecktempo.md): 3.018 Abschnitte aus
+114 Spielen. Ecken je 90 bei Führung 4,17, Gleichstand 5,13, Rückstand 5,03.
+Am 29.12. auf denselben 27 Spielen 5/27 v1, 7/27 mit Tempo, 8/27 mit
+Zustandskorrektur. Erst ein Tag; indirekt 3.184 statt 3.185 auf 9.014.
+Kein Wechsel. Weitere Spieltage aus regulären Messungen nötig.
+
+[#257 · Eckenmehrheit und Gesamtecken](docs/audits/2026-12-30-eckenmehrheit.md):
+41/41 Vorabspiele vom 29.12. abgerechnet. Eckenmehrheit 17, Linie 21,
+Kombi 8 statt 14,09 erwarteten Treffern. Torsieg + Gesamtecken 11/41.
+Alternative im Archiv 3.167 statt 3.185 Top-Treffer auf 9.014 Spielen;
+kein stabiler Vorteil, deshalb kein Wechsel. Nur lokale Analyse und Doku.
+Offen: weitere reguläre Spieltage und echte Kombipreise getrennt auswerten.
+
+### Vorheriger Stand #257 – codex/kombimodelle-20261229
 
 [Kombimodelle](docs/audits/2026-12-29-kombimodelle.md) auf 602e4d4 (#256).
 Wettfinder → Analyse anzeigen: 12/1X/X2 + beide Teams treffen: Ja
@@ -13,8 +37,8 @@ von Quoten. Keine neuen Abrufe oder Tipps. 631 gezielte Tests je
 Preisregel bestanden; isolierter Leser vor Anpfiff bei Benfica–Sporting
 mit allen 19 Werten geprüft. Kein automatischer SpinBetter-Import ohne
 Freigabe. Freigabeweg: grüne CI, isolierter VPS-Test, nur App-Neustart.
-Offen: 41 Eckspiele nach dem regulären Tageslauf abrechnen und echte
-Kombinationsquoten weiter separat prüfen. [Preisdiagnose
+Die 41 Eckspiele sind abgerechnet, echte Kombinationsquoten weiter
+separat prüfen. [Preisdiagnose
 #256](docs/audits/2026-12-29-kombiquoten-abruf.md) bleibt aktiv.
 
 ### Vorheriger Stand #253 – codex/eckkombis-20261229
