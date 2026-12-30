@@ -518,21 +518,23 @@ def window(cutoff):
     return *((end - timedelta(days=n)).isoformat() for n in (60, 30, 0)), cutoff
 
 
-if __name__ == "__main__":
-    dates = sys.argv[2:] or window(datetime.now(timezone.utc).isoformat())
+def read_archive(path, dates):
     with closing(
-        sqlite3.connect(
-            Path(sys.argv[1]).resolve().as_uri() + "?mode=ro", uri=True, timeout=1
-        )
+        sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
     ) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA temp_store=MEMORY")
         db.execute("BEGIN")
-        print(
-            json.dumps(
-                measure(db, *dates),
-                ensure_ascii=True,
-                allow_nan=False,
-                separators=(",", ":"),
-            )
+        return measure(db, *dates)
+
+
+if __name__ == "__main__":
+    dates = sys.argv[2:] or window(datetime.now(timezone.utc).isoformat())
+    print(
+        json.dumps(
+            read_archive(sys.argv[1], dates),
+            ensure_ascii=True,
+            allow_nan=False,
+            separators=(",", ":"),
         )
+    )

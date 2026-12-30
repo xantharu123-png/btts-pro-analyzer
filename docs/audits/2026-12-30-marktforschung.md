@@ -3,7 +3,45 @@
 [Übersicht](C:/Projekt/BetBoy/output/marktforschung-20261230/Gesamt/Uebersicht.md) ·
 [Bericht](C:/Projekt/BetBoy/output/marktforschung-20261230/Gesamt/Bericht.md) ·
 [Marktvergleich](C:/Projekt/BetBoy/output/marktforschung-20261230/Gesamt/Preise.md).
-Nur Forschung. Kein App-Import, kein zusätzlicher Abruf, kein Timer, keine Aktivierung.
+Nur Forschung. Kein zusätzlicher Abruf, kein neuer Timer, keine Änderung der Tippauswahl.
+Der nachfolgende Betriebsauftrag ergänzt die ursprüngliche lokale Auswertung.
+
+## Reguläre Verarbeitung (Folgeauftrag, 30.12.)
+
+- Nach Rückkehr des regulären Wettfinder-Dienstes aus der Publikation und nach den
+  bestehenden Nebenaufgaben. Nur unveränderter Tagesaufruf, keine Quotenläufe,
+  erzwungenen Läufe oder UI. Status im JSON-Journal unter `market_research`.
+- Ein privater Prozess mit höchstens 240 Sekunden, spätestens bis Minute 58 des
+  Dienstes; unter 30 Sekunden Restbudget oder unter 5 GiB freiem Platz Start auslassen.
+  Linux: 1 GiB Adressraum, niedrigere CPU-Priorität. Keine API-Zugangsdaten vererben.
+  Ein Fehler ändert den Rückgabewert des Tageslaufs nicht. Nur eine vollständige
+  Berechnung ersetzt atomar `runtime_reports/market_lab_latest.json.gz`. Bei Fehler
+  den letzten Bericht anhand von `as_of` als älter erkennen; nicht als neu zählen.
+- Feste Referenz: historische Zählungen, Identitäten und Regeln aus dem Angebot vom
+  28.12. Die 1.664 Fragen, alle Linien, Grenzen, Alternativlesarten und 132.300
+  Vergleichszeilen werden neu berechnet. Die unveränderten Altfälle sind keine neuen
+  unabhängigen Beobachtungen. Keine übertragbaren Angebotspreise.
+- Beweglicher Teil: letzte 60 **vollständige** Zürcher Tage für BetBoy-Belege
+  (30/30), danach separat die passenden Preise ab 1,20. Die Trefferquote und
+  Rendite der bepreisten Teilmenge stehen in `receipts` unter `priced_hit`
+  und `roi` (Einheiten je Einsatz), getrennt von `hit`. Nullwert ohne Preis
+  ist kein 0-%-Ergebnis. `contracts` verbindet nur geprüfte Marktdefinitionen,
+  keine Preise von BetBoy mit SpinBetter-Spielen. `sections` verwendet bestätigte
+  Basketball-Abschnitte zum aktuellen Stichtag.
+- `independent` niemals mit diesen Belegen addieren: Handball je Saison/Liga vor
+  dem Anwurf eingefrorene Paare, Volleyball angebotene/angezeigte Karten über
+  denselben Datumsbereich, NHL-Linien seit Messbeginn mit ihrer eigenen Buchregel.
+  Kein Modell wechselt durch diese Auswertungen.
+
+Private Referenz aus dem lokalen geprüften Archiv einmalig mit
+`python -B -m scripts.market_lab.reference C:/Projekt/BetBoy/output <neuer-Pfad>`
+erzeugen. Kein Rohdatenexport vom Server. Vor dem Tagesbetrieb wird ausschliesslich
+das geprüfte Paket unter `runtime_state/market-research-dc8a100fb22f.jsonl.gz` benötigt,
+Eigentümer betboy, 0600. SHA-256 in `scripts/market_lab/daily.py`. Kein automatischer
+Download oder Ersatz bei fehlenden/geänderten Daten. Dateien ausserhalb von Git.
+Unter identischen v4-Aggregaten und mit neun historischen NBA-Endständen alle
+fachlichen Werte der 42.338 Linien, 1.664 Titel, 132.300 Kontrollen und 8.789
+Szenarien gegen die lokale Ausgabe abgeglichen (Wettpaarbeschriftungen ausgenommen).
 
 ## Lauf und Abgrenzung
 

@@ -76,6 +76,10 @@ jobs:
           tests/test_riskobet_surface.py
           tests/test_nhl_offline_review.py
           tests/test_market_followup.py
+          tests/test_market_lab.py
+          tests/test_market_lab_limits.py
+          tests/test_market_lab_sections.py
+          tests/test_market_lab_daily.py
           tests/test_tennis_audit_repairs.py
           tests/test_tennis_sportstats.py
           tests/test_tennis_side_bets.py

@@ -316,7 +316,7 @@ def discoveries(markets):
     ]
 
 
-def overview(folder, titles, items, sections):
+def classify(titles, items, sections):
     """One primary classification per title; preserve position-level qualifications."""
     titles = list(titles)
     by_id = {r["ID"]: r for r in titles}
@@ -359,6 +359,12 @@ def overview(folder, titles, items, sections):
                 "Hauptlücke im Ausgangskatalog": t["Hauptgrund heute"],
             }
         )
+    return table, grouped, labels
+
+
+def overview(folder, titles, items, sections):
+    table, grouped, labels = classify(titles, items, sections)
+    extra = bool(sections)
     write_csv(folder / "Forschungsstand.csv", table)
     page = [
         "# Forschungsstand je Wettart",
