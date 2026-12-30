@@ -4421,6 +4421,7 @@ def test_production_night_prices_hand_off_model_and_price_only_team_targets(tmp_
     calls = []
 
     def prices(rows, **_kwargs):
+        assert _kwargs.get('capture_periods') is True
         calls.append(tuple(rows))
         return {'status': 'completed'}
 

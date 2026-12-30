@@ -587,7 +587,9 @@ def _render_detail(
     *,
     show_goal_history: bool = True,
     inline_analysis: bool = False,
-) -> None:
+) -> bool:
+    """Return whether this visible card actually presented goal history."""
+    history_html = ""
     suffix = _widget_suffix(candidate)
     detail_key = f"riskobet-detail-{suffix}"
     with st.container(key=f"riskobet_actions_{suffix}"):
@@ -661,6 +663,7 @@ def _render_detail(
             with st.expander("Analyse anzeigen", expanded=False, key=detail_key):
                 for detail in dict.fromkeys(details):
                     st.write(detail)
+    return bool(history_html)
 
 
 def _ordered_riskobet_cards(catalog, candidate_by_id, sort_mode, *, basic=None):
@@ -675,12 +678,14 @@ def _render_ordered_scenarios(catalog, candidate_by_id, snapshots, sort_mode):
     if not catalog.cards:
         return
     # Both grids share the existing mobile breakpoints, not widget identities.
+    shown_histories = set()
     with st.container(key="riskobet_featured_grid"):
         for basic in (False, True):
-            _render_scenario_section(catalog, candidate_by_id, snapshots, sort_mode, basic=basic)
+            _render_scenario_section(catalog, candidate_by_id, snapshots, sort_mode,
+                                     basic=basic, shown_histories=shown_histories)
 
 
-def _render_scenario_section(catalog, candidate_by_id, snapshots, sort_mode, *, basic):
+def _render_scenario_section(catalog, candidate_by_id, snapshots, sort_mode, *, basic, shown_histories):
     # Split AFTER eligibility/coherence, BEFORE ranking and pagination. A
     # high-probability simple line cannot take the risk slot of its game.
     cards = _ordered_riskobet_cards(catalog, candidate_by_id, sort_mode, basic=basic)
@@ -720,7 +725,10 @@ def _render_scenario_section(catalog, candidate_by_id, snapshots, sort_mode, *, 
                 with columns[position], st.container(key=key):
                     renderer = render_riskobet_card_html if is_featured else render_riskobet_compact_row_html
                     st.markdown(renderer(card, show_price=False), unsafe_allow_html=True)
-                    _render_detail(candidate, snapshots[candidate.snapshot_id])
+                    event = (card.sport_key, card.event_key)
+                    if _render_detail(candidate, snapshots[candidate.snapshot_id],
+                                      show_goal_history=event not in shown_histories):
+                        shown_histories.add(event)
                     if others:
                         with st.expander(f"Weitere Tipps ({len(others)})", expanded=False,
                                          key=f"riskobet-more-{_widget_suffix(candidate)}"):

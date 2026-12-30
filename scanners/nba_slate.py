@@ -10,6 +10,7 @@ from time import monotonic
 
 import requests
 
+from scanners.basketball_periods import with_periods
 from scanners.completed_history import (ESPN_TIMEZONE, SEARCH_TIMEZONE, result_row,
                                         utc_time, whole)
 
@@ -87,7 +88,7 @@ def _game(g, day, received, stamp):
     row = result_row(provider=PROVIDER, event_id=eid, start=start, home=hname, away=aname,
                      home_id=hid, away_id=aid, home_score=hs, away_score=aws, sport="basketball",
                      league="NBA", competition="NBA", result_scope="including_overtime")
-    return None, dict(row, source="BallExclusives")
+    return None, with_periods(dict(row, source="BallExclusives"), home, away, detail=detail)
 
 
 def parse(doc, day, received, *, rejected=None):
@@ -300,7 +301,7 @@ def league_finals(doc, events, known, now, rejected):
                              away=TEAMS[second][1], home_id=first, away_id=second, home_score=hs,
                              away_score=aws, sport="basketball", league="NBA", competition="NBA",
                              result_scope="including_overtime", source_event_id=gid)
-            finals.append(dict(row, source="NBA.com"))
+            finals.append(with_periods(dict(row, source="NBA.com"), home, away, detail=g["gameStatusText"]))
         except (ValueError, KeyError, TypeError, OverflowError, AttributeError):
             continue
     finals = [r for r in finals if claimed[r["event_id"]] == 1]

@@ -1,3 +1,17 @@
+## 30.12.2026 · Bewertung Eishockey und Viertelerfassung Basketball
+
+[Prüfung und Abnahme](docs/audits/2026-12-30-hockey-und-basketballperioden.md).
+NHL-Studie 7/7 abgeschlossen: ab 60 % 14/26, mit Angriff und Abwehr 12/24.
+Keinen Zusatzfilter aktivieren. Die historischen 3/7-Einträge unten sind überholt.
+Die neuen Drittelmärkte zuerst auf weiteren NHL-Spieltagen prüfen; keine
+Rendite ohne echte Preise. 509/1.664 Markttitel mindestens teilweise direkt zählbar.
+
+Basketball-Release `codex/basketball-perioden-20261230` auf Basis `fd2a7dd`.
+Korrekturen an RisikoBet, Windows-Live-Index und SQLite-URIs im selben Paket.
+Nach Freigabe und regulärem Lauf die echte Ausbeute je Quelle kontrollieren:
+`basketball_periods` und `read_periods` (Anleitung im Bericht).
+Keine Zusatzabrufe; keine früheren Viertel aus Endständen rekonstruieren.
+
 ## 28.12.2026 · Gesamtaudit – Abrechnung, Live V4 und acht Prüfpunkte
 
 Siehe [Prüfbericht](docs/audits/2026-12-28-umsetzung-gesamt-audit.md).

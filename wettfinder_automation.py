@@ -5460,7 +5460,7 @@ def run_wettfinder(
             if production_state and team_price_key and team_price_rows:
                 try:
                     team_price_summary = stage('team_prices', refresh_team_sport_prices,
-                        team_price_rows, api_key=team_price_key,
+                        team_price_rows, api_key=team_price_key, capture_periods=True,
                         path=Path(state_path).parent / 'team_sport_quotes.json',
                         now=current if fixed_now else None)
                 except Exception as exc:
@@ -6313,6 +6313,7 @@ def _refresh_scheduled_prices(document, *, path, config, now, compound_packets=(
                     if sport == 'team_sports':
                         # The per-game clock must honour the same jitter as the scheduled worker.
                         kwargs['min_gap'] = SCHEDULED_PRICE_DUE_GAP
+                        kwargs['capture_periods'] = True
                         if any(r.get('fixture_source') == 'NHL' for r in target_rows):
                             kwargs['nhl_pages'] = nhl_pages
                     summary = refresh(target_rows, **kwargs) if sport == 'team_sports' else refresh(**kwargs)

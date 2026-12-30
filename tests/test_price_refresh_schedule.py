@@ -456,6 +456,8 @@ def test_team_and_esports_schedule_reuse_existing_caches_and_do_not_claim_execut
     assert [c[0] for c in calls] == ['team', 'esports']
     assert calls[0][2]['now'] == calls[1][2]['now'] == NOW
     assert calls[0][2]['min_gap'] == automation.SCHEDULED_PRICE_DUE_GAP
+    assert calls[0][2]['capture_periods'] is True
+    assert 'capture_periods' not in calls[1][2]
     assert 'min_gap' not in calls[1][2]
     after = json.loads(path.read_text())
     assert after['generated_at'] == original['generated_at']

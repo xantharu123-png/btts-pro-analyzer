@@ -6,6 +6,7 @@ document and not one copy per viewer or live fixture.
 """
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -203,7 +204,10 @@ def _index(path):
             if not S_ISREG(info.st_mode) or not 0 < info.st_size <= _MAX_BYTES:
                 return {}
             edition = _edition(path, info)
-            if edition != _cached_edition:
+            # Windows has no reliable change clock in this stat tuple. An
+            # in-place rewrite can change a publication clock while keeping
+            # even mtime_ns and size. Keep Linux's metadata-only fast path.
+            if os.name == "nt" or edition != _cached_edition:
                 with path.open("rb") as stream:
                     opened = os.fstat(stream.fileno())
                     if _edition(path, opened) != edition:
@@ -213,13 +217,18 @@ def _index(path):
                         return {}
                 if len(data) != info.st_size:
                     return {}
+                cache_key = edition
+                if os.name == "nt":
+                    cache_key = (edition, hashlib.sha256(data).digest())
+                    if cache_key == _cached_edition:
+                        return _cached_index if _edition(path, path.stat()) == edition else {}
                 try:
                     index = _project_index(json.loads(data), stat=opened)
                 except (TypeError, ValueError, RecursionError, OverflowError):
                     index = {}
                 if _edition(path, path.stat()) != edition:
                     return {}
-                _cached_edition, _cached_index = edition, index
+                _cached_edition, _cached_index = cache_key, index
             return _cached_index
     except OSError:
         return {}

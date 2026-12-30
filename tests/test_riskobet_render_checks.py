@@ -157,9 +157,15 @@ def published_bundle(context, *, offsets=None, missing_first=False, cutoff_delta
         input_cutoff_at=None if cutoff_delta is None else MODELED_AT + cutoff_delta), MODELED_AT
 
 
+def risk_candidate(result):
+    # Context checks must be exercised on a market eligible for the risk slot.
+    candidate, = (c for c in result.candidates if c.market_key == "double_chance_90_minutes")
+    return candidate
+
+
 def test_new_pending_lineup_has_typed_bound_checks_and_can_be_top():
     result, current = published_bundle(typed_context())
-    candidate = result.candidates[0]
+    candidate = risk_candidate(result)
     assert candidate.context_state is ContextState.PARTIAL
     receipts = [factor for factor in result.snapshot.factors
                 if factor.factor_key.startswith("football_highlight_context_checks_")]
@@ -168,6 +174,11 @@ def test_new_pending_lineup_has_typed_bound_checks_and_can_be_top():
     card = build_riskobet_card(candidate, current_price(candidate),
         snapshot=result.snapshot, now=current)
     assert compose_riskobet_catalog([card]).featured == (card,)
+    basic, = (c for c in result.candidates if c.market_key == "underdog_team_over_0_5_90_minutes")
+    basic_card = build_riskobet_card(basic, current_price(basic), snapshot=result.snapshot, now=current)
+    catalog = compose_riskobet_catalog([basic_card, card])
+    assert catalog.featured == (card,)
+    assert catalog.additional == (basic_card,)
     assert all(ui._customer_factor_detail(factor) == "" for factor in receipts)
 
 
@@ -189,7 +200,7 @@ def test_new_partial_receipt_never_converts_missing_or_adverse_check_into_top(ch
     if change in {"old", "future"}:
         # The written proof expires honestly; never reset it at render time.
         current += timedelta(minutes=76) if change == "old" else -timedelta(seconds=1)
-    candidate = result.candidates[0]
+    candidate = risk_candidate(result)
     card = build_riskobet_card(candidate, current_price(candidate),
         snapshot=result.snapshot, now=current)
     assert compose_riskobet_catalog([card]).featured == ()
@@ -207,7 +218,7 @@ def test_receipt_keeps_oldest_actual_axis_clock_and_expires_at_original_deadline
                 if factor.factor_key.startswith("football_highlight_context_checks_")]
     assert receipts and all(f.observed_at == current-timedelta(minutes=30) for f in receipts)
     assert all(f.fresh_until == current+timedelta(minutes=45) for f in receipts)
-    candidate = result.candidates[0]
+    candidate = risk_candidate(result)
     card = build_riskobet_card(candidate, current_price(candidate),
         snapshot=result.snapshot, now=current+timedelta(minutes=45))
     assert compose_riskobet_catalog([card]).featured == (card,)
@@ -255,7 +266,7 @@ def test_new_fresh_flag_with_incomplete_typed_facts_cannot_use_legacy_fallback()
     context["lineups"]["status"] = "passed"
     context["weather"].pop("availability")
     result, current = published_bundle(context)
-    candidate = result.candidates[0]
+    candidate = risk_candidate(result)
     assert candidate.context_state is ContextState.FRESH
     card = build_riskobet_card(candidate, current_price(candidate),
         snapshot=result.snapshot, now=current)
