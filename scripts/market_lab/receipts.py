@@ -12,13 +12,14 @@ from pathlib import Path
 import json
 import math
 import random
+import re
 import sqlite3
 import sys
 from zoneinfo import ZoneInfo
 
 FLOOR = 1.20
 ZH = ZoneInfo("Europe/Zurich")
-REV = 3
+REV = 4
 
 
 def clock(s):
@@ -98,6 +99,7 @@ def earliest(db, start, stop, cut, diag):
                     "decision_at",
                     "recorded_at",
                     "probability",
+                    "quote_identity",
                 )
             }
             locked[key]["forecast_id"] = r["forecast_id"]
@@ -115,6 +117,97 @@ def identity(r):
     return r["event_key"], r["market_key"], r["selection"]
 
 
+def result_origin(m, proof):
+    native = m["quote_identity"]
+    sport = m["sport"]
+    if sport == "football":
+        return (
+            proof["provider"] == "api-football"
+            and bool(native["fixture_id"])
+            and str(proof["provider_event_id"]) == str(native["fixture_id"])
+        )
+    sources = {
+        "ice_hockey": {"nhl", "api-hockey"},
+        "basketball": {"nba-slate", "espn", "euroleague", "api-basketball"},
+        "tennis": {"espn", "sofascore", "sportstatsapi"},
+        "esports": {"pandascore"},
+        "cricket": {"cricbuzz", "cricketdata"},
+    }
+    return (
+        proof["provider"] in sources.get(sport, set())
+        and bool(native["provider_event_id"])
+        and str(native["provider_event_id"]) == str(proof["provider_event_id"])
+        and (native.get("fixture_source") or "").casefold() == proof["provider"]
+    )
+
+
+def target(k):
+    names = {
+        "RESULT_HOME": "Home",
+        "RESULT_DRAW": "Draw",
+        "RESULT_AWAY": "Away",
+        "DC_1X": "Home/Draw",
+        "DC_12": "Home/Away",
+        "DC_X2": "Draw/Away",
+        "BTTS_YES": "Yes",
+        "BTTS_NO": "No",
+    }
+    if k in names:
+        return names[k]
+    m = re.fullmatch(
+        r"(?:HOME|AWAY|TOTAL|(?:HOME_|AWAY_)?CORNERS)_(UNDER|OVER)_([0-9]+)_5", k
+    )
+    if m:
+        return m[1].title() + " " + m[2] + ".5"
+    m = re.fullmatch(r"(?:HOME|AWAY|TOTAL)_RANGE_([0-9]+)_([0-9]+)", k)
+    if m:
+        return m[1] + "-" + m[2]
+    return None
+
+
+def matches(m, q):
+    c = m["quote_identity"]
+    sport = m["sport"]
+    if sport == "football":
+        expected = target(m["market_key"])
+        return (
+            expected is not None
+            and q.get("selection") == expected
+            and c.get("market_key") == m["market_key"]
+            and q.get("source") == "API-Football Mehrbuchmacher"
+            and bool(c.get("fixture_id"))
+            and q.get("fixture_id") == c["fixture_id"]
+        )
+    sources = {
+        "tennis": "The Odds API Mehrbuchmacher",
+        "ice_hockey": "API-Hockey Abrufbeobachtung",
+        "basketball": "API-Basketball Abrufbeobachtung",
+    }
+    if (
+        sport not in sources
+        or m["market_key"] != "H2H"
+        or q.get("fixture_id") is not None
+        or q.get("source") != sources[sport]
+    ):
+        return False
+
+    def name(x):
+        words = (x or "").casefold().split()
+        return tuple(sorted(words) if sport == "tennis" else words)
+
+    a, b, side = [
+        name(c.get(k)) for k in ("competitor_a", "competitor_b", "selected_competitor")
+    ]
+    return (
+        bool(a and b)
+        and a != b
+        and side in (a, b)
+        and side == name(q.get("selection"))
+        and bool(c.get("quote_provider_event_id"))
+        and q.get("provider_event_id") == c["quote_provider_event_id"]
+    )
+
+
 def results(db, models, cut, diag):
     by_identity = {identity(m): i for i, m in models.items()}
     resolved = {}
@@ -130,6 +223,15 @@ def results(db, models, cut, diag):
             record = data(r, "result")
             start = clock(models[fid]["starts_at"])
             actual = record["provenance"].get("actual_starts_at")
+            if not result_origin(models[fid], record["provenance"]):
+                raise ValueError("different outcome source")
+            if not actual and models[fid]["sport"] in {
+                "football",
+                "ice_hockey",
+                "basketball",
+            }:
+                diag["missing_result_start"] += 1
+                continue
             observed = clock(record["observed_at"])
             if not start < observed <= cut or actual and clock(actual) != start:
                 raise ValueError()
@@ -146,10 +248,10 @@ def results(db, models, cut, diag):
 
 
 def offers(db, models, cut, diag):
-    """First executable entry for the frozen forecast. Never order or retry by price."""
+    """Freeze the first raw book before reading its eligibility, never retry by price."""
     accepted = {}
     seen = {}
-    query = """SELECT * FROM forecast_quotes WHERE kind='entry' AND executable=1
+    query = """SELECT * FROM forecast_quotes WHERE kind='entry'
         AND fetched_at<=? ORDER BY fetched_at,bookmaker_id,quote_id"""
     for r in db.execute(query, (cut.isoformat(),)):
         i = r["forecast_id"]
@@ -163,6 +265,9 @@ def offers(db, models, cut, diag):
             continue
         seen[i] = identity
         m = models[i]
+        if r["executable"] != 1:
+            diag["first_not_executable"] += 1
+            continue
         try:
             q = data(r, "quote")
             if (
@@ -171,6 +276,7 @@ def offers(db, models, cut, diag):
                 or q["market_key"] != m["market_key"]
                 or clock(q["starts_at"]) != clock(m["starts_at"])
                 or q["executable"] is not True
+                or not matches(m, q)
             ):
                 raise ValueError()
             source = clock(q["observed_at"])

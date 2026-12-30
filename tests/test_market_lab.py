@@ -175,6 +175,9 @@ def record(
     p=0.72,
     change=None,
     extra_price=None,
+    proof=None,
+    terms=None,
+    second=None,
 ):
     from hashlib import sha256
 
@@ -210,6 +213,9 @@ def record(
         recorded_at=stamp(day, "11:31"),
         probability=p,
         causal_provenance_complete=True,
+        quote_identity=dict(
+            fixture_id=day, market_key="RESULT_HOME", selection=selection
+        ),
     )
     if change:
         f.update(change)
@@ -223,7 +229,14 @@ def record(
                 base,
                 outcome=outcome,
                 observed_at=stamp(day, "20:00"),
-                provenance={"actual_starts_at": actual} if actual else {},
+                provenance=dict(
+                    {
+                        "actual_starts_at": actual or f["starts_at"],
+                        "provider": "api-football",
+                        "provider_event_id": str(day),
+                    },
+                    **(proof or {}),
+                ),
             ),
         )
     if price:
@@ -237,8 +250,14 @@ def record(
             fetched_at=stamp(day, "09:15" if late else "11:15"),
             odds=price,
             executable=True,
+            fixture_id=day,
+            selection="Home",
+            source="API-Football Mehrbuchmacher",
         )
+        q.update(terms or {})
         insert("quotes", q)
+        if second:
+            insert("quotes", dict(q, **second))
         if extra_price:
             insert("quotes", dict(q, odds=extra_price, fetched_at=stamp(day, "11:22")))
 
@@ -686,3 +705,134 @@ def test_integrity_report_rejects_swapped_sports():
     r["sports"][0]["sport"] = "tennis"
     with pytest.raises(ValueError):
         validate(r)
+
+
+def test_negative_returns_stay_numeric_in_csv(tmp_path):
+    from scripts.market_lab.report import write_csv
+    from scripts.market_lab.catalogue import records
+
+    p = tmp_path / "Vergleich.csv"
+    write_csv(p, [dict(ROI="-0.38857143", Linie="+1.5", Markt="-4+5")])
+    r = next(records(p))
+    assert r["ROI"] == "-0.38857143" and r["Linie"] == "+1.5"
+    assert r["Markt"] == "'-4+5"
+
+
+def test_empty_archive_proves_no_results_not_zero_profit():
+    from scripts.market_lab.report import validate
+
+    d = evaluate(evidence())
+    validate(d)
+    assert d["overall"]["roi"] is None
+    d["overall"]["hit"] = 0
+    with pytest.raises(ValueError):
+        validate(d)
+
+
+def test_first_book_frozen_even_when_only_another_book_was_marked_executable():
+    db = evidence()
+    record(db, 5, 2, second={"bookmaker_id": "1", "odds": 1.17, "executable": False})
+    record(
+        db,
+        6,
+        2,
+        second={
+            "bookmaker_id": "9",
+            "odds": 1.41,
+            "executable": False,
+            "fetched_at": stamp(6, "11:14"),
+        },
+    )
+    record(db, 7, 1.25, second={"bookmaker_id": "9", "odds": 4})
+    d = evaluate(db)
+    assert d["priced"] == 1
+    assert d["overall"]["profit"] == 0.25
+
+
+def test_cross_record_identities_survive_valid_payload_hashes():
+    db = evidence()
+    record(db, 5, 1.25, terms={"fixture_id": 33})
+    record(db, 6, 1.25, terms={"selection": "Away"})
+    record(db, 7, 1.25, terms={"source": "unknown"})
+    record(db, 8, 1.25, proof={"provider_event_id": "55"})
+    record(db, 9, 1.25, proof={"provider": "other"})
+    record(db, 10, 1.25, proof={"actual_starts_at": None})
+    record(db, 11, 1.25)
+    d = evaluate(db)
+    assert d["settled"] == 4 and d["priced"] == 1
+
+
+def test_pin_binds_period_vectors_and_contracts(tmp_path):
+    from hashlib import sha256
+    from scripts.market_lab.report import check_inputs
+
+    a = tmp_path / "blinds.csv"
+    # Swap time windows without altering the total.
+    with a.open("x") as f:
+        f.write("3/7;5/5")
+    check_inputs(tmp_path, {"blinds.csv": sha256(b"3/7;5/5").hexdigest()})
+    with pytest.raises(ValueError):
+        check_inputs(tmp_path, {"blinds.csv": sha256(b"5/5;3/7").hexdigest()})
+
+
+def test_native_h2h_same_athlete_and_provider():
+    from scripts.market_lab.receipts import matches
+
+    m = dict(
+        sport="tennis",
+        market_key="H2H",
+        quote_identity=dict(
+            competitor_a="Ann One",
+            competitor_b="Lou Two",
+            selected_competitor="Ann One",
+            quote_provider_event_id="odds-1",
+        ),
+    )
+    q = dict(
+        fixture_id=None,
+        source="The Odds API Mehrbuchmacher",
+        provider_event_id="odds-1",
+        selection="One Ann",
+    )
+    assert matches(m, q)
+    for update in [
+        dict(selection="Lou Two"),
+        dict(provider_event_id="odds-2"),
+        dict(fixture_id=4),
+    ]:
+        assert not matches(m, dict(q, **update))
+
+
+def test_native_result_sports_known_to_evidence():
+    from scripts.market_lab.receipts import result_origin
+
+    for sport, provider in [
+        ("ice_hockey", "nhl"),
+        ("basketball", "euroleague"),
+        ("tennis", "espn"),
+        ("cricket", "cricbuzz"),
+        ("cricket", "cricketdata"),
+        ("esports", "pandascore"),
+    ]:
+        f = dict(
+            sport=sport,
+            quote_identity=dict(provider_event_id="17", fixture_source=provider),
+        )
+        assert result_origin(f, dict(provider=provider, provider_event_id="17"))
+        assert not result_origin(f, dict(provider=provider, provider_event_id="18"))
+
+
+def test_native_source_capitalization_is_not_a_different_league():
+    from scripts.market_lab.receipts import result_origin
+
+    for s, provider in [
+        ("tennis", "ESPN"),
+        ("basketball", "NBA-Slate"),
+        ("basketball", "EuroLeague"),
+        ("ice_hockey", "NHL"),
+    ]:
+        m = dict(
+            sport=s, quote_identity=dict(provider_event_id=11, fixture_source=provider)
+        )
+        assert result_origin(m, dict(provider=provider.lower(), provider_event_id="11"))
+        assert not result_origin(m, dict(provider="other", provider_event_id="11"))

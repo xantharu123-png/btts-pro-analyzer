@@ -1,7 +1,7 @@
 # Marktforschung, 30.12.2026 · archivbasiert
 
-[Bericht](C:/Projekt/BetBoy/output/marktforschung-20261230/Auswertung/Bericht.md) ·
-[Marktvergleich](C:/Projekt/BetBoy/output/marktforschung-20261230/Auswertung/Preise.md).
+[Bericht](C:/Projekt/BetBoy/output/marktforschung-20261230/Forschung/Bericht.md) ·
+[Marktvergleich](C:/Projekt/BetBoy/output/marktforschung-20261230/Forschung/Preise.md).
 Nur Forschung. Kein App-Import, kein zusätzlicher Abruf, kein Timer, keine Aktivierung.
 
 ## Lauf und Abgrenzung
@@ -17,7 +17,7 @@ Die Seite Bericht.md entsteht erst am Ende.
 ```powershell
 $labPy = "C:/Projekt/BetBoy/betboy-app/.venv/Scripts/python.exe"
 $archiveRoot = "C:/Projekt/BetBoy/output"
-& $labPy -B -X utf8 -m scripts.market_lab.report --root $archiveRoot --receipts "$archiveRoot/marktforschung-20261230/Messung-v3.json" --out "$archiveRoot/marktforschung-20261230/Replay-01"
+& $labPy -B -X utf8 -m scripts.market_lab.report --root $archiveRoot --receipts "$archiveRoot/marktforschung-20261230/Messung-v4.json" --out "$archiveRoot/marktforschung-20261230/Replay-01"
 ```
 
 Für neue Spieltage nur das **bestehende** Belegarchiv lesen. Ohne Datumsargumente
@@ -54,28 +54,44 @@ Scheinen, Gleichstand n und Quell-ID; keine Verwendung als Tipp. Brier und Wilso
 nur binär unter Ausschluss der Rückgaben. Kein binäres Intervall bei halben Auszahlungen.
 Reihenfolge.csv rotiert über Sportarten nach n_A. Alle Fälle laufen unabhängig davon.
 
-Separat 16.373 erledigte BetBoy-Prognosen/2.605 Spiele, keine Auswahl nur der Hauptkarten.
+Separat 16.126 erledigte BetBoy-Prognosen/2.358 Spiele, keine Auswahl nur der Hauptkarten.
 Erste Entscheidung pro Sport/Spiel/Markt, keine späteren Ersatzpreise. Zeitlich kausale
 Prognosen vor Anstoss, Ergebnis- und Preisidentität abgeglichen. Für den Modellvergleich
 muss ein frühes Ergebnis vor dem Schnitt bekannt sein, ein späteres Modell erst ab Schnitt
 vorliegen. Je Version und Markt gegen frühe geglättete Konstante und als Zusatzversuch
 zehn Prozentpunkt breite Kalibrierung mit zehn Pseudobeobachtungen um die Modellchance.
-Paarvergleich auf identischen Spielen. 50 Grund- und 49 Kalibriervergleiche mit mindestens
+Paarvergleich auf identischen Spielen. 48 Grund- und 47 Kalibriervergleiche mit mindestens
 zehn entscheidenden Tagen; explorativ zweiseitiger Vorzeichentest über Spieltage mit
 Holm über beide Familien. Er prüft das typische Tagesvorzeichen, nicht den Mittelwert.
 Abhängigkeiten über Tage und bereits untersuchte Daten bleiben Einschränkungen.
 
 Nur Gast unter 1,5 (eine Fussballfassung): A 197, B 231/344, Brier 0,2070 statt 0,2209;
-Differenz +0,0139 (Tagesbootstrap 95 % +0,0087 bis +0,0193), korrigiertes p=0,0178.
-Spät nur 7/14 bepreist getroffen, −3,63 Einheiten (−25,9 %, sieben Tage, kein Intervall).
+Differenz +0,0139 (Tagesbootstrap 95 % +0,0087 bis +0,0193), korrigiertes p=0,0171.
+Spät nur 5/8 bepreist getroffen, −0,40 Einheiten (−5,0 %, fünf Tage, kein Intervall).
 Keine Kalibrierkorrektur besteht die Gegenprobe.
 
 Preise: nur archivierter ausführbarer Einstieg, Abruf ab Modellzeit bis Entscheidung vor
 Spielbeginn, Anbieterstand bei Erfassung höchstens 45 Minuten alt; keine E-Sport-Preise.
 Erster Abruf, bei Gleichzeitigkeit Buch-ID statt Höhe; keine Ersatzquote. Ab 1,20:
-85/161 auf 60 Spielen (26 Tage), −30,10 Einheiten, −18,70 % (95 % per 1.000 Ziehungen
-ganzer Tage −30,52 bis −3,64 %; unter zehn Tagen kein ROI-Intervall). Keine zufällige
+20/37 auf 21 Spielen (11 Tage), −3,06 Einheiten, −8,27 % (95 % per 1.000 Ziehungen
+ganzer Tage −37,20 bis +32,89 %; unter zehn Tagen kein ROI-Intervall). Keine zufällige
 Teilstichprobe. Kontrollreihen der Hauptkarten und NHL-Linien sind frühere, separat
 datierte Archivtests, nie addieren. 49 BetBoy-Fussballverträge lassen sich semantisch
-zuordnen, 26 mit gültigen Preisen. Kein einziger Katalogpreis vom 28.12. wurde auf
+zuordnen, 14 mit gültigen Preisen. Kein einziger Katalogpreis vom 28.12. wurde auf
 frühere Ereignisse übertragen. Kein historischer SpinBetter-Renditenachweis.
+
+## Gegenprüfung
+
+Vorversionen v2/v3 verworfen: Der Belegschreiber markiert unter mehreren Büchern
+regelmässig den Bestpreis als spielbar. Ab v4 wird zuerst der früheste unbearbeitete
+Eintrag (gleichzeitig: Buch-ID als Text) gebunden, erst danach das Spielbarkeitsmerkmal
+und der Preis geprüft. Kein Nachrücken. Diese Bedingung macht die 37 weiterhin zu
+einer selektiven Teilmenge, nicht zum Marktdurchschnitt. Nur Fussball verbleibt
+in dieser Preismessung. Für Marktrichtung/Anbieter gelten explizite Bindungen.
+247 ältere Mannschaftsbelege ohne tatsächliche Startzeit sind nicht in der Bilanz.
+Tennis und E-Sport haben keinen tatsächlichen Start im Ergebnisvertrag; dort
+bleiben Termin, vollständige Zuordnung und Ergebniszeit die prüfbaren Belege.
+14 unveränderliche Datendateien und vier Regelfiles sind über SHA-256 gebunden.
+Die Quellwerte sind Zähler, keine unabhängige Wiederbeschaffung von Rohereignissen.
+Die frühere Kartenprüfung „Strikt“ und der ältere NHL-Vergleich haben eigene
+Preisregeln und Datumsgrenzen; sie wurden nicht nach v4 umgerechnet.

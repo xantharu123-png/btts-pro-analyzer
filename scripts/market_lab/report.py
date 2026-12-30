@@ -3,6 +3,8 @@
 import argparse
 from collections import Counter, defaultdict
 import csv
+import hashlib
+import re
 import json
 import math
 from pathlib import Path
@@ -25,9 +27,36 @@ NAMES = {
 }
 
 
+PINS = {
+    "wettarten-nachpruefung-20261230/Auswahlen.csv": "922cea2f18aad24fb5a587440f8e76b5fe87a16ca2cede9fdff57aae2c176162",
+    "wettarten-nachpruefung-20261230/Titel.csv": "182f95b158a9913ba42ae117a89e8f0c96a254321f6d2b63b8c0111f61d284dc",
+    "wettarten-nachpruefung-20261230/sets/neu.csv": "d64015b00f01a54aebf7d8d462597da823b34c7aa5fe08a0a0e1d34be59353e4",
+    "hockey-top5-20261016/source-2023-01.json": "775c0a01368bfc84d80e8cc38c070bdb187afaf1f236b3b9f323507aa5491234",
+    "wettarten-audit-20261229/Positionen.csv": "320697f15e3208e015df63a168a27ffe1c45f31357ba50d43794ff46924ec990",
+    "wettarten-audit-20261229/NHL.csv": "333b030550eb5d0cee057349edc1d40b8581efc5f31d933ee575e5fa5d5c76cf",
+    "wettarten-audit-20261229/BetBoy.csv": "358f19a655b853a0d088242953b53bcd332d8a82a69cc3277dae0db48b53ccaf",
+    "spinbetter-20261228/vollkatalog/fussball-zuordnung.csv": "612f783fb2168fca173c144ba856ef53eac54cdb7b737b02b626f15c22798010",
+    "spinbetter-20261228/vollkatalog/team-maerkte.csv": "321b7a92401631242f3162f4c9bc8b2756061db017064661db04f257c121cc5e",
+    "spinbetter-20261228/vollkatalog/fussball-maerkte.csv": "8810e4cf969e6442c432cab42cf85329c4bf3e197aa534236a77bc31fa52b27a",
+    "spinbetter-20261228/vollkatalog/sets-tennis.csv": "cff943c290341cfc52bc4c7d39e147a0086de5d9fb2c3fe22dd7f0beb6dda6b0",
+    "spinbetter-20261228/vollkatalog/sets-volleyball.csv": "03b1e1fff3315cc72ee7e7a1935fff1510ded05eb88d7facb49ff2ae390d8807",
+    "spinbetter-20261228/vollkatalog/sets-cricket.csv": "8e38b18ac2cde0f829f409c2bf3f6b8eb24e4cb1e2e4ad98ebcae15b16473171",
+    "spinbetter-20261228/vollkatalog/sets-esport.csv": "beb7772f14244e705de2b99325590b655e58eaf6018c2c5daa5e04d58c25d325",
+}
+
+
+def check_inputs(root, pins):
+    for rel, expected in pins.items():
+        with (root / rel).open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != expected:
+                raise ValueError("changed audit source; review release first: " + rel)
+
+
 def write_csv(path, rows):
     def safe(v):
         if isinstance(v, str) and v.strip().startswith(("=", "+", "-", "@")):
+            if re.fullmatch(r"[+-][0-9]+(?:\.[0-9]+)?", v):
+                return v
             return "'" + v
         return round(v, 10) if isinstance(v, float) else v
 
@@ -74,7 +103,7 @@ def _check(r):
         and 0 <= r["priced_games"] <= min(k, r["games"]) <= n
     ):
         raise ValueError("inconsistent counts")
-    if n and not math.isclose(r["hit"], w / n):
+    if (n and not math.isclose(r["hit"], w / n)) or (not n and r["hit"] is not None):
         raise ValueError("wrong rate")
     if k:
         if (
@@ -340,7 +369,9 @@ def pages(folder, summary, titles, d, bench, nhl, extra):
             "## 2 · Tatsächlich vorher berechnete BetBoy-Prognosen",
             "",
             f"Spielbeginn {a} bis vor {c} (Zürich), Schnitt {b}, Belegschluss {cut}. Erste Entscheidung pro Spiel und Marktschlüssel. "
-            "Getippte und nicht angezeigte Prognosen, nicht das Wettkonto. Nur ein zeitlich geeigneter Einstiegspreis ab 1,20 pro Prognose. "
+            "Nicht auf angezeigte Tipps beschränkt; keine Kontobilanz. Erster Abruf, bei Gleichstand erste Buch-ID in Textsortierung. "
+            "Nur wenn genau dieser Preis im Archiv als spielbar markiert war, zeitlich passte und mindestens 1,20 betrug. "
+            "Kein Wechsel zum anderen Anbieter. Das Archiv kennzeichnet meist nur die beste spielbare Quote: die Teilmenge ist selektiv. "
             "Bei Mehrfachmärkten sind die Ausgänge abhängig.",
             "",
             "| Sport | Spiele | W/n | Treffer | Ø Prognose | Spiele mit Preis | W/n ab 1,20 | Treffer ab 1,20 | Netto | Rendite | 95 % nach Tagen |",
@@ -417,7 +448,7 @@ def pages(folder, summary, titles, d, bench, nhl, extra):
         "| Markt | Frühe Fälle | Später W/n | Treffer | Ø Modell | Brier-Vorsprung (95 %) | p korrigiert | W/n ab 1,20 | Rendite |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
         *[
-            f"| {safe(r['market'])} | {r['base_n']} | {r['late_won']}/{r['late_n']} | {pct(r['late_hit'])} | {pct(r['late_p'])} | {r['gain']:.4f} ({r['gain_low']:.4f} bis {r['gain_high']:.4f}) | {r['gain_holm']:.4f} | {ratio(r['late_priced_won'], r['late_priced'])} | {pct(r['late_roi'])} |"
+            f"| {NAMES.get(r['sport'], r['sport'])} · {safe(r['market'])} · {safe(r['version'])} · {safe(r['policy'])} | {r['base_n']} | {r['late_won']}/{r['late_n']} | {pct(r['late_hit'])} | {pct(r['late_p'])} | {r['gain']:.4f} ({r['gain_low']:.4f} bis {r['gain_high']:.4f}) | {r['gain_holm']:.4f} | {ratio(r['late_priced_won'], r['late_priced'])} | {pct(r['late_roi'])} |"
             for r in selected
         ],
         *([] if selected else ["| Kein Befund | – | – | – | – | – | – | – | – |"]),
@@ -466,6 +497,7 @@ def pages(folder, summary, titles, d, bench, nhl, extra):
 
 
 def run(root, receipts, out):
+    check_inputs(root, PINS)
     raw = root / "wettarten-nachpruefung-20261230"
     old = root / "wettarten-audit-20261229"
     v = root / "spinbetter-20261228/vollkatalog"

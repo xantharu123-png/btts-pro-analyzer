@@ -4,7 +4,20 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 30.12.2026 – codex/basketball-perioden-20261230
+## Stand: 30.12.2026 – codex/marktforschung-20261230 · lokal
+
+[Forschungsbericht](C:/Projekt/BetBoy/output/marktforschung-20261230/Forschung/Bericht.md)
+und [Laufanleitung](docs/audits/2026-12-30-marktforschung.md). Messung v4.
+8 Sportarten, 74 Pakete, 1.664 Titel, 42.338 Auswahlen. 509 mit Zeitvergleich,
+davon 167 nur teilweise. Keine Übernahme ins Wettmodell, kein Push/Deploy.
+Geschlossene Teilmengen: Archiv 16.126 Entscheidungen; passende Preise ab 1,20
+nur 37 auf 21 Spielen. Keine Übertragung vom Angebotstag auf frühere Spiele.
+637 gezielte Tests bestanden, Ruff sauber. Komplette Windows-Suite gestartet:
+C:/Projekt/BetBoy/output/marktforschung-20261230/pytest-lab-01.xml nach Ende prüfen.
+Offen: 1.155 Titel ohne passenden Zeitvergleich, exakte historische Anbieterpreise,
+weitere unabhängige Spieltage. Kein Sportabruf, keine Datenbankkopie, kein Backup.
+
+### Vorherige Veröffentlichung · codex/basketball-perioden-20261230
 
 [Hockey und Basketball](docs/audits/2026-12-30-hockey-und-basketballperioden.md):
 7/7 NHL-Tage beendet; Zusatzfilter entfernt nur zwei Gewinner, bleibt aus.
