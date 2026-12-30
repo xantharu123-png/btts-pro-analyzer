@@ -58,6 +58,27 @@ Szenarien gegen die lokale Ausgabe abgeglichen (Wettpaarbeschriftungen ausgenomm
   ältere Termine weiter auf Verlegungen prüfen. Lesetransaktion vor der
   statistischen Nachberechnung schliessen.
 
+### Windows-Regression
+
+Der lange Windows-Lauf hatte bei der Sammlung noch 5698c20. Bei Ausführung
+der Markttests verwendete er bereits die strengere Prüfung des kanonischen
+Auswahltexts. Alle elf dadurch betroffenen Test-IDs wurden unabhängig mit dem
+alten Testdatensatz (`1` statt `Heimsieg`) reproduziert; allein der kanonische
+Text genügte für 36/36 der alten Fälle. 5b23a76 umfasst auch die zusätzlichen
+Gegentests. Auf diesem feststehenden Code alle 88 Testdateien mit direktem
+Bezug zur Forschung oder zum Tageslauf erneut geprüft: 2.805 bestanden (auch
+alle elf betroffenen IDs), 7 Windows-Symlink-Skips. Die Wiederholung nicht
+zur Vollsuite addieren.
+
+Vollsuite: 19.673 bestanden, elf genannte Fehler, 99 übersprungen, 115 Untertests
+bestanden. Die zehn Warnungen betreffen `record_property` im JUnit-Format xunit2.
+Wiederholung: zusätzlich 73 zuvor noch nicht eingesammelte Tests. Zusammen
+19.757 bestanden, 99 übersprungen, kein offener Fehler. Abgleich jedes
+Testnamens aus `pytest tests --collect-only` am Endstand mit der Vereinigung
+beider JUnit-Berichte: 19.856 eindeutige IDs in 615 Dateien, keine fehlende
+oder zusätzliche ID. Das ist ein kombinierter Nachweis, kein weiterer
+vollständiger Durchlauf auf nur einem Commit.
+
 ## Lauf und Abgrenzung
 
 Aus dem Root dieses Worktrees, venv des Hauptcheckouts. Die lokalen Auditdaten sind **nicht**

@@ -4,22 +4,26 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 30.12.2026 – codex/marktforschung-20261230 · lokal
+## Stand: 30.12.2026 – codex/marktforschung-20261230 · Freigabestand
 
 [Forschungsstand](C:/Projekt/BetBoy/output/marktforschung-20261230/Gesamt/Uebersicht.md)
-und [Laufanleitung](docs/audits/2026-12-30-marktforschung.md). Messung v4.
-8 Sportarten, 74 Pakete, 1.664 Titel, 42.338 Auswahlen. 509 mit Zeitvergleich,
-davon 167 nur teilweise. Separat 230 Zeitvergleiche unter Annahmen, 92 neue
-Abschnittszählungen aus neun NBA-Spielen eines Tages. 30 nur unter Annahmen
-ohne Zeitvergleich, 145 nur Grenzen, 44 anderer Kontext, 614 offen.
-Geschlossene Teilmengen: Archiv 16.126 Entscheidungen; passende Preise ab 1,20
-nur 37 auf 21 Spielen. Keine Übertragung vom Angebotstag auf frühere Spiele.
-637 frühe Zieltests; nach Erweiterung 157 fokussierte Tests grün (überlappend),
-Ruff sauber. Windows-Vollsuite: erster Lauf ohne Abschluss; zweiter Lauf vor
-Erweiterung gestartet (19.783 Tests). Nach Ende prüfen:
-C:/Projekt/BetBoy/output/marktforschung-20261230/pytest-lab-02.log und .xml.
-Nächster Schritt: spätere NBA-Tage separat prüfen. Exakte historische Anbieterpreise
-weiter offen. Kein Push/Deploy, Timer, Modellwechsel, Sportabruf, DB-Kopie oder Backup.
+und [Betrieb, Grenzen und Nachweise](docs/audits/2026-12-30-marktforschung.md).
+8 Sportarten, 74 Pakete, 1.664 Titel, 42.338 Auswahlen. Die festen Referenzen und die
+täglich neu gelesenen Prognosen sind getrennt. 509 Titel mit direktem Zeitvergleich,
+230 Vergleiche unter Annahmen, 92 zusätzliche Titel mit ersten Abschnittszählungen.
+Kein Modellwechsel, keine automatische Freigabe, kein Abruf beim Anbieter.
+Regelbetrieb: am Ende des 03:35-Laufs nach Veröffentlichung, nie im Quotenlauf.
+Journal: `market_research`; letzter vollständiger Bericht mit eigener Uhr
+`runtime_reports/market_lab_latest.json.gz`. Benötigt einmalig die private geprüfte
+Referenz `runtime_state/market-research-dc8a100fb22f.jsonl.gz` ausserhalb von Git.
+Keine Produktionsdatenbank kopieren oder einen Dienst für den Nachweis vorziehen.
+
+Geprüfter Code 5b23a76. Vollsuite und Wiederholung über 88 Dateien: 19.757
+bestanden, 99 übersprungen. Sämtliche 19.856 Test-IDs abgeglichen, 11/11
+anfangs fehlgeschlagene Fälle jetzt grün. 453 gezielte Tests je Preisregel.
+Freigabeweg: CI, PR-Merge, privates Referenzpaket prüfen, isolierter VPS-Test
+und beide Healthchecks. Den ersten echten Lauf anschliessend separat am Journal
+und am Berichtszeitpunkt prüfen. Lokale Prüfbelege: C:/Projekt/BetBoy/output/marktforschung-20261230/.
 
 ### Vorherige Veröffentlichung · codex/basketball-perioden-20261230
 
