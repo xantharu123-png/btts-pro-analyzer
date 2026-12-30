@@ -1,6 +1,6 @@
 """Read-only, aggregate-only replay of BetBoy's own pre-match market evidence.
 
-Standalone so it can be streamed into an isolated interpreter on the archive host.
+Can run under the isolated interpreter using the installed market definitions.
 No input from this pass is ever used to choose catalogue questions.
 """
 
@@ -54,19 +54,76 @@ def data(row, kind):
     return obj
 
 
+def event(raw):
+    """Only normalise the documented native football aliases."""
+    alias = re.fullmatch(
+        r"(?:api-football:football:|football:api-football:|football:)([0-9]+)", raw
+    )
+    return "football:" + str(int(alias[1])) if alias else raw
+
+
+def valid_side(f):
+    c = f.get("quote_identity")
+    if not isinstance(c, dict):
+        return False
+    k, side = f["market_key"], f["selection"]
+    if f["sport"] == "football":
+        from challenge_engine import MARKET_BY_KEY
+
+        spec = MARKET_BY_KEY.get(k)
+        fixture = str(c.get("fixture_id"))
+        return bool(
+            spec
+            and spec.selection == side
+            and c.get("market_key") == k
+            and c.get("selection") in (None, side)
+            and re.fullmatch("[1-9][0-9]*", fixture)
+            and (
+                c.get("provider_event_id") is None
+                or str(c["provider_event_id"]) == fixture
+            )
+            and event(f["event_key"]) == "football:" + fixture
+        )
+    a, b = c.get("competitor_a"), c.get("competitor_b")
+    return bool(
+        k == "H2H"
+        and side == c.get("selected_competitor")
+        and isinstance(a, str)
+        and isinstance(b, str)
+        and a.strip()
+        and b.strip()
+        and a.strip().casefold() != b.strip().casefold()
+        and side in (a, b)
+    )
+
+
 def earliest(db, start, stop, cut, diag):
     """Choose once before opening the outcomes or prices tables."""
     locked = {}
     starts = defaultdict(set)
     invalid = set()
-    query = "SELECT * FROM forecast_rows WHERE decision_at<=? ORDER BY decision_at,forecast_id"
+    # Sort only in-window references. Keep out-of-window revisions for the
+    # reschedule veto, never sort the entire archive with JSON in memory.
+    index = []
+    query = """SELECT rowid,forecast_id,sport,event_key,market_key,starts_at,decision_at
+               FROM forecast_rows WHERE decision_at<=?"""
     for r in db.execute(query, (cut.isoformat(),)):
-        key = r["sport"], r["event_key"], r["market_key"]
-        starts[key[:2]].add(r["starts_at"])
+        key = r["sport"], event(r["event_key"]), r["market_key"]
+        try:
+            kickoff = clock(r["starts_at"])
+            starts[key[:2]].add(kickoff)
+            if start <= kickoff < stop:
+                index.append(
+                    (clock(r["decision_at"]), r["forecast_id"], r["rowid"], key)
+                )
+        except (ValueError, TypeError, OverflowError):
+            invalid.add(key)
+    for when, _, rid, key in sorted(index):
         first = locked.get(key)
-        if first and first["decision_at"] < r["decision_at"]:
+        if first and clock(first["decision_at"]) < when:
             diag["later_revision"] += 1
             continue
+        r = db.execute("SELECT * FROM forecast_rows WHERE rowid=?", (rid,)).fetchone()
         try:
             kickoff = clock(r["starts_at"])
             if not start <= kickoff < stop:
@@ -78,6 +135,7 @@ def earliest(db, start, stop, cut, diag):
                 raise ValueError()
             if not (
                 f["causal_provenance_complete"] is True
+                and valid_side(f)
                 and clock(f["input_cutoff_at"]) <= clock(f["modeled_at"]) <= decision
                 and type(f["probability"]) in (float, int)
                 and 0 <= f["probability"] <= 1
@@ -114,7 +172,7 @@ def earliest(db, start, stop, cut, diag):
 
 
 def identity(r):
-    return r["event_key"], r["market_key"], r["selection"]
+    return event(r["event_key"]), r["market_key"], r["selection"]
 
 
 def result_origin(m, proof):
@@ -142,27 +200,11 @@ def result_origin(m, proof):
 
 
 def target(k):
-    names = {
-        "RESULT_HOME": "Home",
-        "RESULT_DRAW": "Draw",
-        "RESULT_AWAY": "Away",
-        "DC_1X": "Home/Draw",
-        "DC_12": "Home/Away",
-        "DC_X2": "Draw/Away",
-        "BTTS_YES": "Yes",
-        "BTTS_NO": "No",
-    }
-    if k in names:
-        return names[k]
-    m = re.fullmatch(
-        r"(?:HOME|AWAY|TOTAL|(?:HOME_|AWAY_)?CORNERS)_(UNDER|OVER)_([0-9]+)_5", k
-    )
-    if m:
-        return m[1].title() + " " + m[2] + ".5"
-    m = re.fullmatch(r"(?:HOME|AWAY|TOTAL)_RANGE_([0-9]+)_([0-9]+)", k)
-    if m:
-        return m[1] + "-" + m[2]
-    return None
+    from challenge_engine import MARKET_BY_KEY
+    from market_consensus import exact_market_target
+
+    pair = exact_market_target(k) if k in MARKET_BY_KEY else None
+    return pair[1] if pair else None
 
 
 def matches(m, q):
@@ -213,7 +255,7 @@ def results(db, models, cut, diag):
     resolved = {}
     conflict = set()
     for r in db.execute(
-        "SELECT * FROM forecast_results WHERE observed_at<=? ORDER BY observed_at,result_id",
+        "SELECT * FROM forecast_results WHERE observed_at<=?",
         (cut.isoformat(),),
     ):
         fid = by_identity.get(identity(r))
@@ -238,7 +280,8 @@ def results(db, models, cut, diag):
             won = {"WIN": 1, "LOSS": 0}[record["outcome"]]
             if fid in resolved and resolved[fid][0] != won:
                 raise ValueError()
-            resolved.setdefault(fid, (won, observed))
+            if fid not in resolved or observed < resolved[fid][1]:
+                resolved[fid] = (won, observed)
         except (ValueError, KeyError, TypeError, AttributeError):
             conflict.add(fid)
     for k in conflict:
@@ -251,19 +294,27 @@ def offers(db, models, cut, diag):
     """Freeze the first raw book before reading its eligibility, never retry by price."""
     accepted = {}
     seen = {}
-    query = """SELECT * FROM forecast_quotes WHERE kind='entry'
-        AND fetched_at<=? ORDER BY fetched_at,bookmaker_id,quote_id"""
+    query = """SELECT rowid,forecast_id,bookmaker_id,fetched_at FROM forecast_quotes
+               WHERE kind='entry' AND fetched_at<=?"""
+    bad = set()
     for r in db.execute(query, (cut.isoformat(),)):
         i = r["forecast_id"]
         if i not in models:
             continue
-        identity = r["fetched_at"], r["bookmaker_id"]
-        if i in seen:
-            if seen[i] == identity:
-                accepted.pop(i, None)
-                diag["ambiguous_entry"] += 1
+        try:
+            identity = clock(r["fetched_at"]), r["bookmaker_id"]
+        except (ValueError, TypeError, OverflowError):
+            bad.add(i)
             continue
-        seen[i] = identity
+        if i not in seen or identity < seen[i][0]:
+            seen[i] = identity, r["rowid"]
+        elif identity == seen[i][0]:
+            seen[i] = identity, None
+    for i, (_, rid) in seen.items():
+        if rid is None or i in bad:
+            diag["ambiguous_entry"] += 1
+            continue
+        r = db.execute("SELECT * FROM forecast_quotes WHERE rowid=?", (rid,)).fetchone()
         m = models[i]
         if r["executable"] != 1:
             diag["first_not_executable"] += 1
@@ -445,6 +496,10 @@ def summarize(items, split, *, compare=True):
 
 
 def measure(db, since, divide, until, as_of):
+    return _summaries(_sample(db, since, divide, until, as_of))
+
+
+def _sample(db, since, divide, until, as_of):
     start, split, stop = (
         datetime.fromisoformat(date.fromisoformat(t).isoformat()).replace(tzinfo=ZH)
         for t in (since, divide, until)
@@ -473,9 +528,22 @@ def measure(db, since, divide, until, as_of):
                 y,
                 m["probability"],
                 prices.get(i),
-                m["event_key"],
+                (m["sport"], event(m["event_key"])),
             )
         )
+    return (
+        [since, divide, until, as_of],
+        split,
+        dict(diag),
+        groups,
+        len(models),
+        len(resolved),
+        len(prices.keys() & resolved.keys()),
+    )
+
+
+def _summaries(sample):
+    dates, split, diag, groups, model_count, settled, priced = sample
     markets = [
         dict(sport=s, market=k, version=v, policy=b, **summarize(g, split))
         for (s, k, v, b), g in sorted(groups.items())
@@ -492,7 +560,7 @@ def measure(db, since, divide, until, as_of):
         by_sport[s].extend(g)
     return dict(
         version=REV,
-        window=[since, divide, until, as_of],
+        window=dates,
         floor=FLOOR,
         diagnostics=dict(diag),
         overall=summarize(
@@ -506,9 +574,9 @@ def measure(db, since, divide, until, as_of):
             dict(sport=s, market=k, **summarize(g, split, compare=False))
             for (s, k), g in sorted(by_contract.items())
         ],
-        models=len(models),
-        settled=len(resolved),
-        priced=len(prices.keys() & resolved.keys()),
+        models=model_count,
+        settled=settled,
+        priced=priced,
         markets=markets,
     )
 
@@ -523,12 +591,15 @@ def read_archive(path, dates):
         sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
     ) as db:
         db.execute("PRAGMA query_only=ON")
-        db.execute("PRAGMA temp_store=MEMORY")
+        db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        return measure(db, *dates)
+        sample = _sample(db, *dates)
+    return _summaries(sample)
 
 
 if __name__ == "__main__":
+    if __file__ == "<stdin>" and sys.flags.isolated:
+        sys.path.insert(0, "/opt/betboy/app")
     dates = sys.argv[2:] or window(datetime.now(timezone.utc).isoformat())
     print(
         json.dumps(

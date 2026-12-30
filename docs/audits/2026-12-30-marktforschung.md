@@ -43,6 +43,21 @@ Unter identischen v4-Aggregaten und mit neun historischen NBA-Endständen alle
 fachlichen Werte der 42.338 Linien, 1.664 Titel, 132.300 Kontrollen und 8.789
 Szenarien gegen die lokale Ausgabe abgeglichen (Wettpaarbeschriftungen ausgenommen).
 
+### Gegenprüfung vor Freigabe
+
+- Die Rechnungen binden die Auswahl an die Wettart aus dem produktiven Katalog
+  bzw. an den gewählten Teilnehmer. Fussball-IDs in den drei historischen Schreibweisen
+  zählen einmal, widersprechende Kennungen nicht. Exakte Preisziele einschliesslich
+  gelber Karten aus `exact_market_target`. Keine Übertragung auf einen anderen Markt.
+- Regression: 60 Zürcher Tage vom 31.10. bis einschliesslich 29.12.2026,
+  Stichtag 30.12.2026 15:47:41 UTC. Vor und nach den Korrekturen alle Felder
+  des Archivberichts gleich: 17.262 Prognosen, 16.679 abgerechnet, 37 mit
+  belegtem Preis. Das ist ein anderes Startdatum als in der Messung unten.
+  Nur der Leser auf dem VPS: 495.768 → 106.956 KiB Spitzenverbrauch mit
+  identischer Zeitgrenze. Nur die Metadaten der Auswahl im Fenster sortieren;
+  ältere Termine weiter auf Verlegungen prüfen. Lesetransaktion vor der
+  statistischen Nachberechnung schliessen.
+
 ## Lauf und Abgrenzung
 
 Aus dem Root dieses Worktrees, venv des Hauptcheckouts. Die lokalen Auditdaten sind **nicht**

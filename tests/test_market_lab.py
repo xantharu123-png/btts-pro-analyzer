@@ -170,7 +170,8 @@ def record(
     outcome="WIN",
     late=False,
     actual=None,
-    selection="1",
+    selection="Heimsieg",
+    event=None,
     rev="v1",
     p=0.72,
     change=None,
@@ -199,7 +200,9 @@ def record(
         return ident
 
     base = dict(
-        event_key=f"football:{day}", market_key="RESULT_HOME", selection=selection
+        event_key=event or f"football:{day}",
+        market_key="RESULT_HOME",
+        selection=selection,
     )
     f = dict(
         base,
@@ -836,3 +839,112 @@ def test_native_source_capitalization_is_not_a_different_league():
         )
         assert result_origin(m, dict(provider=provider.lower(), provider_event_id="11"))
         assert not result_origin(m, dict(provider="other", provider_event_id="11"))
+
+
+def test_contradictory_selection_never_settles_even_with_valid_hashes():
+    db = evidence()
+    record(db, 5, 1.25, selection="Away")
+    report = evaluate(db)
+    assert report["priced"] == 0 and report["settled"] == 0
+
+
+def test_all_supported_football_price_targets_match_the_market_contract():
+    from scripts.market_lab.receipts import target
+    from challenge_engine import MARKET_BY_KEY
+    from market_consensus import exact_market_target
+
+    for k in MARKET_BY_KEY:
+        expected = exact_market_target(k)
+        assert target(k) == (expected[1] if expected else None), k
+
+
+def test_native_event_aliases_and_mismatches_do_not_multiply_wins():
+    db = evidence()
+    record(db, 5, 1.25)
+    record(db, 5, 1.25, event="football:api-football:5")
+    record(db, 5, 1.25, event="api-football:football:5")
+    record(db, 6, 1.25, event="football:66")
+    report = evaluate(db)
+    assert report["settled"] == report["priced"] == report["overall"]["games"] == 1
+
+
+def test_h2h_requires_the_selected_side_in_the_frozen_forecast():
+    from scripts.market_lab.receipts import valid_side
+
+    model = dict(
+        sport="tennis",
+        market_key="H2H",
+        selection="A",
+        event_key="espn:55",
+        quote_identity=dict(
+            fixture_source="espn",
+            provider_event_id="55",
+            selected_competitor="A",
+            competitor_a="A",
+            competitor_b="B",
+        ),
+    )
+    assert valid_side(model)
+    assert not valid_side(dict(model, selection="B"))
+    assert not valid_side(
+        dict(model, quote_identity=dict(model["quote_identity"], competitor_b="A"))
+    )
+
+
+def test_no_archive_wide_payload_sort_and_order_is_independent_of_insertion():
+    db = evidence()
+    record(
+        db,
+        11,
+        2.7,
+        outcome=None,
+        change={"decision_at": stamp(11, "12:00"), "recorded_at": stamp(11, "12:01")},
+    )
+    record(db, 11, 1.3, extra_price=8.0)
+    statements = []
+    db.set_trace_callback(statements.append)
+    first = evaluate(db)
+    db.execute("PRAGMA reverse_unordered_selects=1")
+    assert evaluate(db) == first
+    assert first["overall"]["profit"] == pytest.approx(0.30)
+    assert not any(
+        "SELECT *" in sql.upper() and "ORDER BY" in sql.upper() for sql in statements
+    )
+
+
+def test_rescheduled_event_inside_window_is_not_a_new_tip():
+    db = evidence()
+    record(db, 6, 1.21, change={"starts_at": "2027-01-11T14:00:00+00:00"}, outcome=None)
+    record(db, 6, 1.8)
+    assert not evaluate(db)["settled"]
+
+
+def test_archive_reader_releases_snapshot_before_resampling(monkeypatch, tmp_path):
+    from scripts.market_lab import receipts
+
+    journal = []
+
+    class Watched(sqlite3.Connection):
+        def close(self):
+            super().close()
+            journal.append("closed")
+
+    conn = evidence()
+    record(conn, 5)
+    path = tmp_path / "source.db"
+    dst = sqlite3.connect(path)
+    dst.executescript("\n".join(conn.iterdump()))
+    dst.close()
+    connect = sqlite3.connect
+    monkeypatch.setattr(
+        receipts.sqlite3, "connect", lambda *a, **k: connect(*a, **k, factory=Watched)
+    )
+    original = receipts.summarize
+
+    def watch(*a, **kw):
+        journal.append("summarize")
+        return original(*a, **kw)
+
+    monkeypatch.setattr(receipts, "summarize", watch)
+    receipts.read_archive(path, receipts.window("2026-12-30T03:00:00+00:00"))
+    assert journal[0] == "closed" and journal[1] == "summarize"
