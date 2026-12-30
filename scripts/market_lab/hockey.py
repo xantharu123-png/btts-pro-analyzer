@@ -51,7 +51,18 @@ def _rules(root):
         del sys.modules["runner"]
 
 
-def replay(root: Path, positions):
+def replayable(r, *, conditional=False):
+    return r["Sport"] == "Eishockey" and (
+        r["Status"] == "direkt"
+        or (
+            conditional
+            and r["Status"] == "bedingt"
+            and r["Archiv"].endswith(" · hockey-top5-20261016/source-2023-01.json")
+        )
+    )
+
+
+def replay(root: Path, positions, *, conditional=False):
     if not __debug__:
         raise ValueError("archival assertions required")
     rules = _rules(root)
@@ -66,9 +77,7 @@ def replay(root: Path, positions):
                 g["date"][:10] for g in league["rows"] if rules.unpack(g) is not None
             ]
     wanted = {
-        r["Quelle"]: r
-        for r in positions
-        if r["Sport"] == "Eishockey" and r["Status"] == "direkt"
+        r["Quelle"]: r for r in positions if replayable(r, conditional=conditional)
     }
     groups = defaultdict(list)
     for r in rules.rows:

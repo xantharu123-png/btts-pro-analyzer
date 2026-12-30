@@ -1,7 +1,8 @@
 # Marktforschung, 30.12.2026 · archivbasiert
 
-[Bericht](C:/Projekt/BetBoy/output/marktforschung-20261230/Forschung/Bericht.md) ·
-[Marktvergleich](C:/Projekt/BetBoy/output/marktforschung-20261230/Forschung/Preise.md).
+[Übersicht](C:/Projekt/BetBoy/output/marktforschung-20261230/Gesamt/Uebersicht.md) ·
+[Bericht](C:/Projekt/BetBoy/output/marktforschung-20261230/Gesamt/Bericht.md) ·
+[Marktvergleich](C:/Projekt/BetBoy/output/marktforschung-20261230/Gesamt/Preise.md).
 Nur Forschung. Kein App-Import, kein zusätzlicher Abruf, kein Timer, keine Aktivierung.
 
 ## Lauf und Abgrenzung
@@ -91,7 +92,59 @@ in dieser Preismessung. Für Marktrichtung/Anbieter gelten explizite Bindungen.
 247 ältere Mannschaftsbelege ohne tatsächliche Startzeit sind nicht in der Bilanz.
 Tennis und E-Sport haben keinen tatsächlichen Start im Ergebnisvertrag; dort
 bleiben Termin, vollständige Zuordnung und Ergebniszeit die prüfbaren Belege.
-14 unveränderliche Datendateien und vier Regelfiles sind über SHA-256 gebunden.
+15 unveränderliche Datendateien (inkl. Basketball-Regelszenarien) und vier Regelfiles
+sind über SHA-256 gebunden.
 Die Quellwerte sind Zähler, keine unabhängige Wiederbeschaffung von Rohereignissen.
 Die frühere Kartenprüfung „Strikt“ und der ältere NHL-Vergleich haben eigene
 Preisregeln und Datumsgrenzen; sie wurden nicht nach v4 umgerechnet.
+
+## Erweiterung am 30.12. · 15:26 UTC
+
+Ein gemeinsamer Bericht zählt alle Titel einmal. Die Angebotsauswertung in
+Auswahlen.csv und die Restbefunde sind der unveränderte Ausgangsbestand. Die
+Abschnittsmessung ist eine eigene Spalte im [Forschungsstand](C:/Projekt/BetBoy/output/marktforschung-20261230/Gesamt/Forschungsstand.csv).
+Die 509 zeitlich direkt prüfbaren Titel und ihre Preisbilanz ändern sich nicht.
+
+- Von 260 nur bedingt auswertbaren Titeln haben 230 jetzt einen zeitlichen
+  Vergleich unter Annahmen, die übrigen 30 nicht. Über alle (auch teilweise
+  direkt zählbaren) Titel: 5.912 von 7.760 bedingten Auswahlen mit beiden Zeiten;
+  8.789 Szenarien. Dieselben Regeln und Quellen pro Zeitpaar. 652 NHL-, DEL-
+  und NL-Zeilen aus dem archivierten Saisonverlauf gesondert nachgerechnet.
+- Bei 340/815 Auswahlen mit mehreren Szenarien liegt die Häufigkeit je nach
+  Annahme auf verschiedenen Seiten von 50 %. Keine Gewinnschwelle. Vergleich
+  von Regelzählungen unter gleicher Quellenkennung, Zeitraum und Stichprobengrösse,
+  nicht notwendigerweise identischen Einzelspielen. Keine nachträgliche Regelauswahl.
+- 145 Titel nur mit Grenzen, weitere 44 nur in anderer Vergleichsgruppe.
+  Für 3.371 teilweise entscheidbare Linien liegen Extremwerte statt Hochrechnungen
+  vor. Die Grenzen für 626 liegen höchstens zehn Prozentpunkte auseinander.
+- Von 706 ursprünglich offenen Titeln sind 92 jetzt eine erstmalige NBA-Zählung,
+  614 sind weiterhin offen. Kein Transfer dieser Ergebnisse auf die EuroLeague.
+  Quellen: API-Basketball aus dem bestehenden Archiv, nur Revisionen bis
+  30.12.2026 15:26:39 UTC. Neun gültige Belege am selben UTC-Spieltag.
+  908 Angebotspositionen, 635 verschiedene Paare aus Titel und Auswahl.
+  Viertel 1: Heim 5/9 (Wilson 95 % 26,7–81,1 %), X 1/9 (2,0–43,5 %),
+  Gast 3/9 (12,1–64,6 %). Das sind Häufigkeiten, keine Modelltreffer.
+  Reguläre Viertel, Halbzeiten aus Viertelpaaren. Verlängerung nur im Endabgleich.
+  Ein Spieltag ermöglicht keinen unabhängigen Test. Kein Preisansatz.
+
+### Wiederholung mit optionalen Basketball-Abschnitten
+
+Bestehende Datenbank auf dem VPS nur über den bereits installierten Leser mit
+`mode=ro` öffnen. Das lokale Skript wird via stdin ausgeführt, nicht installiert.
+Rückgabe sind Häufigkeiten je Liga und Abschnitt, keine Spiel- oder DB-Kopie.
+Neue Ausgabe in einem noch nicht existierenden Verzeichnis. Für eine neue
+Preismessung Messung-v4.json durch eine getrennt geprüfte Belegmessung ersetzen.
+
+```powershell
+Get-Content -Raw -Encoding UTF8 scripts/market_lab/basket_sections.py |
+  ssh -T -o BatchMode=yes betboy-vps 'sudo -n -u betboy nice -n 15 timeout 35 /opt/betboy/venv/bin/python -I -B - --server' |
+  & $labPy -B -X utf8 -m scripts.market_lab.report --root $archiveRoot --receipts "$archiveRoot/marktforschung-20261230/Messung-v4.json" --basketball - --out "$archiveRoot/marktforschung-20261230/Neu-02"
+```
+
+Ohne `--basketball` bleibt es beim Katalog ohne zusätzliche Viertelergebnisse.
+Die Messung hat keinen Timer und aktiviert keine Wetten. Die vollständige
+Windows-Suite wurde vor den Erweiterungen eingesammelt. Separater Lauf:
+`tests/test_market_lab.py`, `tests/test_market_lab_limits.py`,
+`tests/test_market_lab_sections.py`, `tests/test_basketball_periods.py`,
+`tests/test_basketball_api_periods.py` – 157 bestanden. Die bisherigen CSVs und
+Preistabellen wurden byteweise gegen den ursprünglichen v4-Lauf verglichen.

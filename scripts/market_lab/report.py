@@ -4,6 +4,7 @@ import argparse
 from collections import Counter, defaultdict
 import csv
 import hashlib
+from itertools import chain
 import re
 import json
 import math
@@ -12,6 +13,7 @@ import sys
 
 from .catalogue import SPORTS, bind, records, review
 from .hockey import replay
+from .limits import compare
 from .panels import panels, key
 from .receipts import FLOOR, REV
 
@@ -28,6 +30,7 @@ NAMES = {
 
 
 PINS = {
+    "wettarten-nachpruefung-20261230/basket/neu.csv": "51e18af096fdef72c9f3d2a8bf27b0370a278fe8b51a74e2d31558f4daa602e4",
     "wettarten-nachpruefung-20261230/Auswahlen.csv": "922cea2f18aad24fb5a587440f8e76b5fe87a16ca2cede9fdff57aae2c176162",
     "wettarten-nachpruefung-20261230/Titel.csv": "182f95b158a9913ba42ae117a89e8f0c96a254321f6d2b63b8c0111f61d284dc",
     "wettarten-nachpruefung-20261230/sets/neu.csv": "d64015b00f01a54aebf7d8d462597da823b34c7aa5fe08a0a0e1d34be59353e4",
@@ -313,11 +316,166 @@ def discoveries(markets):
     ]
 
 
+def overview(folder, titles, items, sections):
+    """One primary classification per title; preserve position-level qualifications."""
+    titles = list(titles)
+    by_id = {r["ID"]: r for r in titles}
+    lines = {(r["ID"], r["Quelle"]) for r in items}
+    if len(by_id) != len(titles) or len(lines) != len(items):
+        raise ValueError("duplicate titles or lines")
+    counts = Counter(r["ID"] for r in items if r["Zeitvergleiche"])
+    extra = Counter()
+    for s in sections:
+        if (s["ID"], s["Quelle"]) not in lines or by_id[s["ID"]][
+            "Sport"
+        ] != "Basketball":
+            raise ValueError("unbound basketball observation")
+        extra[s["ID"]] += 1
+    labels = {
+        "direkt": "Direkt",
+        "zeit": "Annahme mit Zeitvergleich",
+        "abschnitt": "Abschnittszählung",
+        "bedingt": "Annahme ohne Zeitvergleich",
+        "Teilgrenze": "Nur Grenzen",
+        "nur Vergleich": "Nur Vergleich",
+        "offen": "Offen",
+    }
+    grouped = defaultdict(Counter)
+    table = []
+    for k, t in by_id.items():
+        kind = t["Stufe"]
+        if kind == "bedingt" and counts[k]:
+            kind = "zeit"
+        elif kind == "offen" and extra[k]:
+            kind = "abschnitt"
+        grouped[t["Sport"]][kind] += 1
+        table.append(
+            {
+                **{x: t[x] for x in ("Sport", "Paket", "ID", "Titel", "Auswahlen")},
+                "Befund": labels[kind],
+                "Linien direkt": t.get("direkt", ""),
+                "Linien unter Annahme geprüft": counts[k],
+                "Linien Abschnittszählung": extra[k],
+                "Hauptlücke im Ausgangskatalog": t["Hauptgrund heute"],
+            }
+        )
+    write_csv(folder / "Forschungsstand.csv", table)
+    page = [
+        "# Forschungsstand je Wettart",
+        "",
+        f"[Alle {len(table)} Wettarten](Forschungsstand.csv) · [Treffer und Rendite ab 1,20](Bericht.md) · [Grenzen und Regeln](Grenzen.md)",
+        "",
+        "| Sport | Titel | " + " | ".join(labels.values()) + " |",
+        "|---|---:|" + "---:|" * len(labels),
+    ]
+    for sport, group in [
+        *grouped.items(),
+        ("Gesamt", sum(grouped.values(), Counter())),
+    ]:
+        page.append(
+            f"| {sport} | {sum(group.values())} | "
+            + " | ".join(str(group[k]) for k in labels)
+            + " |"
+        )
+    page.extend(
+        [
+            "",
+            "Jeder Titel zählt einmal. Direkt: mindestens eine exakt auswertbare Linie. "
+            "Eine Annahme betrifft z. B. die Zuordnung eines Spielers oder eine ungeklärte Abrechnungsregel. "
+            "Abschnittszählungen sind beobachtete Häufigkeiten ohne frühen/späten Modelltest. "
+            "Nur Grenzen: Ausgang teilweise unbekannt. Nur Vergleich: andere Wettbewerbe oder nicht passender Kontext.",
+            "",
+            "Offen bedeutet, dass im vorhandenen Archiv kein passender Beleg für diese Wettart vorliegt. "
+            "Kein zusätzlicher Sportabruf, keine Übertragung von Preisen zwischen Spielen.",
+        ]
+    )
+    if extra:
+        page.extend(
+            ["", "[Viertel und Halbzeiten im Basketball](Basketball/Basketball.md)"]
+        )
+    md(folder / "Uebersicht.md", page)
+
+
+def write_limits(folder, result):
+    items, scenarios, changes = result
+    for name, rows in zip(
+        ("Restbefunde", "Szenarien", "Regelvergleich"), result, strict=True
+    ):
+        write_csv(folder / (name + ".csv"), rows)
+    stats = {}
+    for sport in SPORTS:
+        sample = [r for r in items if r["Sport"] == sport]
+        rules = [r for r in changes if r["Sport"] == sport]
+        stats[sport] = dict(
+            conditional=sum(r["Status"] == "bedingt" for r in sample),
+            tested=sum(r["Zeitvergleiche"] > 0 for r in sample),
+            partial=sum(r["Status"] == "Teilgrenze" for r in sample),
+            variants=sum(r["Szenarien"] for r in sample),
+            uncertain=len({r["Quelle"] for r in rules}),
+            switch=len({r["Quelle"] for r in rules if r["Seitenwechsel"]}),
+        )
+    return stats
+
+
+def limits_page(folder, stats, result, titles):
+    items, scenarios, changes = result
+    tested = [r for r in items if r["Zeitvergleiche"]]
+    known = {t["ID"] for t in titles if t["Spättests"]}
+    new = len({r["ID"] for r in tested} - known)
+    partial = [r for r in items if r["Status"] == "Teilgrenze"]
+    narrow = sum(r["Obergrenze"] - r["Untergrenze"] <= 0.100000000001 for r in partial)
+    count = Counter(r["Status"] for r in items)
+    lines = [
+        "# Wo die historische Antwort von Annahmen abhängt",
+        "",
+        f"Von {len(items)} nicht direkt prüfbaren Auswahlen haben {len(tested)} einen "
+        f"frühen und einen späten Vergleich unter einer Annahme. Darunter sind {new} Titel "
+        "ohne direkten Zeitvergleich. Sie erhöhen weder die Zahl exakt geprüfter Titel noch die Rendite.",
+        "",
+        "| Sport | Bedingt | Davon zeitlich geprüft | Szenarien | Mehrere Lesarten | Wechsel um 50 % | Teilergebnisse |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    columns = ("conditional", "tested", "variants", "uncertain", "switch", "partial")
+    for sport, row in stats.items():
+        lines.append(
+            f"| {sport} | " + " | ".join(str(row[key]) for key in columns) + " |"
+        )
+    lines.extend(
+        [
+            "",
+            f"[{len(scenarios)} Szenarien](Szenarien.csv) · [{len(changes)} Regelvergleiche](Regelvergleich.csv) · [Alle Restbefunde](Restbefunde.csv)",
+            "",
+            "Gezählt wird pro Angebotszeile. Szenarien sind alternative Regeln, keine zusätzlichen Spiele. "
+            "Die letzte verfügbare Periode steht je Regel einmal in der Tabelle. Frühere, nicht überlappende "
+            "Perioden derselben Quelle und Regel bilden A. Bei Archivteilung stehen A und B separat neben der Gesamtsumme. "
+            "p_A und Brier wie im Hauptbericht; Wilson 95 % für binäre B-Entscheidungen. Anteile 0 bis 1. "
+            "B ohne Auswertung, wenn kein Vergleich möglich ist.",
+            "",
+            "Ein Wechsel heisst: je nach Annahme weniger bzw. mehr als die Hälfte der entschiedenen Einsätze gewonnen. "
+            "Verglichen werden nur gleiche Quelle, Zeitraum und Fallzahl. Das garantiert ohne Fall-IDs keine identischen "
+            "Spiele. Die 50 % sind keine Gewinnschwelle. Keine Auswahl der im Nachhinein besseren Regel.",
+            "",
+            f"**Teilergebnisse:** {len(partial)} Auswahlen, bei {narrow} sind die Grenzen höchstens zehn Prozentpunkte "
+            "auseinander. Vollständige Treffer plus halbe Gewinne geteilt durch entschiedene Einsatzanteile; "
+            "Unbekannte einmal als volle Verluste, einmal als volle Gewinne. Das sind logische Grenzen, keine Konfidenzintervalle.",
+            "",
+            f"**Andere Wettbewerbe:** {count['nur Vergleich']} Zeilen nur zur Einordnung. "
+            f"**Offen:** {count['offen']} Zeilen ohne abrechenbaren Beleg. Keine Ersatzwerte.",
+            "",
+            "[Zum Forschungsbericht](Bericht.md)",
+        ]
+    )
+    md(folder / "Grenzen.md", lines)
+    return new
+
+
 def pages(folder, summary, titles, d, bench, nhl, extra):
     a, b, c, cut = d["window"]
     total = d["overall"]
     main = [
         "# BetBoy · Forschungsbericht",
+        "",
+        "[Stand aller Wettarten einschliesslich Teilergebnissen](Uebersicht.md)",
         "",
         f"SpinBetter-Stichprobe 28.12.2026 · {len(titles)} Titel · {sum(r['Linien'] for r in summary)} Auswahlen · 74 Pakete. "
         "Ein Markt kann in mehreren Spielen vorkommen. Alle Seiten stammen aus dem Archiv, kein Abruf.",
@@ -365,6 +523,8 @@ def pages(folder, summary, titles, d, bench, nhl, extra):
             "Keine Übertragung einer heutigen Quote auf alte Spiele. Nichts davon ist ein Live-Tipp.",
             "",
             "[Sämtliche Auswahlen und Rohzähler](Auswahlen.csv) · [Alle Titel und offene Schritte](Titel.csv) · [Vergleichsreihen je Kontext](Vergleich.csv)",
+            "",
+            "[Nicht direkt zählbare Auswahlen: Zeitvergleiche, Bandbreiten und Regelvarianten](Grenzen.md)",
             "",
             "## 2 · Tatsächlich vorher berechnete BetBoy-Prognosen",
             "",
@@ -496,7 +656,7 @@ def pages(folder, summary, titles, d, bench, nhl, extra):
     md(folder / "Preise.md", prices)
 
 
-def run(root, receipts, out):
+def run(root, receipts, out, *, basketball=None):
     check_inputs(root, PINS)
     raw = root / "wettarten-nachpruefung-20261230"
     old = root / "wettarten-audit-20261229"
@@ -505,12 +665,31 @@ def run(root, receipts, out):
         raise FileExistsError(out)
     positions = list(records(raw / "Auswahlen.csv"))
     bind(records(old / "Positionen.csv"), positions)
+    splits = replay(root, positions, conditional=True)
     lines, titles = review(
         records(raw / "Titel.csv"),
         positions,
-        splits=replay(root, positions),
+        splits=splits,
         history=records(raw / "sets/neu.csv"),
     )
+    limits = compare(
+        positions,
+        chain(records(raw / "sets/neu.csv"), records(raw / "basket/neu.csv")),
+        splits,
+    )
+    catalogue = list(records(raw / "Titel.csv"))
+    sections = []
+    if basketball is not None:
+        from .basket_sections import measure, write_sections
+
+        if str(basketball) == "-" and str(receipts) == "-":
+            raise ValueError("stdin cannot carry both evidence sources")
+        payload = json.loads(
+            sys.stdin.read()
+            if str(basketball) == "-"
+            else basketball.read_text(encoding="utf-8-sig")
+        )
+        sections = [s for r in positions if (s := measure(r, payload)) is not None]
     del positions
     info = coverage(lines, titles)
     for q in titles:
@@ -528,6 +707,9 @@ def run(root, receipts, out):
     )
     nhl = price_panel(records(old / "NHL.csv"))
     out.mkdir(parents=True, exist_ok=False)
+    if basketball is not None:
+        write_sections(out / "Basketball", sections, payload)
+    overview(out, catalogue, limits[0], sections)
     extra = Counter()
 
     def checked():
@@ -551,6 +733,8 @@ def run(root, receipts, out):
         ("NHL", nhl),
     ):
         write_csv(out / (name + ".csv"), data)
+    stats = write_limits(out, limits)
+    limits_page(out, stats, limits, titles)
     pages(out, info, titles, d, bench, nhl, extra)
     return dict(
         titles=len(titles),
@@ -583,8 +767,18 @@ def main():
         required=True,
         help="New output directory (never overwritten)",
     )
+    p.add_argument(
+        "--basketball",
+        type=Path,
+        help="Optional archived section histograms, or - for stdin",
+    )
     args = p.parse_args()
-    print(json.dumps(run(args.root, args.receipts, args.out), ensure_ascii=False))
+    print(
+        json.dumps(
+            run(args.root, args.receipts, args.out, basketball=args.basketball),
+            ensure_ascii=False,
+        )
+    )
 
 
 if __name__ == "__main__":
