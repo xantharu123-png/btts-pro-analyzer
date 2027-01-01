@@ -5069,11 +5069,15 @@ def _render_automated_daily_selection() -> None:
 
     # Model cards stay outside recommendation inventories, including render evidence.
     model_cards = []
-    if any(getattr(signal, "fixture_source", None) == "NHL" for signal, _ in rows):
+    regulation = getattr(snapshot, "nhl_regulation", ())
+    if regulation or any(getattr(signal, "fixture_source", None) == "NHL" for signal, _ in rows):
         from ev_signal_sources import AUTOMATED_WETTFINDER_PATH
         from wettfinder_surface import build_nhl_line_cards
         try:
-            model_cards.extend(build_nhl_line_cards(rows, AUTOMATED_WETTFINDER_PATH.parent, now=evaluation_now))
+            model_cards.extend(build_nhl_line_cards(rows, AUTOMATED_WETTFINDER_PATH.parent,
+                                                    now=evaluation_now, regulation=regulation))
+            for game in regulation:
+                deadline = min(deadline, game.start)
         except (OSError, ValueError, TypeError, sqlite3.Error, RuntimeError, KeyError) as exc:
             logging.getLogger(__name__).warning("NHL markets unavailable: %s", type(exc).__name__)
     handball_by_key = {}

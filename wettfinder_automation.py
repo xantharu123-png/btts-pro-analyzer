@@ -2628,10 +2628,12 @@ def write_state(document: dict[str, Any], path: str | Path = STATE_PATH) -> None
             except Exception as exc:
                 logging.warning("NHL comparison capture failed: %s", type(exc).__name__)
             try:
-                from nhl_markets import models
+                from nhl_markets import models, regulation_models
                 from nhl_market_review import capture
                 recorded = datetime.now(timezone.utc)
-                capture(state_path.parent, models(document.get("model_candidates", ()), recorded), recorded)
+                plans = models(document.get("model_candidates", ()), recorded)
+                goals = regulation_models(document.get("nhl_regulation_v1", ()), recorded)
+                capture(state_path.parent, plans + goals, recorded)
             except Exception as exc:
                 logging.warning("NHL line capture failed: %s", type(exc).__name__)
     finally:
@@ -2975,6 +2977,7 @@ def _team_sport_next_day(
     target: date,
     clock: Callable[[], datetime],
     stage: Callable[..., Any],
+    regulation=None,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """Tomorrow's basketball and ice hockey research rows (owner step 3a, 11.11.2026).
 
@@ -2998,6 +3001,11 @@ def _team_sport_next_day(
     def tomorrow_rows(snapshots) -> list[dict[str, Any]]:
         now = _utc(clock())
         kept = []
+        if regulation is not None:
+            from nhl_markets import regulation_snapshots
+            regulation.extend(raw for raw in regulation_snapshots(snapshots, now, next_target)
+                              if not automatic_team_sport_day(starts_at=_parse_iso(raw["starts_at"]),
+                                 now=now, target_date=target, sport="ice_hockey", provider="NHL"))
         for row in team_sport_forecast_rows(SimpleNamespace(snapshots=tuple(snapshots)), now=now,
                                             target_date=next_target):
             start = _parse_iso(row["scheduled_start"])
@@ -5276,6 +5284,7 @@ def run_wettfinder(
         },
     }
     team_next_rows: list[dict[str, Any]] = []
+    nhl_next_regulation = []
     team_next_summaries: dict[str, dict[str, Any]] = {}
     if enable_riskobet:
         if production_state and riskobet_sources is None:
@@ -5333,7 +5342,7 @@ def run_wettfinder(
                 team_next_rows, team_next_summaries = _team_sport_next_day(
                     previous,
                     next_day_team_sources if next_day_team_sources is not None else default_next_day_sources,
-                    target=target, stage=stage,
+                    target=target, stage=stage, regulation=nhl_next_regulation,
                     clock=(lambda: current) if fixed_now else (lambda: _utc(runtime_clock())),
                 )
             except Exception as exc:
@@ -5438,6 +5447,10 @@ def run_wettfinder(
             else:
                 bridge_run = risk_run
             team_rows = team_sport_forecast_rows(bridge_run, now=current, target_date=target)
+            from nhl_markets import regulation_snapshots
+            standalone = regulation_snapshots(bridge_run.snapshots, current, target)
+            if standalone or nhl_next_regulation:
+                document["nhl_regulation_v1"] = standalone + nhl_next_regulation
             retained = [dict(row, status='PRICE_REQUIRED') for row in document['model_candidates']]
             merged = build_daily_forecast_catalog(
                 [row for row in retained if row.get('source') == 'football_challenge'],
@@ -6316,6 +6329,8 @@ def _refresh_scheduled_prices(document, *, path, config, now, compound_packets=(
                         kwargs['capture_periods'] = True
                         if any(r.get('fixture_source') == 'NHL' for r in target_rows):
                             kwargs['nhl_pages'] = nhl_pages
+                            if document.get("nhl_regulation_v1"):
+                                kwargs['nhl_regulation'] = document["nhl_regulation_v1"]
                     summary = refresh(target_rows, **kwargs) if sport == 'team_sports' else refresh(**kwargs)
                 except APIBudgetError as exc:
                     # Owner 25.10.2026 (Gesamtaudit D2): a spent budget is a deferral, not a failure.

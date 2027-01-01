@@ -317,6 +317,7 @@ class AutomatedWettfinderSnapshot:
     forecasts: tuple[ModelSignal, ...]
     signals: tuple[ModelSignal, ...]
     tennis_previews: tuple[ModelSignal, ...] = ()
+    nhl_regulation: tuple = ()
 
 
 def _valid_probability(value: object) -> bool:
@@ -1684,9 +1685,14 @@ def _load_automated_wettfinder_document(
                    if r.get("source") == TEAM_RESEARCH_SOURCE and r.get("fixture_source") == "NHL"
                    and automatic_team_sport_day(starts_at=_parse_iso(r["scheduled_start"]), now=generated,
                                                target_date=target, sport="ice_hockey", provider="NHL")]
-        if not pending:
+        from nhl_markets import regulation_models
+        goals = tuple(m for m in regulation_models(document.get("nhl_regulation_v1", ()), current)
+                      if m.modeled <= generated and automatic_team_sport_day(
+                          starts_at=m.start, now=generated, target_date=target, sport="ice_hockey", provider="NHL"))
+        if not pending and not goals:
             return None
-        return {"target_search_date": target.isoformat(), "model_candidates": pending}, generated, []
+        return {"target_search_date": target.isoformat(), "model_candidates": pending,
+                "nhl_overnight_goals": goals}, generated, []
     projected_candidates = [
         row for row in candidates
         if str(row.get("key") or "").strip() in active_model_keys
@@ -2564,7 +2570,12 @@ def automated_wettfinder_snapshot(
         return AutomatedWettfinderSnapshot(None, (), ())
     if loaded[0]["target_search_date"] != current.astimezone(ZURICH_TZ).date().isoformat():
         return AutomatedWettfinderSnapshot(None, tuple(automated_wettfinder_forecasts(
-            path, now=current, max_age=max_age, _loaded=loaded)), ())
+            path, now=current, max_age=max_age, _loaded=loaded)), (),
+            nhl_regulation=loaded[0].get("nhl_overnight_goals", ()))
+    from nhl_markets import regulation_models
+    today = current.astimezone(ZURICH_TZ).date()
+    goals = tuple(m for m in regulation_models(loaded[0].get("nhl_regulation_v1", ()), current)
+                  if m.modeled <= loaded[1] and m.start.astimezone(ZURICH_TZ).date() <= today + timedelta(days=1))
     return AutomatedWettfinderSnapshot(
         status=automated_wettfinder_status(
             path,
@@ -2592,6 +2603,7 @@ def automated_wettfinder_snapshot(
             )
         ) if current - loaded[1] <= _strict_signal_max_age() else ()),
         tennis_previews=tuple(_tennis_next_day_previews(loaded[0], generated=loaded[1], now=current)),
+        nhl_regulation=goals,
     )
 
 

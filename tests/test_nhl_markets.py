@@ -431,7 +431,7 @@ def price_run(tmp_path, rows):
             calls.append("odds")
         return SimpleNamespace(status_code=200, headers={}, json=lambda: body)
 
-    def run(now=NOW, *, scheduled=True):
+    def run(now=NOW, *, scheduled=True, regulation=()):
         kwargs = dict(min_gap=SCHEDULED_PRICE_DUE_GAP) if scheduled else {}
         return pricing.refresh_team_sport_prices(
             rows,
@@ -441,10 +441,33 @@ def price_run(tmp_path, rows):
             governor=Governor(),
             get=get,
             nhl_pages=[],
+            nhl_regulation=regulation,
             **kwargs,
         )
 
     return run, calls, offers, page
+
+
+@pytest.mark.parametrize("different_team", [False, True])
+def test_neutral_lines_use_regular_price_group_without_a_winner(rows, price_run, different_team):
+    from riskobet_candidates import adapt_research_matchwinner
+    from team_sport_prices import snapshot_price_rows
+    from test_sports_prematch import event, history
+
+    run, calls, _, page = price_run
+    page["gameWeek"][0]["games"][1]["neutralSite"] = True
+    game = event("ice_hockey", provider_event_id="2026020001", neutral_site=True,
+                 starts_at=OVERNIGHT.isoformat(), source_observed_at=NOW.isoformat(),
+                 home_team="NJD", away_team="MTL")
+    snapshot = adapt_research_matchwinner("ice_hockey", game, history("ice_hockey"), modeled_at=NOW).snapshot
+    rows[:] = snapshot_price_rows([snapshot])
+    if different_team:
+        page["gameWeek"][0]["games"][1]["awayTeam"]["id"] = 7
+    result = run(regulation=[snapshot.to_dict()])["nhl_lines"]
+    assert calls == ["schedule", "games", "odds"]
+    assert "packet_error" not in result
+    assert result["packets"] == int(not different_team)
+    assert result["events"]["2026020001"] == ("native_mismatch" if different_team else "recorded")
 
 
 def test_only_existing_nhl_calls_and_exact_native_id(tmp_path, price_run):

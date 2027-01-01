@@ -544,7 +544,7 @@ def build_handball_wettfinder_card(selection) -> WettfinderCard:
     )
 
 
-def build_nhl_line_cards(rows, folder, *, now):
+def build_nhl_line_cards(rows, folder, *, now, regulation=()):
     """One team forecast, multiple independent model lines. No H2H price carryover."""
     if not floor_only_pricing():
         return ()
@@ -556,6 +556,8 @@ def build_nhl_line_cards(rows, folder, *, now):
     native = [research_signal_row(signal) for signal, _ in rows
               if signal.fixture_source == "NHL" and signal.source == "team_sport_research"]
     plans = models(native, now)
+    seen = {r["provider_event_id"] for r in native}
+    plans += tuple(m for m in regulation if m.event not in seen and m.modeled <= now < m.start)
     if not plans:
         return ()
     for plan in plans:

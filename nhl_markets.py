@@ -53,7 +53,7 @@ class Forecast:
     input_hash: str
     home_goals: float
     away_goals: float
-    home_win: float
+    home_win: float | None
 
     @property
     def identity(self):
@@ -75,18 +75,20 @@ class Forecast:
                 probs[f"{team}:{threshold}.5"] = poisson.sf(threshold, mean)
         for threshold in range(4, 8):
             probs[f"total:{threshold}.5"] = poisson.sf(threshold, h + a)
-        # A regulation tie always ends with a margin of one after OT/SO.
-        probs["handicap:-1.5"] = skellam.sf(1, h, a)
-        probs["handicap:+1.5"] = skellam.sf(-2, h, a)
+        if self.home_win is not None:
+            # A regulation tie always ends with a margin of one after OT/SO.
+            probs["handicap:-1.5"] = skellam.sf(1, h, a)
+            probs["handicap:+1.5"] = skellam.sf(-2, h, a)
         probs["both:2"] = poisson.sf(1, h) * poisson.sf(1, a)
-        probs["winner"] = self.home_win
+        if self.home_win is not None:
+            probs["winner"] = self.home_win
         result = [
             Line(k, float(p), bool(p > 0.5))
             for k, p in probs.items()
             if 0 < p < 1 and not math.isclose(p, 0.5, abs_tol=1e-12)
         ]
         # Compare the same model favourite to its 60-minute draw cover.
-        if not math.isclose(self.home_win, 0.5, abs_tol=1e-12):
+        if self.home_win is not None and not math.isclose(self.home_win, 0.5, abs_tol=1e-12):
             fav = self.home_win > 0.5
             result.append(
                 Line("double", float(skellam.sf(-1 if fav else 0, h, a)), fav)
@@ -154,6 +156,49 @@ def rates(home, draw):
     ):
         raise ValueError("cannot verify NHL regulation model")
     return h, a
+
+
+def regulation_snapshots(snapshots, now, target_date):
+    """Only projections without a full-game contract. Keep original evidence intact."""
+    from team_sport_forecasts import automatic_team_sport_day
+
+    return [s.to_dict() for s in snapshots
+            if (f := s.team_sport_forecast) is not None and f.provider == "NHL"
+            and f.sport == "ice_hockey" and s.competition == "NHL"
+            and f.p_home is None and f.p_home_regulation is not None
+            and automatic_team_sport_day(starts_at=s.starts_at, now=now,
+                                         target_date=target_date, sport=f.sport, provider=f.provider)]
+
+
+def regulation_models(raw, now):
+    """Read the separate nhl_regulation_v1 list, never synthesize H2H candidates."""
+    from riskobet_automation import snapshot_from_dict
+    from riskobet_domain import FactorRole
+    from sports_prematch import MIN_TRAINING_GAMES, MIN_TEAM_GAMES
+
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    groups = defaultdict(list)
+    for row in raw:
+        try:
+            snapshot = snapshot_from_dict(row)
+            f = snapshot.team_sport_forecast
+            if (not f or row.get("snapshot_id") != snapshot.snapshot_id
+                    or f.provider != "NHL" or f.sport != "ice_hockey" or snapshot.competition != "NHL"
+                    or f.model_version != MODEL_VERSION or f.p_home is not None or not f.missing
+                    or not all(k.isdecimal() for k in (f.provider_event_id, f.home_id, f.away_id))
+                    or f.training_games < MIN_TRAINING_GAMES or min(f.home_games, f.away_games) < MIN_TEAM_GAMES
+                    or not f.modeled_at <= now < f.starts_at or f.latest_result_observed_at is None
+                    or not any(factor.role == FactorRole.MODEL for factor in snapshot.factors)
+                    or any(factor.fresh_until < now for factor in snapshot.factors)):
+                continue
+            h, a = rates(f.p_home_regulation, f.p_draw_regulation)
+            groups[f.provider_event_id].append(Forecast(
+                f.provider_event_id, f.starts_at, f.home_id, f.away_id, f.home, f.away,
+                f.modeled_at, f.model_input_hash, h, a, None))
+        except (ArithmeticError, KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return tuple(items[0] for items in groups.values() if len(items) == 1)
 
 
 def models(rows, now):

@@ -4,7 +4,25 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 30.12.2026 – codex/marktforschung-20261230 · Freigabestand
+## Stand: 01.01.2027 – codex/nhl-neutral-20270101 · NHL und NBA
+
+NHL: Die 60-Minuten-Verteilung aus demselben Angriff-/Abwehrmodell benötigt
+keine Siegerchance inklusive OT/SO. Auf neutralem Eis ist der Heimterm null.
+Bei fehlendem Sieger bleiben die Torlinien als Modellvergleich sichtbar;
+keine erfundene Favoriten-/Außenseiterrolle, kein Nachtrag als Haupttipp.
+NBA: Die laufende US-Spielrunde verwendet nach einer Vorschau die aktuelle
+Anbieterseite. Abgelaufene Downloadseiten für Endstände nicht erneut verwenden.
+Vier reservierte Abrufe, Zeitstempel-, Paarungs- und Quellenprüfungen bleiben.
+
+Lokale Vollsuite (616 Dateien, Abgleich per Test-ID einschliesslich isolierter
+Nachtests): 19.768 bestanden, 102 übersprungen. Details im Prüfbericht.
+
+Nach Freigabe im nächsten regulären 03:35-Lauf NBA-Slate, die Zeitstempel
+und die gespeicherten Endstände prüfen. Bei nächstem neutralem NHL-Spiel
+Tagesdatei, Linien und Preisprotokoll gemeinsam prüfen. Keine Sonderläufe.
+[Einzelheiten und Grenzen](docs/audits/2027-01-01-nhl-neutral-nba.md).
+
+### Vorherige Veröffentlichung · codex/marktforschung-20261230
 
 [Forschungsstand](C:/Projekt/BetBoy/output/marktforschung-20261230/Gesamt/Uebersicht.md)
 und [Betrieb, Grenzen und Nachweise](docs/audits/2026-12-30-marktforschung.md).

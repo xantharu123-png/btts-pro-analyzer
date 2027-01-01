@@ -1998,8 +1998,12 @@ def adapt_research_matchwinner(
     customer_results, customer_counters = [], {}
     customer_recent_results = None
     customer_strength_factor = None
+    regulation = {}
     def capture(original):
         nonlocal customer_recent_results, customer_strength_factor
+        if sport == "ice_hockey" and provider == "NHL" and competition == "NHL":
+            from sports_prematch import nhl_regulation
+            regulation.update(nhl_regulation(original))
         if sport in {'basketball', 'ice_hockey'}:
             from sports_prematch import team_strength_factor
             customer_strength_factor = team_strength_factor(original)
@@ -2015,6 +2019,11 @@ def adapt_research_matchwinner(
             original_capture(original)
     prediction = predict_prematch(sport, event, history, as_of=model_time,
         **({"original_capture": capture} if sport in {'basketball', 'ice_hockey'} or original_capture is not None else {}))
+    model_factors = prediction.factors
+    if regulation and prediction.p_home is None:
+        venue = "Neutraler Spielort, ohne Heimvorteil. " if event.get("neutral_site") is True else ""
+        model_factors = (f"{venue}Erwartete Tore in regulärer Spielzeit: "
+                         f"{regulation['expected_home_goals']:.2f}/{regulation['expected_away_goals']:.2f}.",)
     full_forecast = None
     if sport in {'basketball', 'ice_hockey'}:
         from team_sport_forecasts import TeamSportForecast, SCHEMA, SCOPES
@@ -2029,9 +2038,10 @@ def adapt_research_matchwinner(
             away_games=prediction.away_games, evaluation=prediction.to_dict()['evaluation'],
             latest_result_observed_at=prediction.latest_result_observed_at,
             missing=prediction.missing,
-            factors=prediction.factors + ((customer_strength_factor,) if customer_strength_factor else ()),
+            factors=model_factors + ((customer_strength_factor,) if customer_strength_factor else ()),
             limitations=prediction.limitations,
-            p_home_regulation=prediction.p_home_regulation, p_draw_regulation=prediction.p_draw_regulation)
+            p_home_regulation=regulation.get("p_home_regulation", prediction.p_home_regulation),
+            p_draw_regulation=regulation.get("p_draw_regulation", prediction.p_draw_regulation))
     home_games, away_games = prediction.home_games, prediction.away_games
     missing: list[str] = list(prediction.missing)
     if home_games < minimum_team_games:
@@ -2070,7 +2080,7 @@ def adapt_research_matchwinner(
             sample_size=prediction.training_games,
             role=FactorRole.MODEL,
         )
-        for index, summary in enumerate(prediction.factors)
+        for index, summary in enumerate(model_factors)
         if prediction.latest_result_observed_at is not None
     )
     factors += tuple(FactorEvidence(
