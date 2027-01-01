@@ -21,7 +21,9 @@ from scanners.completed_history import utc_time
 
 DB = "nhl_lines_v1.db"
 PROFILE_SINCE = datetime(2026, 12, 28, 8, tzinfo=timezone.utc)
-UNDERDOG_LINES = ("other:+1.5", "other:over:1.5")
+TOTALS_SINCE = datetime(2027, 1, 1, 16, tzinfo=timezone.utc)
+UNDERDOG_TOTALS = ("other:over:1.5", "other:over:2.5")
+UNDERDOG_LINES = ("other:+1.5", *UNDERDOG_TOTALS)
 _APP = 0x42424E4C
 _TABLES = (
     """CREATE TABLE games (
@@ -541,12 +543,27 @@ def _summary(sample):
     )
 
 
+def _totals_summary(rows):
+    """All qualified picks, first exact prices, and the stricter same-book comparison."""
+    priced = [net for _, net, _ in rows if net is not None]
+    pairs = [net for _, _, net in rows if net is not None]
+    return dict(
+        n=len(rows), hits=sum(hit for hit, _, _ in rows),
+        priced=len(priced), priced_hits=sum(net > 0 for net in priced),
+        roi=round(math.fsum(priced) / len(priced), 6) if priced else None,
+        paired=len(pairs), paired_hits=sum(net > 0 for net in pairs),
+        roi_paired=round(math.fsum(pairs) / len(pairs), 6) if pairs else None,
+    )
+
+
 def report(folder, now):
     """One unit, first packet for that line, lowest eligible bookmaker ID, no best-price picking."""
     result = dict(games=0, settled=0, lines={}, by_pick={}, with_offers=0, coverage={})
     samples, breakdown = defaultdict(list), defaultdict(list)
     profile = {name: {} for name in ("matched", "other", "unknown")}
     result["underdog_profile"] = profile
+    totals = defaultdict(list)
+    result["underdog_totals"] = dict(since=TOTALS_SINCE.isoformat(), lines={})
     with _database(folder) as db:
         if db is None:
             return result
@@ -555,16 +572,15 @@ def report(folder, now):
         forms = underdog_forms(folder, (m for m, _ in games if m.start >= PROFILE_SINCE))
         for model, recorded in games:
             result["games"] += 1
-            packets = [
-                p for ts, p in _panels(db, model, now) if ts >= recorded
-            ]
+            packets = [(ts, p) for ts, p in _panels(db, model, now) if ts >= recorded]
             result["with_offers"] += bool(packets)
             score = model.score(finals.get(model.event))
             result["settled"] += int(score is not None)
             lines = {line.key: line for line in model.markets()}
             winner = lines.get("winner")
+            overs = {}
             for key, line in lines.items():
-                packet = next((p for p in packets if key in p), {})
+                stamp, packet = next(((ts, p) for ts, p in packets if key in p), (None, {}))
                 books, wins, common = _pair(line, winner, packet)
                 # First exact pre-match observation, even when the game is still open.
                 # Reuse the same price decision for coverage and eventual settlement.
@@ -589,13 +605,26 @@ def report(folder, now):
                 )
                 samples[key].append(entry)
                 breakdown[name].append(entry)
-                if model.start >= PROFILE_SINCE and name in UNDERDOG_LINES:
+                since = TOTALS_SINCE if name == "other:over:2.5" else PROFILE_SINCE
+                if model.start >= since and name in UNDERDOG_LINES:
                     bucket = "unknown" if model not in forms else (
                         "matched" if profile_line(model, line, forms[model]) else "other"
                     )
                     paired = profile[bucket].setdefault(name, [])
                     if common is not None:
                         paired.append(entry)
+                    if bucket == "matched" and model.start >= TOTALS_SINCE and name in UNDERDOG_TOTALS:
+                        overs[name] = (stamp, books, hit, entry[2])
+
+            # Neither a winner quote nor a later, more favourable offer is a substitute.
+            book = None
+            if len(overs) == 2:
+                (ts1, low, *_), (ts2, high, *_) = overs.values()
+                if ts1 == ts2:
+                    book = min(low.keys() & high.keys(), default=None)
+            for name, (_, books, hit, net) in overs.items():
+                totals[name].append((hit, net, books[book] * hit - 1 if book is not None else None))
+    result["underdog_totals"]["lines"] = {k: _totals_summary(v) for k, v in totals.items()}
     for group in profile.values():
         for name, entries in group.items():
             n = len(entries)
