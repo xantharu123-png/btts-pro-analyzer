@@ -275,20 +275,21 @@ def _selection(market):
     return market.kind, market.side, market.line
 
 
-def _below_floor(row, markets, observed):
+def _market_prices(row, markets, observed):
+    """One exact, fresh packet for the existing floor and the separate history."""
     updates = [_instant(row[key]) for key in ("update", "updated") if key in row]
     if (not updates or None in updates or len(set(updates)) != 1
             or not observed - timedelta(hours=24) <= updates[0] <= observed):
-        return []
+        return None, {}
     # League pages may carry just game_id. When details are present require both
     # the kickoff and sides, already checked against the unique season schedule.
     fields = set(row) | set(row.get("game", {}))
     if "league" not in fields or ("teams" in fields) != bool({"date", "timestamp"} & fields):
-        return []
+        return None, {}
     if not isinstance(row.get("bookmakers"), list):
-        return []
+        return None, {}
     labels = {_label(m): _selection(m) for m in markets}
-    prices = defaultdict(list)
+    prices = defaultdict(dict)
     ids, names = set(), set()
     for book in row["bookmakers"]:
         if not isinstance(book, dict) or not isinstance(book.get("bets"), list):
@@ -297,7 +298,7 @@ def _below_floor(row, markets, observed):
         if type(identifier) is not int or identifier <= 0 or not isinstance(name, str) or not name.strip():
             continue
         if identifier in ids or name.strip().casefold() in names:
-            return []
+            return None, {}
         ids.add(identifier)
         names.add(name.strip().casefold())
         offers = defaultdict(list)
@@ -313,11 +314,10 @@ def _below_floor(row, markets, observed):
         for selection, odds in offers.items():
             if len(odds) == 1:
                 try:
-                    prices[selection].append(Decimal(str(validate_decimal_odds(odds[0]))))
+                    prices[selection][identifier] = Decimal(str(validate_decimal_odds(odds[0])))
                 except (ValueError, OverflowError):
                     pass
-    return sorted(selection for selection, values in prices.items()
-                  if values and median(values) < Decimal(str(MINIMUM_RECOMMENDED_DECIMAL_ODDS)))
+    return updates[0], prices
 
 
 def publish(source: VolleyballSource, *, path: Path, history_path: Path | None = None) -> dict:
@@ -361,7 +361,7 @@ def publish(source: VolleyballSource, *, path: Path, history_path: Path | None =
                 if fit is not None:
                     predictions.setdefault(league, []).append((game, fit, observed))
 
-    cards = []
+    cards, packets = [], {}
     for league, candidates in predictions.items():
         stages[league]["models"] = len(candidates)
         prices = []
@@ -379,7 +379,12 @@ def publish(source: VolleyballSource, *, path: Path, history_path: Path | None =
                 continue
             snapshot = _snapshot(game, fit, schedule, observed)
             if schedule[game] is not None:
-                snapshot["blocked"] = _below_floor(schedule[game], fit.markets, received)
+                updated, books = _market_prices(schedule[game], fit.markets, received)
+                snapshot["blocked"] = sorted(
+                    key for key, values in books.items()
+                    if values and median(values.values()) < Decimal(str(MINIMUM_RECOMMENDED_DECIMAL_ODDS))
+                )
+                packets[game] = (received, updated, books)
             if len(snapshot["blocked"]) < len(fit.markets):
                 cards.append(snapshot)
                 stages[league]["cards"] += 1
@@ -395,12 +400,17 @@ def publish(source: VolleyballSource, *, path: Path, history_path: Path | None =
               "day": day.isoformat(), "cards": len(cards), "failures": failures, "leagues": leagues,
               "retries": source.retries}
     if history_path is not None:
-        from volleyball_history import capture
+        from volleyball_history import capture, set_handicap_review
         try:
             observed = source.clock()
-            report["model_offers"] = capture(history_path, read_volleyball(now=observed, path=path), finals, observed)
+            report["model_offers"] = capture(history_path, read_volleyball(now=observed, path=path),
+                                             finals, observed, price_packets=packets)
         except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError, AttributeError):
             report["model_offers"] = {"status": "unavailable"}
+        try:
+            report["set_handicap_prices"] = set_handicap_review(history_path, date.min, day, source.clock())
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError, AttributeError):
+            report["set_handicap_prices"] = {"status": "unavailable"}
     return report
 
 

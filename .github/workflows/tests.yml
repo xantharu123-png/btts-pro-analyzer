@@ -107,6 +107,7 @@ jobs:
           tests/test_api_hockey_scanner.py
           tests/test_api_handball.py
           tests/test_handball_pilot.py
+          tests/test_handball_market_review.py
           tests/test_handball_publication.py
           tests/test_handball_display_history.py
           tests/test_handball_display_report.py
@@ -142,6 +143,7 @@ jobs:
           tests/test_live_automatic.py
           tests/test_live_football_schedule.py
           tests/test_live_stat_archive.py
+          tests/test_football_event_stats.py
           tests/test_live_corner_profile.py
           tests/test_live_stat_archive_report.py
           tests/test_live_comparison_ledger.py
@@ -269,6 +271,7 @@ jobs:
           tests/test_wettfinder_main_receipt_roundtrip.py
           tests/test_sport_page_report.py
           tests/test_tip_publication.py
+          tests/test_consumer_tip_performance.py
           tests/test_daily_accumulators.py
           tests/test_daily_accumulator_surface.py
           tests/test_editorial_rail_labels.py

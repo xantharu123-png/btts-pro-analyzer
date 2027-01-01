@@ -297,7 +297,16 @@ def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, 
                 source_run_id=source, db_path=db_path, forecast_db_path=forecast_db_path, leads_only=True)
             if not complete_pages:
                 receipt['status'] = 'partial'
-            return dict(receipt, new_all_page_leads=offered)
+            from wettfinder_reprice import capture
+            try:
+                prices = capture(
+                    (signals[c.key] for c in (*catalog.featured, *catalog.additional)),
+                    instant, db_path or DEFAULT_HISTORY_DB, forecast_db_path or DEFAULT_FORECAST_DB,
+                )
+            except (OSError, sqlite3.Error, TypeError, ValueError, KeyError, OverflowError):
+                _LOG.warning("Regular price receipt unavailable")
+                prices = {"status": "unavailable"}
+            return dict(receipt, new_all_page_leads=offered, price_followup=prices)
         automatic = record_signal_catalog('wettfinder_default_inventory',
             (signals[card.key] for card in (*catalog.featured, *catalog.additional)),
             as_of=instant, featured_keys=(card.key for card in catalog.featured),

@@ -92,6 +92,48 @@ def _pair(row):
     return None, (kickoff, *_losses(p_model, outcome), *_losses(p_market, outcome))
 
 
+def home_win_review(rows, cutoff):
+    """Top model side first. Opening clock and median rules are only for P&L."""
+    from statistics import median
+    from zoneinfo import ZoneInfo
+
+    def summary(items):
+        bets = [(hit, price) for hit, price, _ in items if price is not None]
+        net = sum(price * hit - 1 for hit, price in bets)
+        return dict(n=len(items), hits=sum(hit for hit, _, _ in items),
+                    expected=round(sum(p for _, _, p in items), 4),
+                    priced=len(bets), priced_hits=sum(hit for hit, _ in bets),
+                    net=round(net, 6) if bets else None,
+                    roi=round(net / len(bets), 6) if bets else None)
+
+    months = {}
+    exclusions = Counter()
+    for row in rows:
+        p = _model_probability(row.get("p"))
+        if p is None or p[0] <= max(p[1:]):
+            continue
+        reason, _ = _pair(row)
+        if reason in {"invalid_result", "invalid_fixture", "invalid_model"}:
+            continue
+        kickoff = _clock(row['fixture'][4])
+        decision = _clock(row.get('decided_at'))
+        if not (decision and kickoff and decision < kickoff <= cutoff):
+            continue
+        odds = None
+        if not reason:
+            prices = [book[0] for _, book in sorted(row["odds"].items())]
+            if min(prices[0], median(prices)) >= 1.20:
+                odds = prices[0]
+            else:
+                reason = 'below_floor'
+        if reason:
+            exclusions[reason] += 1
+        month = kickoff.astimezone(ZoneInfo("Europe/Zurich")).strftime("%Y-%m")
+        months.setdefault(month, []).append((row['result'] == 'home', odds, p[0]))
+    return dict(**summary([r for group in months.values() for r in group]),
+                exclusions=dict(exclusions),
+                by_month={month: summary(group) for month, group in sorted(months.items())})
+
 def _losses(probabilities, outcome):
     brier = sum((p - (index == outcome)) ** 2 for index, p in enumerate(probabilities))
     # A fixed floor keeps the proper-loss report serializable even for p=0.

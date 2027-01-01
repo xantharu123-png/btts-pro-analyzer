@@ -732,6 +732,22 @@ def test_empty_archive_proves_no_results_not_zero_profit():
         validate(d)
 
 
+def test_separate_first_packet_follows_one_preselected_executable_book_only():
+    db = evidence()
+    record(db, 5, 1.6, second={"bookmaker_id": "1", "odds": 1.17, "executable": False})
+    record(db, 6, 1.3, second={"bookmaker_id": "9", "odds": 4})
+    record(db, 7, 1.8, second={"bookmaker_id": "1", "executable": False,
+                                "fetched_at": stamp(7, "11:14")})
+    record(db, 8, 2, terms={"observed_at": stamp(8, "10:50"),
+                            "fetched_at": stamp(8, "10:55")})
+    record(db, 9, 2, terms={"selection": "Away"})
+    record(db, 10, 1.19)
+    d = evaluate(db)
+    panel = d["price_audit"]["marked"]
+    assert (panel["priced"], panel["wins"], panel["net"]) == (1, 1, .6)
+    assert panel["by_sport"]["football"]["RESULT_HOME"]["roi"] == .6
+    assert d["diagnostics"]["first_not_executable"] == 2
+
 def test_first_book_frozen_even_when_only_another_book_was_marked_executable():
     db = evidence()
     record(db, 5, 2, second={"bookmaker_id": "1", "odds": 1.17, "executable": False})

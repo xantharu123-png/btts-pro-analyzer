@@ -77,6 +77,28 @@ def volleyball_summary(rows):
             for k, g in groups.items()}
 
 
+def price_summary(panels):
+    """Aggregate disjoint days by unit stake, without mixing clock types or entry times."""
+    from collections import Counter
+    from math import fsum
+
+    if not panels or any(p.get("status") != "ok" for p in panels):
+        return {"status": "unavailable"}
+    totals = Counter()
+    for panel in panels:
+        totals.update(panel["opening_reasons"])
+    out = dict(status="ok", opening_reasons=dict(totals))
+    for stage in ("opening_by_clock", "later_by_clock"):
+        out[stage] = {}
+        for key in ("provider", "retrieval_only"):
+            rows = [p[stage][key] for p in panels]
+            n = sum(r["priced"] for r in rows)
+            profit = fsum(r["profit"] for r in rows if r["priced"])
+            out[stage][key] = dict(priced=n, won=sum(r["won"] for r in rows),
+                                   profit=round(profit, 6) if n else None,
+                                   roi=round(profit/n, 6) if n else None)
+    return out
+
 def review(folder, first, last, cutoff):
     if (cutoff.utcoffset() is None or last < first
             or last >= cutoff.astimezone(ZoneInfo("Europe/Zurich")).date()):
@@ -84,19 +106,25 @@ def review(folder, first, last, cutoff):
     from consumer_tip_performance import build_consumer_tip_performance_report
     from handball_lines import read_line_comparison
     from nhl_market_review import UNDERDOG_LINES, report
-    from volleyball_history import performance
+    from volleyball_history import performance, set_handicap_review
+    from handball_pilot import home_archive
 
-    primary, available = [], []
+    primary, available, prices = [], [], []
     for start, end in windows(first, last):
         batch = build_consumer_tip_performance_report(
             folder/"consumer_tips.db", folder/"forecast_evidence.db", from_day=str(start),
             through_day=str(end), as_of=cutoff, surface="wettfinder_default_inventory"
-        )["matchday"]
+        )
+        prices.append(batch["price_followup"])
+        batch = batch["matchday"]
         for target, field in ((primary, "first_main_card"), (available, "all_distinct_markets")):
             target.extend(r for r in batch[field]["rows"] if r["sport"] == "football")
     nhl = report(folder, cutoff)
     return dict(first=str(first), last=str(last), as_of=cutoff.isoformat(),
                 football=football_comparison(primary, available),
+                price_followup=price_summary(prices),
+                handball_home=home_archive(folder, cutoff),
+                volleyball_set_prices=set_handicap_review(folder/"volleyball_offers.json", first, last, cutoff),
                 volleyball=volleyball_summary(performance(folder/"volleyball_offers.json", first, last, cutoff)),
                 handball_season=read_line_comparison(directory=folder, as_of=cutoff),
                 nhl_since_launch={k: nhl["by_pick"].get(k) for k in

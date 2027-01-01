@@ -367,12 +367,14 @@ def test_separate_native_leagues_and_receipts_keep_their_own_windows(
     )
     result = daily.separate_sources(tmp_path, at)
     assert result["volleyball"]["status"] == "missing"
+    assert result["handball_home"]["leagues"]["DE"]["status"] == "missing"
     assert result["nhl"]["status"] == "missing"
     (tmp_path / "volleyball_offers.json").touch()
     (tmp_path / nhl_market_review.DB).touch()
     result = daily.separate_sources(tmp_path, at)
     assert result["handball_season"]["DE"] == {"decided": 3}
     assert set(result["nhl"]["lines"]) == {"a", "b"}
+    assert "set_handicap_prices" in result["volleyball"]
     assert result["volleyball"]["markets"]["set_handicap:1.5"] == {
         "offered": {"wins": 1, "decided": 2, "other": 0},
         "shown": {"wins": 0, "decided": 1, "other": 0},

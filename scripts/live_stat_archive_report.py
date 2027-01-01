@@ -14,6 +14,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from football_event_stats import coverage as event_coverage  # noqa: E402
 from live_stat_archive import DB_PATH, MAX_FIXTURES, MAX_PAGES, MAX_SAMPLES_PER_FIXTURE, _utc  # noqa: E402
 
 
@@ -147,7 +148,7 @@ def _add_fixture(report, fixture, samples):
 
 def _report(path):
     report = dict(archive_exists=False, pages=0, first_sample_at=None, last_sample_at=None,
-                  goal_result_sources={}, corner_result_sources={},
+                  goal_result_sources={}, corner_result_sources={}, event_stats=event_coverage(),
                   windows=dict(before_minute_30_only=0, fixtures_at_checkpoint=0,
                                fixtures_at_checkpoint_without_xg=0, max_samples_per_fixture=0),
                   fixtures_observed=0, fixtures_with_xg=0, fixtures_without_xg=0, samples=0,
@@ -179,6 +180,7 @@ def _report(path):
         """, (MAX_FIXTURES + 1,)).fetchall()
         if len(fixtures) > MAX_FIXTURES:
             raise ValueError("archive fixture limit exceeded")
+        report["event_stats"] = event_coverage(conn)
         sample_query = """
             SELECT phase,minute,extra,observed_at,home_goals,away_goals,home_shots,away_shots,
                    home_target,away_target,home_corners,away_corners,home_red,away_red,regime,has_xg,revised

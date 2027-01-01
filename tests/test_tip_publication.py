@@ -202,6 +202,8 @@ def test_quote_publication_writes_only_first_card_proof_no_legacy_cohort_rows(pa
     saved = publication.record_default_lead_publication('existing', as_of=NOW,
                 db_path=paths[1], forecast_db_path=paths[0])
     assert saved['status'] in {'completed', 'recorded'}
+    assert saved['price_followup']['reasons'] == {'fresh': 1}
+    assert saved['price_followup']['stored'] == 0  # No immutable forecast in this fixture.
     assert history.read_tip_publications(paths[1]) == []
     with sqlite3.connect(paths[1]) as conn:
         assert conn.execute('SELECT count(*) FROM consumer_tips').fetchone() == (0,)

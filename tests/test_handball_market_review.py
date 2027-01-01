@@ -28,6 +28,68 @@ def _forecast(**changes):
     }
 
 
+def test_home_choices_are_frozen_before_prices_and_split_by_calendar():
+    from handball_market_review import home_win_review
+
+    win = _forecast(result='home')
+    lose = _forecast(odds={'a': [1.2, 4., 5.]})
+    later = KICKOFF + timedelta(days=12)
+    lose.update(fixture=[40, 2026, 1, 2, later.isoformat()],
+                decided_at=(later-timedelta(hours=2)).isoformat(),
+                price_observed_at=(later-timedelta(hours=2)).isoformat(),
+                price_source_at=(later-timedelta(hours=2)).isoformat())
+    low = _forecast(result='home', odds={'a': [1.19, 4., 6.]},
+                    fixture=[41, 2026, 3, 4, KICKOFF.isoformat()])
+    away = _forecast(result='home', p={'home': .3, 'away': .5, 'draw': .2})
+    r = home_win_review([win, lose, low, away], later+timedelta(days=1))
+    assert (r['n'], r['hits'], r['priced'], r['priced_hits']) == (3, 2, 2, 1)
+    assert r['roi'] == pytest.approx(0)
+    assert r['by_month']['2026-11']['roi'] == 1.
+    assert r['by_month']['2026-12']['roi'] == -1.
+
+
+def test_home_panel_rejects_ties_and_late_invalid_prices():
+    from handball_market_review import home_win_review
+
+    tied = _forecast(p={'home': .4, 'away': .4, 'draw': .2})
+    unpriced = _forecast(odds={}, result='home')
+    late = _forecast(price_observed_at=KICKOFF.isoformat())
+    r = home_win_review([tied, unpriced, late], KICKOFF + timedelta(days=1))
+    assert (r['n'], r['priced'], r['roi']) == (2, 0, None)
+    assert home_win_review([unpriced], DECIDED)['n'] == 0
+
+def test_home_register_only_counts_reconciled_current_fixtures(tmp_path):
+    import json
+    from handball_pilot import home_archive
+
+    row = _forecast(result='home')
+    state = dict(version=2, run={}, forecasts={"39": row},
+                 study_input=dict(version=1, observed_at=(KICKOFF+timedelta(hours=3)).isoformat(),
+                                  games=[[39, KICKOFF.isoformat(), 1, 2, 30, 22]]))
+    path = tmp_path/"handball_pilot_2026.json"
+    def league():
+        path.write_text(json.dumps(state), encoding="utf-8")
+        return home_archive(tmp_path, KICKOFF+timedelta(days=1))["leagues"]["DE"]
+    assert league()["hits"] == 1
+    # The fixture id is the register key, not the league id in fixture[0].
+    state.update(version=3, publication={"league_id": 39, "league_code": "DE"})
+    state['forecasts'] = {"87123": row}
+    state['study_input']['games'][0][0] = 87123
+    assert league()["hits"] == 1
+    state["publication"]["league_id"] = 999
+    assert league()["status"] == "unknown_league"
+    # When the day's fixture list is empty publication has no numerical id.
+    state["publication"]["league_id"] = None
+    assert league()["hits"] == 1
+    state["publication"]["league_code"] = "HU"
+    assert league()["status"] == "unknown_league"
+    state["publication"]["league_code"] = "DE"
+    state['study_input']['games'][0][2] = 78
+    assert league()["n"] == 0
+    state['study_input']['games'][0][2] = 1
+    row["result"] = "draw"
+    assert league()["n"] == 0
+
 def test_report_pairs_one_result_and_averages_no_vig_books_without_mutating_evidence():
     row = _forecast()
     before = deepcopy(row)

@@ -498,6 +498,9 @@ def build_consumer_tip_performance_report(
         esports_db_path = (parent.parent if parent.name == "runtime_state" else parent) / "esports_shadow.db"
     report["superseded_esports"] = _mark_esports_revisions(selections, esports_db_path, cutoff)
     report["selections"] = selections
+    if surface == "wettfinder_default_inventory":
+        from wettfinder_reprice import followup
+        report["price_followup"] = followup(history_db, joined, selections, lower, cutoff)
     report["summary"] = _summary(selections, report["hypothetical_unit_stake"])
     groups, days = defaultdict(list), defaultdict(list)
     for selected in selections:
