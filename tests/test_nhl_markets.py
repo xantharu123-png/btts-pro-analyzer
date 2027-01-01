@@ -52,11 +52,23 @@ def test_nhl_profile_has_strict_boundaries_and_correct_team(tmp_path, rows, home
     form = study.underdog_forms(tmp_path, [m]).get(m)
     keys = {line.key for line in m.markets() if study.profile_line(m, line, form)}
     if home_win == .55:
-        assert keys == {"handicap:-1.5", "away:1.5"}
+        assert keys == {"handicap:-1.5", "away:1.5", "away:2.5"}
     elif home_win == .45:
-        assert keys == {"handicap:+1.5", "home:1.5"}
+        assert keys == {"handicap:+1.5", "home:1.5", "home:2.5"}
     else:
         assert not keys
+
+
+def test_profile_does_not_flip_under_to_over_for_a_close_game(rows):
+    from dataclasses import replace
+    from nhl_market_review import profile_line
+
+    m = replace(nhl.models(rows, NOW)[0], home_win=.55, home_goals=3.1, away_goals=2.2)
+    lines = {line.key: line for line in m.markets()}
+    assert profile_line(m, lines["away:1.5"], 4)
+    assert not lines["away:2.5"].positive
+    assert not profile_line(m, lines["away:2.5"], 4)
+    assert not profile_line(m, lines["home:2.5"], 5)
 
 
 def test_nhl_profile_only_past_five_both_teams_and_latest_known_revision(tmp_path, rows):
@@ -116,14 +128,16 @@ def test_nhl_profile_is_visible_once_and_respects_single_market_floor(tmp_path, 
     _dog_history(tmp_path)
     page = viewer._render(monkeypatch, (), normal=signals, instant=NOW)
     marked = [(html, ctx) for html, _, ctx in page.ui.markdown_calls if 'data-nhl-profile' in html]
-    assert len(marked) == 2
+    assert len(marked) == 3
     assert page.receipts == before.receipts and page.bookmarks == before.bookmarks
     assert any('2,80 erwartete Tore' in html and 'Über 1,5' in html for html, _ in marked)
+    assert sum('Canadiens: Über 2,5 Tore' in html and '60 Min.' in html for html, _ in marked) == 1
     for html, context in marked:
         assert 'Außenseiterprofil' in html and '4 von 5' in html and 'Canadiens' in html
         assert 'data-confidence' not in html and 'data-event-lead' not in html
         assert not any(k == 'expander' for k, _ in context)
     assert page.html.count('Über 1,5 Tore') == before.html.count('Über 1,5 Tore')
+    assert page.html.count('Über 2,5 Tore') == before.html.count('Über 2,5 Tore')
     assert page.html.count('data-key="nhl:') == before.html.count('data-key="nhl:')
     study.capture(tmp_path, [m], NOW)
     books = panel()
@@ -131,9 +145,18 @@ def test_nhl_profile_is_visible_once_and_respects_single_market_floor(tmp_path, 
         dict(value="Over 1.5", odd="1.19"), dict(value="Under 1.5", odd="3.00")]))
     assert study.observe(tmp_path, m, 52, books, NOW)
     after = viewer._render(monkeypatch, (), normal=signals, instant=NOW)
-    assert after.html.count('data-nhl-profile') == 1
+    assert after.html.count('data-nhl-profile') == 2
     assert 'Canadiens: Über 1,5 Tore' not in after.html
+    assert 'Canadiens: Über 2,5 Tore' in after.html
     assert 'Canadiens +1,5' in after.html
+    books[0]["bets"][1]["values"][0]["odd"] = "1.19"
+    books[0]["bets"][-1]["values"][0]["odd"] = "1.20"
+    later = NOW + timedelta(minutes=1)
+    assert study.observe(tmp_path, m, 52, books, later)
+    latest = viewer._render(monkeypatch, (), normal=signals, instant=later)
+    assert latest.html.count('data-nhl-profile') == 2
+    assert 'Canadiens: Über 1,5 Tore' in latest.html
+    assert 'Canadiens: Über 2,5 Tore' not in latest.html
 
 
 @pytest.mark.parametrize("count,close,bucket", [(5, 4, "matched"), (5, 5, "matched"),
@@ -164,6 +187,102 @@ def test_nhl_profile_paired_return_uses_frozen_profile_and_first_book(tmp_path, 
     assert line["roi_paired"] == .70 and line["winner_roi_paired"] == -1
     assert prof[bucket]["other:over:1.5"]["paired"] == 0
     assert not any(g for k, g in prof.items() if k != bucket)
+
+
+@pytest.mark.parametrize("case", [
+    "both", "home_dog", "below_floor", "different_books", "later_packet",
+    "under", "no_form", "outside_profile", "before_start", "no_price",
+])
+def test_profile_team_totals_followup_same_game_and_pre_match_offer(tmp_path, rows, case):
+    from dataclasses import replace
+    from scanners.completed_history import CompletedHistoryStore
+    import nhl_market_review as study
+
+    t = NOW.replace(year=2027, month=1, day=1, hour=12, minute=0)
+    home = case == "home_dog"
+    m = replace(nhl.models(rows, NOW)[0], home_win=.45 if home else .55,
+                home_goals=3.1, away_goals=2.2 if case == "under" else 2.8,
+                modeled=t, start=t+timedelta(hours=3 if case == "before_start" else 4))
+    if case != "no_form":
+        _dog_history(tmp_path, away=not home, close=3 if case == "outside_profile" else 4)
+    assert study.capture(tmp_path, [m], t) == 1
+    # No winner quote: team goals must stand on their own.
+    high = panel()[0]["bets"][0 if home else 1]
+    low = dict(id=high["id"], name=high["name"], values=[
+        dict(value="Over 1.5", odd="1.19" if case == "below_floor" else "1.20"),
+        dict(value="Under 1.5", odd="3.00")])
+    books = [dict(id=8, name="A", bets=[low, high])]
+    if case in ("different_books", "later_packet"):
+        books = [dict(id=8, name="A", bets=[low]), dict(id=3, name="B", bets=[high])]
+    if case == "later_packet":
+        assert study.observe(tmp_path, m, 52, books[:1], t)
+        books = [dict(id=8, name="A", bets=[low, high])]
+    if case != "no_price":
+        assert study.observe(tmp_path, m, 52, books, t+timedelta(minutes=5))
+
+    end = m.start + timedelta(hours=4)
+    store = CompletedHistoryStore(tmp_path / "sports_completed_history.db", clock=lambda: end)
+    score = final("OT", 3, 2) if home else final("SO", 2, 3)
+    store.record("NHL", "result", [dict(score, start_time=m.start.isoformat())])
+    assert not study.report(tmp_path, end-timedelta(seconds=1))["underdog_totals"]["lines"]
+    review = study.report(tmp_path, end)
+    lines = review["underdog_totals"]["lines"]
+    if case in ("no_form", "outside_profile", "before_start"):
+        assert not lines
+        return
+    one = lines["other:over:1.5"]
+    assert one["n"] == one["hits"] == 1
+    assert one["priced"] == one["priced_hits"] == int(case not in ("below_floor", "no_price"))
+    assert one["roi"] == (.2 if one["priced"] else None)
+    if case == "under":
+        assert "other:over:2.5" not in lines and one["paired"] == 0
+        return
+    two = lines["other:over:2.5"]
+    assert two["n"] == 1 and two["hits"] == two["priced_hits"] == 0
+    assert two["roi"] == (None if case == "no_price" else -1)
+    assert review["underdog_profile"]["matched"]["other:over:2.5"]["paired"] == 0
+    paired = case in ("both", "home_dog")
+    assert one["paired"] == two["paired"] == one["paired_hits"] == int(paired)
+    assert two["paired_hits"] == 0
+    assert one["roi_paired"] == (.2 if paired else None)
+    assert two["roi_paired"] == (-1 if paired else None)
+    if case == "both":
+        from scripts.market_followup import review as followup
+        run = followup(tmp_path, t.date(), t.date(), end + timedelta(days=1))
+        assert run["nhl_underdog_totals"]["lines"] == lines
+        assert run["nhl_since_launch"]["other:over:2.5"]["hits"] == 0
+
+
+def test_profile_totals_use_lowest_common_book_not_best_price_or_winner(tmp_path, rows):
+    from dataclasses import replace
+    from scanners.completed_history import CompletedHistoryStore
+    import nhl_market_review as study
+
+    t = NOW.replace(year=2027, month=1, day=2)
+    m = replace(nhl.models(rows, NOW)[0], home_win=.55, home_goals=3.1, away_goals=2.8,
+                modeled=t, start=t+timedelta(hours=5))
+    _dog_history(tmp_path)
+    study.capture(tmp_path, [m], t)
+    books = panel()
+    books[0]["bets"].append(dict(id=11, name="Total - Away", values=[
+        dict(value="Over 1.5", odd="1.30"), dict(value="Under 1.5", odd="3.00")]))
+    extra = deepcopy(books[0])
+    extra["id"] = 4
+    extra["bets"][1]["values"][0]["odd"] = "1.65"
+    extra["bets"][-1]["values"][0]["odd"] = "1.25"
+    low_only = dict(id=1, name="C", bets=[deepcopy(extra["bets"][-1])])
+    low_only["bets"][0]["values"][0]["odd"] = "1.22"
+    assert study.observe(tmp_path, m, 52, books + [extra, low_only], t)
+    end = m.start + timedelta(hours=4)
+    store = CompletedHistoryStore(tmp_path / "sports_completed_history.db", clock=lambda: end)
+    store.record("NHL", "result", [dict(final("REG", 2, 3), start_time=m.start.isoformat())])
+    review = study.report(tmp_path, end)
+    lines = review["underdog_totals"]["lines"]
+    assert lines["other:over:1.5"]["roi"] == .22
+    assert lines["other:over:1.5"]["roi_paired"] == .25
+    assert lines["other:over:2.5"]["roi_paired"] == .65
+    assert lines["other:over:2.5"]["paired_hits"] == 1
+    assert review["underdog_profile"]["matched"]["other:over:2.5"]["winner_hits"] == 0
 
 
 def test_original_regulation_distribution_and_all_families(rows):

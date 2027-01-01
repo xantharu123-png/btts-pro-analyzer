@@ -4,7 +4,25 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 01.01.2027 – codex/nhl-neutral-20270101 · NHL und NBA
+## Stand: 01.01.2027 – codex/nhl-teamtore-20270101 · NHL-Außenseiter
+
+Der Wettfinder hebt neben +1,5 Handicap und Über 1,5 auch Über 2,5 eigene
+Tore in 60 Minuten hervor. Gleiche Formregel, je Linie eigene Modellrichtung
+und Preisgrenze. Keine Änderung an Haupttipps, Kombis oder Modellwerten.
+Der reguläre Bericht vergleicht beide Teamtorlinien ab Spielbeginn 01.01.
+17:00 Zürich. Erstes Angebot je Linie, gemeinsames Paket und gemeinsamer
+Buchmacher für den Direktvergleich. Kein neuer Abruf oder Timer.
+
+Der nächste reguläre Abrechnungslauf mit bestätigten Endständen liefert die
+ersten Fälle in `nhl_lines_review.underdog_totals`. Getrennt prüfen:
+Modelltreffer, Rendite ab 1,20, Direktvergleich. Der [Prüfbericht](docs/audits/2027-01-01-nhl-teamtore.md)
+trennt die historische Gegenprobe vom neuen Vergleich.
+
+Lokal: 19.783 bestanden, 99 übersprungen (alle 19.882 Test-IDs aus
+616 Dateien abgeglichen). Zusätzlich 602 Tests unter der Produktionsregel
+`floor` bestanden. Ruff und Diff-Prüfung grün.
+
+### Vorherige Veröffentlichung · codex/nhl-neutral-20270101 · NHL und NBA
 
 NHL: Die 60-Minuten-Verteilung aus demselben Angriff-/Abwehrmodell benötigt
 keine Siegerchance inklusive OT/SO. Auf neutralem Eis ist der Heimterm null.

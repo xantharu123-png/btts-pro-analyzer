@@ -83,7 +83,7 @@ def review(folder, first, last, cutoff):
         raise ValueError("completed Zurich days and an aware cutoff required")
     from consumer_tip_performance import build_consumer_tip_performance_report
     from handball_lines import read_line_comparison
-    from nhl_market_review import report
+    from nhl_market_review import UNDERDOG_LINES, report
     from volleyball_history import performance
 
     primary, available = [], []
@@ -100,8 +100,9 @@ def review(folder, first, last, cutoff):
                 volleyball=volleyball_summary(performance(folder/"volleyball_offers.json", first, last, cutoff)),
                 handball_season=read_line_comparison(directory=folder, as_of=cutoff),
                 nhl_since_launch={k: nhl["by_pick"].get(k) for k in
-                                  ("winner", "other:+1.5", "other:over:1.5", "total:under:6.5")},
-                nhl_profile=nhl["underdog_profile"])
+                                  ("winner", *UNDERDOG_LINES, "total:under:6.5")},
+                nhl_profile=nhl["underdog_profile"],
+                nhl_underdog_totals=nhl["underdog_totals"])
 
 
 if __name__ == "__main__":
