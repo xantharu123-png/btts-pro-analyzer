@@ -321,7 +321,10 @@ def _download(day, *, as_file=False):
 
 def _json_page(url, params, limit):
     deadline = monotonic()+10
-    reply = requests.get(url, params=params, timeout=(3, 5),
+    # Revalidate reused preview / results URLs. Never trust a successful
+    # transport in place of the provider generation and date checks in parse().
+    headers = {"Cache-Control": "no-cache"} if url == URL else {}
+    reply = requests.get(url, params=params, timeout=(3, 5), headers=headers,
                          stream=True, allow_redirects=False)
     try:
         if reply.status_code != 200:
@@ -379,11 +382,14 @@ class ScheduledNBA:
             logging.getLogger(__name__).warning("NBA-Slate archive: %s", type(exc).__name__)
             archived = ()
         bindings = _remember(self.store, (*self.previous_events, *archived))
-        # After an expired dated page use the provider's current Eastern
-        # slate for that date only. Keep the dated reservation and validator.
+        # A successful preview can be yesterday's cached download. On the
+        # actual US date switch to the current slate BEFORE it expires, not
+        # only the day after a failure. Keep the dated reservation/validator.
         eastern = self.store.clock().astimezone(ESPN_TIMEZONE).date()
         yesterday = (eastern - timedelta(days=1)).strftime("%Y%m%d")
-        current_page = self.store.request_error(PROVIDER, yesterday) in {"slate_clock_expired", "slate_stale"}
+        expired = {"slate_clock_expired", "slate_stale"}
+        current_page = (self.store.request_error(PROVIDER, eastern.strftime("%Y%m%d")) in {None, *expired}
+                        or self.store.request_error(PROVIDER, yesterday) in expired)
         slate_blocked = False
         # Replace only the fourth slot if we have an outstanding, previously
         # modelled fixture. Never request an independent per-game follow-up.
@@ -414,8 +420,11 @@ class ScheduledNBA:
             # A dated preview can still return yesterday's cached generation at the
             # next daily run. Use the documented file view in the same date slot.
             # Never retry a denial or relax generated_at, stale or identity checks.
-            refresh_date = not independent and (delta != -2 or frozen) and self.store.request_error(PROVIDER, day) in (
-                None, "slate_clock_expired", "slate_stale")
+            previous_error = self.store.request_error(PROVIDER, day) if not independent else None
+            # Never spend the frozen-result slot on an already expired file.
+            # Require a fresh ordinary page and the exact pregame binding instead.
+            refresh_date = (not independent and (delta != -2 or frozen)
+                            and (previous_error is None or (not frozen and previous_error in expired)))
             if not self.store.reserve(PROVIDER, day, ttl=timedelta(hours=12), daily_limit=4):
                 self.errors[day] = "day budget"
                 continue

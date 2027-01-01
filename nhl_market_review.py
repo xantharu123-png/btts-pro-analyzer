@@ -154,7 +154,7 @@ def capture(folder, models, now):
                     m.input_hash,
                     m.home_goals,
                     m.away_goals,
-                    m.home_win,
+                    m.home_win if m.home_win is not None else "regulation-only-v1",
                 ],
                 allow_nan=False,
             ),
@@ -306,6 +306,10 @@ def floors(folder, models, now):
 def _decode(identity, recorded, payload):
     event, start, hid, aid, home, away = json.loads(identity)
     modeled, digest, h, a, win = json.loads(payload)
+    if win == "regulation-only-v1":
+        win = None
+    elif type(win) not in (int, float) or not 0 < win < 1:
+        raise ValueError("invalid NHL winner contract")
     model = Forecast(
         event,
         utc_time(start),
@@ -321,7 +325,6 @@ def _decode(identity, recorded, payload):
     )
     if (
         not model.modeled <= utc_time(recorded) < model.start
-        or not 0 < win < 1
         or not (0 < h < 100 and 0 < a < 100)
         or _id(model) != identity
     ):
@@ -355,6 +358,8 @@ def _eligible(line, packet):
 
 def _name(line, model):
     kind, _, number = line.key.partition(":")
+    if kind in ("home", "away") and model.home_win is None:
+        return f"{kind}:{'over' if line.positive else 'under'}:{number}"
     if kind in ("home", "away", "total"):
         who = (
             "total"
@@ -379,7 +384,7 @@ def _groups(line, name):
 
 
 def _matches_profile(model, form):
-    return form in (4, 5) and 0.5 < max(model.home_win, 1 - model.home_win) < 0.6
+    return model.home_win is not None and form in (4, 5) and 0.5 < max(model.home_win, 1 - model.home_win) < 0.6
 
 
 def profile_line(model, line, form):
@@ -411,7 +416,7 @@ def _history_game(event, stamp, row):
 
 def underdog_forms(folder, models):
     """One chronological pass. Corrections only affect forecasts made after receipt."""
-    plans = sorted(models, key=lambda m: m.modeled)
+    plans = sorted((m for m in models if m.home_win is not None), key=lambda m: m.modeled)
     if not plans:
         return {}
     try:

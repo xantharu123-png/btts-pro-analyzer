@@ -565,6 +565,70 @@ def test_dated_refresh_uses_documented_file_slot_for_previous_preview(tmp_path, 
     assert ("slate_clock_expired" in owner.errors.values()) == expired
 
 
+@pytest.mark.parametrize("bad_current", [None, "date", "clock"])
+def test_successful_preview_must_not_reuse_yesterdays_file_as_live_slate(tmp_path, monkeypatch, bad_current):
+    from scanners import nba_slate as nba
+    from scanners.completed_history import CompletedHistoryStore
+
+    store = CompletedHistoryStore(tmp_path/"history.db", clock=lambda: NOW-timedelta(days=1))
+    for day in ("20261212", "20261213", "20261214", "nba.com-20261211"):
+        assert store.reserve(nba.PROVIDER, day, ttl=timedelta(hours=12), daily_limit=4)
+        store.record(nba.PROVIDER, day, [], error="HTTP 403" if day.startswith("nba.") else None)
+    store.clock = lambda: NOW
+    calls = []
+
+    def page(url, params, limit):
+        assert url == nba.URL
+        calls.append(params)
+        day = params.get("date", "20261213")
+        if day == "20261213":
+            doc = payload(day, [game()])
+            if "date" in params or bad_current == "clock":
+                doc["generated_at"] = (NOW-timedelta(days=1, minutes=3)).isoformat()
+            if bad_current == "date":
+                doc["date"] = "20261214"
+            return doc
+        return payload(day, [final()] if day == "20261212" else [])
+
+    monkeypatch.setattr(nba, "_json_page", page)
+    owner = nba.ScheduledNBA(NOW.date(), store, previous_events=[binding()])
+    events = owner.upcoming(NOW.date())
+    assert calls[0] == {"league": "nba"}
+    assert len(calls) == 4 and calls[-1]["date"] == "20261212"
+    assert [e["game_id"] for e in events] == ([] if bad_current else ["401937079"])
+    assert [r["event_id"] for r in owner.history(NOW)] == ["401937080"]
+    assert bool(list(owner.schedule_errors(NOW.date()))) == bool(bad_current)
+
+
+def test_frozen_final_does_not_repeat_expired_download_or_accept_another_id(tmp_path, monkeypatch):
+    from scanners import nba_slate as nba
+    from scanners.completed_history import CompletedHistoryStore
+
+    store = CompletedHistoryStore(tmp_path/"history.db", clock=lambda: NOW-timedelta(days=1))
+    for day, reason in (("20261212", "slate_clock_expired"), ("nba.com-20261211", "HTTP 403")):
+        assert store.reserve(nba.PROVIDER, day, ttl=timedelta(hours=12), daily_limit=4)
+        store.record(nba.PROVIDER, day, [], error=reason)
+    store.clock = lambda: NOW
+    calls = []
+
+    def page(url, params, limit):
+        assert url == nba.URL
+        calls.append(params)
+        day = params.get("date", "20261213")
+        if day == "20261212":
+            doc = payload(day, [final(), dict(final(), id="401937082")])
+            if params.get("download"):
+                doc["generated_at"] = (NOW-timedelta(days=1)).isoformat()
+            return doc
+        return payload(day, [])
+
+    monkeypatch.setattr(nba, "_json_page", page)
+    owner = nba.ScheduledNBA(NOW.date(), store, previous_events=[binding()])
+    owner.load()
+    assert len(calls) == 4 and calls[-1] == {"date": "20261212", "league": "nba"}
+    assert [r["event_id"] for r in owner.history(NOW)] == ["401937080"]
+
+
 def test_daily_nba_errors_do_not_poison_another_zurich_day(tmp_path, monkeypatch):
     from scanners import nba_slate as nba
     from scanners.completed_history import CompletedHistoryStore

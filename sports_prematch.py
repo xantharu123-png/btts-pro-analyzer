@@ -462,16 +462,32 @@ def _predict(fitted: _Fit, home: str, away: str, neutral: bool) -> Optional[tupl
         return float(expit(difference)), {"strength_difference": difference}
     if fitted.overtime_home_rate is None or neutral:
         return None
+    values = _hockey_regulation(fitted, home, away, neutral)
+    probability = values["p_home_regulation"] + values["p_draw_regulation"] * fitted.overtime_home_rate
+    return probability, {**values, "overtime_home_rate": fitted.overtime_home_rate}
+
+
+def _hockey_regulation(fitted: _Fit, home: str, away: str, neutral: bool) -> dict[str, float]:
+    """The fitted 60-minute goal law needs neither a winner nor an OT sample."""
+    h, a = fitted.teams.index(home), fitted.teams.index(away)
+    coefficients = fitted.coefficients
     t = len(fitted.teams)
     home_effect = 0.0 if neutral else coefficients[-1] / 2.0
     lambda_home = math.exp(coefficients[-2] + coefficients[h] + coefficients[t + a] + home_effect)
     lambda_away = math.exp(coefficients[-2] + coefficients[a] + coefficients[t + h] - home_effect)
     p_home_regulation = float(skellam.sf(0, lambda_home, lambda_away))
     p_draw_regulation = float(skellam.pmf(0, lambda_home, lambda_away))
-    probability = p_home_regulation + p_draw_regulation * fitted.overtime_home_rate
-    return probability, {"expected_home_goals": lambda_home, "expected_away_goals": lambda_away,
-        "p_home_regulation": p_home_regulation, "p_draw_regulation": p_draw_regulation,
-        "overtime_home_rate": fitted.overtime_home_rate}
+    return {"expected_home_goals": lambda_home, "expected_away_goals": lambda_away,
+            "p_home_regulation": p_home_regulation, "p_draw_regulation": p_draw_regulation}
+
+
+def nhl_regulation(original: OriginalPrematch) -> dict[str, float]:
+    """Project the same causal fit without changing the frozen winner ORIGINAL."""
+    target, fit = original.identity, original.fitted
+    if (not target or not fit or fit.sport != "ice_hockey" or target.provider != "nhl"
+            or target.home not in fit.teams or target.away not in fit.teams):
+        return {}
+    return _hockey_regulation(fit, target.home, target.away, target.neutral)
 
 
 def _enough_for_event(matches: tuple[_Match, ...], home: str, away: str) -> bool:

@@ -424,7 +424,7 @@ def classify_refresh_error(sport, exc):
 
 
 def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, governor=None, get=requests.get,
-                             nhl_pages=None, min_gap=REFRESH_AFTER, capture_periods=False):
+                             nhl_pages=None, min_gap=REFRESH_AFTER, capture_periods=False, nhl_regulation=()):
     """One bounded refresh in the existing worker; no new scheduler or database."""
     current = now or datetime.now(timezone.utc)
     if not api_key:
@@ -454,9 +454,13 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
         # Only the scheduled worker. Freeze all native projections before
         # opening any odds response, including events deferred by the budget.
         try:
-            from nhl_markets import models
+            from nhl_markets import models, regulation_models
             from nhl_market_review import capture, observe_packet, run_coverage
             native = models(rows, current)
+            # Attach only to existing target identities, never schedule a price
+            # request or a winner row because a 60-minute projection exists.
+            native += tuple(m for m in regulation_models(nhl_regulation, current)
+                            if ('ice_hockey', 'NHL', m.event, m.start.isoformat()) in grouped)
             if native:
                 outcomes = {m.event: 'deadline' for m in native}
                 study.update(games=len(native), recorded=capture(target.parent, native, current),
@@ -610,7 +614,16 @@ def refresh_team_sport_prices(rows, *, api_key, now=None, path=CACHE_PATH, gover
                                 from nhl_refresh import _games, _target
                                 # Recheck native IDs, status and time, not only team names.
                                 native_game = _games(nhl_pages, fetched+timedelta(microseconds=1)).get(event)
-                                source_row = next(r for r in group if r.get('source') == 'team_sport_research')
+                                if plan.home_win is None:
+                                    # Price-only identities have no winner row. Bind the exact
+                                    # model team IDs and timestamp before accepting its lines.
+                                    source_row = dict(group[0], competitor_a_id=plan.home_id,
+                                                      competitor_b_id=plan.away_id, modeled_at=plan.modeled.isoformat())
+                                    if any((r["competitor_a"], r["competitor_b"]) != (plan.home, plan.away)
+                                           for r in group):
+                                        native_game = None
+                                else:
+                                    source_row = next(r for r in group if r.get('source') == 'team_sport_research')
                                 if native_game and _target(source_row, *native_game, fetched):
                                     native_valid = True
                                     outcomes[event] = observe_packet(
