@@ -6465,7 +6465,7 @@ def _record_visible_default_leads(path, *, now=None):
         from tip_publication import record_default_lead_publication
         receipt = record_default_lead_publication(path, as_of=now)
         if receipt.get('status') in {'recorded', 'unchanged'} and not receipt.get('skipped_tips'):
-            return {'status': receipt['status']}
+            return {key: receipt[key] for key in ('status', 'price_followup') if key in receipt}
     except Exception as exc:
         logging.getLogger(__name__).warning('Default lead receipt unavailable: %s', type(exc).__name__)
         return {'status': 'unavailable'}

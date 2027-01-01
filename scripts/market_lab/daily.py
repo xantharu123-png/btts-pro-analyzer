@@ -52,24 +52,30 @@ def separate_sources(state, at):
     from handball_lines import read_line_comparison
     import nhl_market_review
     from scripts.market_followup import volleyball_summary
-    from volleyball_history import performance
+    from volleyball_history import performance, set_handicap_review
+    from handball_pilot import home_archive
 
     first, _, end, _ = receipts.window(at.isoformat())
     last = date.fromisoformat(end) - timedelta(days=1)
     path = state / "volleyball_offers.json"
     volley = {"status": "missing"}
     if path.is_file():
-        rows = performance(path, date.fromisoformat(first), last, at)
-        volley = dict(
-            first=first, through=last.isoformat(), markets=volleyball_summary(rows)
-        )
+        try:
+            rows = performance(path, date.fromisoformat(first), last, at)
+            volley = dict(first=first, through=last.isoformat(), markets=volleyball_summary(rows))
+            volley["set_handicap_prices"] = set_handicap_review(path, date.fromisoformat(first), last, at)
+        except (ValueError, TypeError, KeyError, OSError, OverflowError):
+            volley["set_handicap_prices"] = {"status": "invalid"}
+            if "markets" not in volley:
+                volley["status"] = "invalid"
     handball = read_line_comparison(directory=state, as_of=at)
     hockey = (
         nhl_market_review.report(state, at)
         if (state / nhl_market_review.DB).is_file()
         else {"status": "missing"}
     )
-    return dict(volleyball=volley, handball_season=handball, nhl=hockey)
+    return dict(volleyball=volley, handball_season=handball,
+                handball_home=home_archive(state, at), nhl=hockey)
 
 
 def encode(obj):

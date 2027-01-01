@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 import sqlite3
 
+import football_event_stats as event_stats
 import live_corner_profile as corner_profile
 import redcard_events as football
 from runtime_paths import (RUNTIME_STATE_DIR, RuntimeArtifactTrustError,
@@ -104,7 +105,7 @@ def _fixture(row):
     return (fid, a, b, competition, _stamp(kickoff), season), {a: home.get("name"), b: away.get("name")}
 
 
-def _counts(payload, fid, names):
+def _counts(payload, fid, names, *, period=False):
     """A missing value or duplicate statistic never becomes a real zero."""
     from live_football_source import _valid_child
 
@@ -135,10 +136,10 @@ def _counts(payload, fid, names):
             key = label.strip().casefold() if isinstance(label, str) else None
             if key == "total crosses":
                 key = "crosses"
-            if key in _FIELDS:
+            if key in _FIELDS or period and key in event_stats.COUNTERS:
                 # This provider explicitly uses null for zero red cards only.
                 value = field.get("value")
-                if key == "red cards" and "value" in field and value is None:
+                if not period and key == "red cards" and "value" in field and value is None:
                     value = 0
                 if key in _FIELDS[:3] and key in fields:
                     issue = "duplicate_counter"
@@ -264,20 +265,41 @@ def _same_fixture(stored, identity):
                                                   or stored["season"] == identity[5]))
 
 
-def _terminal(conn, row, identity, names, received, statistics=None, *, source, automatic=None):
+def _checkpoint(conn, row, identity, names, received, statistics=None, *, source, automatic=None):
     native_status = _mapping(row["fixture"].get("status"))
     phase = native_status.get("short")
-    if phase not in football.FINISHED_STATUSES and phase not in _CANCELLED:
+    if phase != "HT" and phase not in football.FINISHED_STATUSES and phase not in _CANCELLED:
         return False
     fid = identity[0]
     prior = conn.execute("SELECT * FROM fixtures WHERE id=?", (fid,)).fetchone()
     if prior is None or not _same_fixture(prior, identity):
         return False
     stamp = _stamp(received)
-    last = conn.execute("SELECT MAX(observed_at) FROM live_samples WHERE fixture_id=?", (fid,)).fetchone()[0]
-    if (last is None or stamp <= last or prior["result_conflict"]
+    last = conn.execute("SELECT phase,observed_at FROM live_samples WHERE fixture_id=? "
+                        "ORDER BY observed_at DESC LIMIT 1", (fid,)).fetchone()
+    if (last is None or stamp <= last["observed_at"] or prior["result_conflict"]
             or any(stamp < prior[k] for k in ("result_at", "corners_at") if prior[k] is not None)):
         return False
+
+    if phase == "HT":
+        # Only a native break after an observed first half. No new live samples,
+        # no last-minute estimates and no change to automatic selections.
+        score = football.score_pair(row.get("goals"))
+        extra = native_status.get("extra")
+        clock = football.period_clock("HT", native_status.get("elapsed"), 0 if extra is None else extra)
+        periods = row.get("score")
+        if (prior["result_at"] or last["phase"] != "1H" or score is None or clock is None
+                or received - datetime.fromisoformat(identity[4]) < timedelta(minutes=45)
+                or periods is not None and not isinstance(periods, Mapping)):
+            return False
+        half = _mapping(periods).get("halftime")
+        if half is not None and football.score_pair(half) != score:
+            return False
+        if any(_mapping(periods).get(k) not in (None, {"home": None, "away": None})
+               for k in ("fulltime", "extratime", "penalty")):
+            return False
+        counts = _counts(row.get("statistics"), fid, names, period=True)
+        return event_stats.record(conn, row, names, score, counts, stamp, source)
 
     def settle(final):
         if automatic is not None:
@@ -320,7 +342,8 @@ def _terminal(conn, row, identity, names, received, statistics=None, *, source, 
         changed = False
     settle(final)
     payload = row.get("statistics") if statistics is None else statistics
-    corners = tuple(_count(x, "corner kicks") for x in _counts(payload, fid, names))
+    counts = _counts(payload, fid, names, period=True)
+    corners = tuple(_count(x, "corner kicks") for x in counts)
     if None not in corners and not prior["corner_conflict"]:
         if prior["corners_at"] is None:
             conn.execute("""UPDATE fixtures SET corners_at=?,final_home_corners=?,final_away_corners=?,
@@ -329,7 +352,7 @@ def _terminal(conn, row, identity, names, received, statistics=None, *, source, 
         elif corners != (prior["final_home_corners"], prior["final_away_corners"]):
             conn.execute("UPDATE fixtures SET corner_conflict=1,corner_conflict_at=? WHERE id=?", (stamp, fid))
             changed = True
-    return changed
+    return event_stats.record(conn, row, names, final, counts, stamp, source) or changed
 
 
 def _ingest(rows, received_at, db_path, *, only_terminal=False, statistics=None, automatic_clock=None, report=None):
@@ -348,7 +371,7 @@ def _ingest(rows, received_at, db_path, *, only_terminal=False, statistics=None,
         phase = _mapping(row["fixture"].get("status")).get("short")
         if not isinstance(phase, str):
             continue
-        if phase in football.FINISHED_STATUSES or phase in _CANCELLED:
+        if phase in football.FINISHED_STATUSES or phase in _CANCELLED or (not only_terminal and phase == "HT"):
             prepared.append((row, identity, names, None))
         elif not only_terminal and (sample := _sample(row, identity, names, received)) is not None:
             prepared.append((row, identity, names, sample))
@@ -381,8 +404,8 @@ def _ingest(rows, received_at, db_path, *, only_terminal=False, statistics=None,
             written = 0
             for row, identity, names, sample in prepared:
                 if sample is None:
-                    written += _terminal(conn, row, identity, names, received, statistics, source=source,
-                                         automatic=counts if active else None)
+                    written += _checkpoint(conn, row, identity, names, received, statistics, source=source,
+                                           automatic=counts if active else None)
                 elif _store_sample(conn, identity, sample, received):
                     written += 1
                     if automatic_clock is not None and sample[-2]:

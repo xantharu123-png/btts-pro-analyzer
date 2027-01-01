@@ -406,6 +406,53 @@ def run_pilot(client, *, path=None, clock=_utcnow, league=None, started=None):
     return _report(data)
 
 
+def home_archive(directory, as_of):
+    """Only model receipts reconciled with the same league's verified final."""
+    from handball_market_review import home_win_review
+
+    leagues, all_rows = {}, []
+    season = _season(as_of)
+    for league in HANDBALL_LEAGUES:
+        path = _path(as_of, league.code, directory)
+        if not path.is_file():
+            leagues[league.code] = {"status": "missing"}
+            continue
+        try:
+            data = _load(path)
+            archive = parse_season_results(data.get("study_input"), as_of=as_of, season=season,
+                                           league_clock=league.clock)
+            if archive is None:
+                leagues[league.code] = {"status": "no_verified_archive"}
+                continue
+            # A matchless day has no publication id. The archived fixtures
+            # still carry the league id; never infer it from the game id.
+            ids = {row["fixture"][0] for row in data["forecasts"].values()}
+            if league.pinned_id is not None:
+                ids.add(league.pinned_id)
+            for panel in ("publication", "model_publication"):
+                p = data.get(panel, {})
+                if not isinstance(p, dict) or p.get("league_code", league.code) != league.code:
+                    ids.add(None)
+                elif p.get("league_id") is not None:
+                    ids.add(p["league_id"] if type(p["league_id"]) is int else None)
+            if len(ids) != 1 or None in ids:
+                leagues[league.code] = {"status": "unknown_league"}
+                continue
+            league_id = next(iter(ids))
+            rows = []
+            for _, start, key, home, away, x, y in archive[1]:
+                row = data["forecasts"].get(str(key))
+                result = "home" if x > y else "away" if x < y else "draw"
+                if (row and row.get("result") == result
+                        and row["fixture"][:4] == [league_id, season, home, away]
+                        and _aware_clock(row["fixture"][4]) == start):
+                    rows.append(row)
+            leagues[league.code] = dict(status="ok", **home_win_review(rows, as_of))
+            all_rows.extend(rows)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            leagues[league.code] = {"status": "invalid"}
+    return dict(season=season, leagues=leagues, overall=home_win_review(all_rows, as_of))
+
 def read_europe_report(*, directory=None, now=None):
     """Read independent league evidence without API requests or file writes."""
     now = _utcnow() if now is None else now

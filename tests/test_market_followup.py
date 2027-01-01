@@ -36,6 +36,19 @@ def test_duplicate_receipts_are_not_hits():
         report.football_comparison([], [choice, choice])
 
 
+def test_aggregate_prices_by_number_of_bets_not_by_window():
+    def period(size, wins, net):
+        values = {"provider": {"priced": size, "won": wins, "profit": net},
+                  "retrieval_only": {"priced": 0, "won": 0, "profit": None}}
+        return dict(status="ok", opening_reasons={"fresh": size}, opening_by_clock=values, later_by_clock=values)
+
+    a = report.price_summary([period(4, 4, 1.5), period(1, 0, -1.)])
+    assert a["opening_reasons"] == {"fresh": 5}
+    assert a["opening_by_clock"]["provider"]["roi"] == pytest.approx(.1)
+    assert a["later_by_clock"]["provider"]["won"] == 4
+    assert a["later_by_clock"]["retrieval_only"]["roi"] is None
+    assert report.price_summary([period(4, 4, 1.5), {"status": "unavailable"}]) == {"status": "unavailable"}
+
 def test_periods_and_offered_vs_shown_are_separate():
     first = date(2026, 11, 28)
     last = first + timedelta(days=29)

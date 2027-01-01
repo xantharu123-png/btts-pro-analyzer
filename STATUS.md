@@ -4,23 +4,22 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 01.01.2027 – codex/nhl-teamtore-20270101 · NHL-Außenseiter
+## Stand: 01.01.2027 – Marktbelege · codex/market-evidence-20270101
 
-Der Wettfinder hebt neben +1,5 Handicap und Über 1,5 auch Über 2,5 eigene
-Tore in 60 Minuten hervor. Gleiche Formregel, je Linie eigene Modellrichtung
-und Preisgrenze. Keine Änderung an Haupttipps, Kombis oder Modellwerten.
-Der reguläre Bericht vergleicht beide Teamtorlinien ab Spielbeginn 01.01.
-17:00 Zürich. Erstes Angebot je Linie, gemeinsames Paket und gemeinsamer
-Buchmacher für den Direktvergleich. Kein neuer Abruf oder Timer.
+[Analyse und Prüfanleitung](docs/audits/2027-01-01-marktbelege.md). Der Katalog bleibt preisblind:
+Die erste Veröffentlichung bleibt unverändert. Der reguläre Preisworker erfasst spätere
+Angebote separat für dasselbe Modell. Anbieter- und Abrufzeit sind getrennt. Die Forschung
+vergleicht zusätzlich den ausführbaren Punkt im ersten Paket mit der alten Kontrollreihe.
+Ergänzt: Handball-Heimsiege je Liga und Monat, Volleyball-Satzhandicaps mit echten Preisen
+beim ersten Angebot sowie bestätigte Pausen- und Endstatistiken aus vorhandenen Fußball-Daten.
+NHL-Rückrechnung: kein stabiles Plus des Außenseiterprofils. Keine Modelländerung.
 
-Der nächste reguläre Abrechnungslauf mit bestätigten Endständen liefert die
-ersten Fälle in `nhl_lines_review.underdog_totals`. Getrennt prüfen:
-Modelltreffer, Rendite ab 1,20, Direktvergleich. Der [Prüfbericht](docs/audits/2027-01-01-nhl-teamtore.md)
-trennt die historische Gegenprobe vom neuen Vergleich.
-
-Lokal: 19.783 bestanden, 99 übersprungen (alle 19.882 Test-IDs aus
-616 Dateien abgeglichen). Zusätzlich 602 Tests unter der Produktionsregel
-`floor` bestanden. Ruff und Diff-Prüfung grün.
+Letzte verifizierte Produktion vor dieser Freigabe: PR #262, GitHub und VPS `34eae4c`.
+[Vorheriger NHL-Bericht](docs/audits/2027-01-01-nhl-teamtore.md). Lokaler Audit:
+[Marktbilanz](C:/Projekt/BetBoy/output/marktbilanz-20270101/BetBoy-Marktbilanz.html)
+mit 1.664 Titeln, 42.338 Auswahlen, 509 Titeln mit direktem Zeitvergleich.
+Nach Freigabe zuerst reguläre Preisprotokolle, dann neue Ergebnisse und getrennte
+Preisabdeckung prüfen. Keine rückwirkende Auffüllung, kein Extra-Scan, kein Backup.
 
 ### Vorherige Veröffentlichung · codex/nhl-neutral-20270101 · NHL und NBA
 

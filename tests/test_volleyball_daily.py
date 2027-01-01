@@ -466,6 +466,158 @@ def price(*books):
             "league": game["league"], "update": NOW.isoformat(), "bookmakers": list(books)}
 
 
+def test_set_price_first_packet_real_book_render_and_settlement_cutoffs(provider):
+    from volleyball_daily import publish, read_volleyball
+    import volleyball_history as history
+    from volleyball_model import parse_game
+    from wettfinder_surface import build_volleyball_cards
+
+    schedule(provider)
+    path = provider.path.with_name("volleyball_offers.json")
+    # Median 1.30 allows the line; lowest eligible book 5 actually offered 1.20.
+    provider.responses["odds", 97, 2026] = [price(
+        offer(8, "Home -2.5", "3.40"), offer(1, "Home -2.5", "1.10"),
+        offer(6, "Home -2.5", "1.40"), offer(5, "Home -2.5", "1.20"),
+        offer(2, "Home +2.5", "5.00"), offer(3, "Away -2.5", "5.00"))]
+    first = publish(provider.client(), path=provider.path, history_path=path)
+    assert [c for c in provider.calls if c[0] == "odds"] == [("odds", 97, 2026)]
+    card, = read_volleyball(path=provider.path, now=NOW)
+    lead = build_volleyball_cards(card, now=NOW)[0]
+    assert lead.key.endswith("set_handicap:home:-2.5")
+    assert first["set_handicap_prices"]["offered"]["quoted"] == 1
+    assert first["set_handicap_prices"]["offered"]["priced"] == 0
+    assert first["set_handicap_prices"]["shown"]["open"] == 0
+    history.mark_rendered([lead], NOW + timedelta(minutes=10), path=path)
+    provider.responses["odds", 97, 2026] = [price(offer(1, "Home -2.5", "2.50"))]
+    publish(provider.client(), path=provider.path, history_path=path)
+    final = NOW + timedelta(days=1)
+    history.capture(path, [], [parse_game(fixture(9710, START, finished=True))], final)
+    before = history.set_handicap_review(path, NOW.date(), NOW.date(), START)
+    assert before["shown"]["open"] == 1 and before["shown"]["roi"] is None
+    report = history.set_handicap_review(path, NOW.date(), NOW.date(), final)
+    assert report["shown"] == report["offered"]
+    summary = report["shown"]["by_line"]["home:-2.5"]
+    assert summary["n"] == summary["hits"] == summary["priced"] == summary["priced_hits"] == 1
+    assert summary["net"] == summary["roi"] == .20
+    assert summary["priced_hit_wilson95"] == [pytest.approx(.206549, abs=.000001), 1.]
+    assert report["as_of"] == final.isoformat()
+    assert report["source"] == "api-sports-volleyball"
+
+
+def test_set_price_away_loss_from_native_league_id(provider):
+    from volleyball_daily import publish
+    import volleyball_history as history
+    from volleyball_model import parse_game
+
+    games = schedule(provider)
+    games[-1] = fixture(9710, START, home=2, away=1)
+    row = price(offer(5, "Away -1.5", "2.30"))
+    row["game_id"] = row.pop("game")["id"]
+    provider.responses["odds", 97, 2026] = [row]
+    path = provider.path.with_name("volleyball_offers.json")
+    publish(provider.client(), path=provider.path, history_path=path)
+    final = NOW + timedelta(days=1)
+    result = parse_game(fixture(9710, START, home=2, away=1, finished=True))
+    history.capture(path, [], [result], final)
+    report = history.set_handicap_review(path, NOW.date(), NOW.date(), final)
+    loss = report["offered"]["by_line"]["away:-1.5"]
+    assert loss["priced"] == 1 and loss["priced_hits"] == 0
+    assert loss["net"] == loss["roi"] == -1
+    assert report["shown"]["n"] == 0 and report["shown"]["roi"] is None
+
+
+@pytest.mark.parametrize("fault", [
+    "missing", "other_game", "wrong_side", "wrong_sign", "wrong_line", "points", "unsigned",
+    "duplicate_book", "duplicate_offer", "invalid", "stale", "future", "partial_identity",
+])
+def test_set_price_never_substitutes_unrelated_or_unusable_offer(provider, fault):
+    from volleyball_daily import publish
+    import volleyball_history as history
+    from volleyball_model import parse_game
+
+    schedule(provider)
+    row = price(offer(1, "Home -2.5", "1.60"))
+    book = row["bookmakers"][0]
+    bet = book["bets"][0]
+    if fault == "missing":
+        row["bookmakers"] = []
+    elif fault == "other_game":
+        row["game"]["id"] = 123456
+    elif fault in {"wrong_side", "wrong_sign", "wrong_line", "unsigned"}:
+        bet["values"][0]["value"] = dict(wrong_side="Away -2.5", wrong_sign="Home +2.5",
+                                         wrong_line="Home -1.5", unsigned="Home 2.5")[fault]
+    elif fault == "points":
+        bet["name"] = "Point Handicap"
+    elif fault == "duplicate_book":
+        row["bookmakers"].append(book)
+    elif fault == "duplicate_offer":
+        bet["values"].append({"value": "Home -2.5", "odd": "1.60"})
+    elif fault == "invalid":
+        bet["values"][0]["odd"] = "NaN"
+    elif fault == "stale":
+        row["update"] = (NOW - timedelta(hours=24, seconds=1)).isoformat()
+    elif fault == "future":
+        row["update"] = (NOW + timedelta(seconds=1)).isoformat()
+    else:
+        del row["game"]["teams"]
+    provider.responses["odds", 97, 2026] = [row]
+    path = provider.path.with_name("volleyball_offers.json")
+    publish(provider.client(), path=provider.path, history_path=path)
+    final = NOW + timedelta(days=1)
+    history.capture(path, [], [parse_game(fixture(9710, START, finished=True))], final)
+    stats = history.set_handicap_review(path, NOW.date(), NOW.date(), final)["offered"]
+    assert stats["hits"] == stats["n"] == stats["missing"] == 1
+    assert stats["priced"] == 0 and stats["roi"] is None and stats["net"] is None
+    assert stats["priced_hit_wilson95"] is None
+
+
+def test_v1_model_only_receipt_does_not_acquire_price_from_later_run(provider):
+    from volleyball_daily import publish
+    import volleyball_history as history
+
+    schedule(provider)
+    path = provider.path.with_name("volleyball_offers.json")
+    _, cards = run(provider)
+    history.capture(path, cards, [], NOW)
+    original = path.read_bytes()
+    provider.responses["odds", 97, 2026] = [price(offer(1, "Home -2.5", "1.45"))]
+    report = publish(provider.client(), path=provider.path, history_path=path)
+    assert report["set_handicap_prices"]["offered"]["missing"] == 1
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("fault", ["wrong_revision", "changed_price", "unknown_schema", "damaged_archive"])
+def test_set_price_corrupt_evidence_keeps_model_only_settlement(provider, fault):
+    from volleyball_daily import publish
+    import volleyball_history as history
+    from volleyball_model import parse_game
+
+    schedule(provider)
+    path = provider.path.with_name("volleyball_offers.json")
+    provider.responses["odds", 97, 2026] = [price(offer(5, "Home -2.5", "1.45"))]
+    publish(provider.client(), path=provider.path, history_path=path)
+    evidence = path.with_suffix(".set_prices.json")
+    packet = json.loads(evidence.read_bytes())
+    if fault == "wrong_revision":
+        model = json.loads(path.read_bytes())
+        model["rows"]["9710"]["market"] = ["set_handicap", "home", -1.5]
+        path.write_text(json.dumps(model), encoding="utf-8")
+    elif fault == "changed_price":
+        packet["rows"]["9710"]["record"]["books"] = [[5, "9.99"]]
+        evidence.write_text(json.dumps(packet), encoding="utf-8")
+    elif fault == "unknown_schema":
+        evidence.write_text(json.dumps(dict(packet, schema="future")), encoding="utf-8")
+    else:
+        evidence.write_text("{", encoding="utf-8")
+    final = NOW + timedelta(days=1)
+    history.capture(path, [], [parse_game(fixture(9710, START, finished=True))], final)
+    stats = history.set_handicap_review(path, NOW.date(), NOW.date(), final)["offered"]
+    reason = "archive_unavailable" if fault in {"unknown_schema", "damaged_archive"} else "invalid_receipt"
+    assert stats["coverage"] == {reason: 1}
+    assert stats["hits"] == stats["missing"] == 1
+    assert stats["priced"] == 0 and stats["roi"] is None
+
+
 def test_floor(provider):
     schedule(provider)
     provider.responses["odds", 97, 2026] = [price(

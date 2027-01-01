@@ -65,6 +65,88 @@ def report(paths, **kwargs):
         through_day="2030-01-01", as_of=AS_OF, **kwargs)
 
 
+def test_scheduled_reprice_does_not_rewrite_opening_or_shop_later_prices(paths, monkeypatch):
+    from wettfinder_reprice import capture
+
+    item = row()
+    freeze(paths[1], item)
+    publish(paths[0], item, surface="wettfinder_default_inventory")
+    for hours, odds in ((1, 1.30), (2, 2.50)):
+        tick = NOW + timedelta(hours=hours)
+        monkeypatch.setattr(history, "_now", lambda: tick)
+        prices = dict(item, reference_quote=quote(item, odds, tick))
+        info = capture([prices], tick, paths[0], paths[1])
+        assert info["stored"] == 1
+    settle(paths[1], monkeypatch, actual_start=START)
+    result = report(paths, surface="wettfinder_default_inventory")
+    s, = result["selections"]
+    assert s["quote_status"] == "missing" and s["entry_odds"] is None
+    assert result["publication_count"] == 1
+    assert s["later_fresh_odds"] == 1.30
+    assert result["price_followup"]["additional_priced"] == 1
+    assert result["price_followup"]["profit"] == pytest.approx(.30)
+    from wettfinder_reprice import first_offers
+    assert not first_offers(paths[0], NOW, NOW+timedelta(minutes=30))
+    from scripts.market_lab.receipts import read_archive
+    dates = ("2029-12-01", "2029-12-20", "2030-01-02", AS_OF.isoformat())
+    research = read_archive(paths[1], dates)
+    assert research["settled"] == 1 and research["priced"] == 0
+    assert research["price_audit"]["later"]["net"] == pytest.approx(.30)
+    assert research["price_audit"]["later_retrieval_only"]["priced"] == 0
+
+
+def test_price_refresh_requires_unmodified_model_and_exact_fresh_offer(paths, monkeypatch):
+    from wettfinder_reprice import capture
+
+    item = row()
+    freeze(paths[1], item)
+    tick = NOW+timedelta(hours=1)
+    monkeypatch.setattr(history, "_now", lambda: tick)
+    raw = quote(item, 1.4, tick)
+    for changes in [
+        dict(reference_quote=raw, probability=.51),
+        dict(reference_quote=raw, model_version="other"),
+        dict(reference_quote=raw, fixture_id=99),
+        dict(reference_quote=quote(item, 1.19, tick)),
+        dict(reference_quote=quote(item, 1.4, NOW)),
+        dict(reference_quote=quote(item, 1.4, tick+timedelta(minutes=1))),
+    ]:
+        assert capture([dict(item, **changes)], tick, paths[0], paths[1])["stored"] == 0
+
+
+def test_publication_counts_stale_source_separately_from_stale_fetch(paths, monkeypatch):
+    item = row()
+    freeze(paths[1], item)
+    raw = quote(item, 1.6, NOW-timedelta(hours=2))
+    raw["fetched_at"] = NOW.isoformat()
+    publish(paths[0], dict(item, reference_quote=raw), surface="wettfinder_default_inventory")
+    settle(paths[1], monkeypatch)
+    result = report(paths, surface="wettfinder_default_inventory")
+    assert result["price_followup"]["opening_reasons"] == {"stale_source": 1}
+    assert result["price_followup"]["roi"] is None
+
+@pytest.mark.parametrize(("sport", "basis"), [
+    ("ice_hockey", "retrieval_only"), ("basketball", "retrieval_only"),
+    ("football", "provider"), ("tennis", "provider"),
+])
+def test_new_observation_panel_separates_retrieval_from_source_clock(paths, sport, basis, monkeypatch):
+    import wettfinder_reprice as rp
+
+    tick = NOW + timedelta(hours=1)
+    old = dict(sport=sport, starts_at=START.isoformat(), quote={})
+    other = dict(old, quote={"fetched_at": tick.isoformat()})
+    monkeypatch.setattr(rp, "first_offers", lambda *_: {"later": (other, tick, 1.7)})
+    base = dict(causal=True, outcome="WIN", first_observed_at=NOW.isoformat(),
+                effective_start=START.isoformat(), sport=sport)
+    rows = [dict(base, forecast_id="open", quote_status="fresh", entry_odds=1.25),
+            dict(base, forecast_id="later", quote_status="missing", entry_odds=None)]
+    panel = rp.followup(paths[0], {s: (None, old) for s in ("open", "later")}, rows, NOW, AS_OF)
+    assert panel["opening_by_clock"][basis]["priced"] == 1
+    assert panel["later_by_clock"][basis]["profit"] == pytest.approx(.70)
+    assert rows[1]["later_clock"] == basis
+    assert panel["additional_priced"] == int(basis == "provider")
+    assert (panel["roi"] is None) == (basis == "retrieval_only")
+
 def test_no_history_never_falls_back_to_internal_forecast_pool(paths):
     freeze(paths[1], row())
     result = report(paths)

@@ -290,11 +290,11 @@ def results(db, models, cut, diag):
     return resolved
 
 
-def offers(db, models, cut, diag):
+def offers(db, models, cut, diag, *, marked=False):
     """Freeze the first raw book before reading its eligibility, never retry by price."""
     accepted = {}
     seen = {}
-    query = """SELECT rowid,forecast_id,bookmaker_id,fetched_at FROM forecast_quotes
+    query = """SELECT rowid,forecast_id,bookmaker_id,fetched_at,executable FROM forecast_quotes
                WHERE kind='entry' AND fetched_at<=?"""
     bad = set()
     for r in db.execute(query, (cut.isoformat(),)):
@@ -302,7 +302,10 @@ def offers(db, models, cut, diag):
         if i not in models:
             continue
         try:
-            identity = clock(r["fetched_at"]), r["bookmaker_id"]
+            # Parallel panel only: require one contemporaneously marked point
+            # in the first packet. Never search for a better/later offer.
+            key = (0 if r["executable"] == 1 else 1) if marked else r["bookmaker_id"]
+            identity = clock(r["fetched_at"]), key
         except (ValueError, TypeError, OverflowError):
             bad.add(i)
             continue
@@ -341,6 +344,7 @@ def offers(db, models, cut, diag):
                 < clock(m["starts_at"])
                 and source <= fetch
                 and capture - source <= timedelta(minutes=45)
+                and (not marked or capture - fetch <= timedelta(minutes=35))
             ):
                 diag["clock_rejected"] += 1
                 continue
@@ -499,7 +503,54 @@ def measure(db, since, divide, until, as_of):
     return _summaries(_sample(db, since, divide, until, as_of))
 
 
-def _sample(db, since, divide, until, as_of):
+def _price_summary(models, results, prices):
+    """Independent flat-unit returns; neither first-publication nor CLV data."""
+    def counts(bets):
+        n = len(bets)
+        net = math.fsum(odd * hit - 1 for hit, odd in bets)
+        return dict(priced=n, wins=sum(hit for hit, _ in bets),
+                    net=round(net, 6) if n else None,
+                    roi=round(net / n, 6) if n else None)
+
+    all_bets, grouped = [], defaultdict(lambda: defaultdict(list))
+    for key in prices.keys() & results.keys():
+        m = models[key]
+        bet = (results[key][0], prices[key])
+        grouped[m["sport"]][m["market_key"]].append(bet)
+        all_bets.append(bet)
+    return dict(**counts(all_bets), by_sport={
+        s: {m: counts(bets) for m, bets in sorted(groups.items())}
+        for s, groups in sorted(grouped.items())
+    })
+
+
+def _later_prices(db, models, resolved, marked, later):
+    from tip_publication import _matching_forecast_id
+
+    qualified = {}
+    for fid, (tip, captured, odds) in later.items():
+        if fid in marked or fid not in resolved:
+            continue
+        m = models[fid]
+        if not (clock(m["recorded_at"]) < clock(tip["quote"]["fetched_at"])
+                <= captured < clock(m["starts_at"])):
+            continue
+        if _matching_forecast_id(db, tip, captured) == fid:
+            qualified[fid] = odds
+    return qualified
+
+
+def _price_panels(models, resolved, prices, label):
+    from wettfinder_reprice import price_clock
+
+    groups = {"provider": {}, "retrieval_only": {}}
+    for fid, price in prices.items():
+        groups[price_clock(models[fid]["sport"])][fid] = price
+    return {label: _price_summary(models, resolved, groups["provider"]),
+            label + "_retrieval_only": _price_summary(models, resolved, groups["retrieval_only"])}
+
+
+def _sample(db, since, divide, until, as_of, *, later=None):
     start, split, stop = (
         datetime.fromisoformat(date.fromisoformat(t).isoformat()).replace(tzinfo=ZH)
         for t in (since, divide, until)
@@ -512,6 +563,12 @@ def _sample(db, since, divide, until, as_of):
     models = earliest(db, start, stop, cut, diag)
     resolved = results(db, models, cut, diag)
     prices = offers(db, models, cut, diag)
+    reasons = Counter()
+    marked = offers(db, models, cut, reasons, marked=True)
+    audit = dict(_price_panels(models, resolved, marked, "marked"), exclusions=dict(reasons))
+    if later is not None:
+        qualified = _later_prices(db, models, resolved, marked, later)
+        audit.update(_price_panels(models, resolved, qualified, "later"))
     groups = defaultdict(list)
     for i, m in models.items():
         if i not in resolved:
@@ -539,11 +596,12 @@ def _sample(db, since, divide, until, as_of):
         len(models),
         len(resolved),
         len(prices.keys() & resolved.keys()),
+        audit,
     )
 
 
 def _summaries(sample):
-    dates, split, diag, groups, model_count, settled, priced = sample
+    dates, split, diag, groups, model_count, settled, priced, audit = sample
     markets = [
         dict(sport=s, market=k, version=v, policy=b, **summarize(g, split))
         for (s, k, v, b), g in sorted(groups.items())
@@ -563,6 +621,7 @@ def _summaries(sample):
         window=dates,
         floor=FLOOR,
         diagnostics=dict(diag),
+        price_audit=audit,
         overall=summarize(
             [r for group in groups.values() for r in group], split, compare=False
         ),
@@ -587,13 +646,22 @@ def window(cutoff):
 
 
 def read_archive(path, dates):
+    from wettfinder_reprice import first_offers
+    start = datetime.fromisoformat(dates[0]).replace(tzinfo=ZH)
+    try:
+        later = first_offers(path, start - timedelta(days=3), clock(dates[-1]))
+    except (OSError, sqlite3.Error, TypeError, ValueError, KeyError, OverflowError):
+        later = None
     with closing(
         sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
     ) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        sample = _sample(db, *dates)
+        sample = _sample(db, *dates, later=later)
+    if later is None:
+        sample[-1]["later"] = {"status": "unavailable"}
+        sample[-1]["later_retrieval_only"] = {"status": "unavailable"}
     return _summaries(sample)
 
 
