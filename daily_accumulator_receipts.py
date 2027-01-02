@@ -152,7 +152,7 @@ def _receipt(slip, sources, *, day, policy, arm, decision, captured):
                 reference_probability=baseline, legs=kept, **calibration)
 
 
-def capture_day(path, *, day, as_of, pool, select, policy=DEFAULT_POLICY, arm=DEFAULT_ARM):
+def capture_day(path, *, day, as_of, pool, select, policy=DEFAULT_POLICY, arm=DEFAULT_ARM, on_insert=None):
     """Atomically fill empty sizes. Input pool must carry previously bound forecast IDs.
 
     Selection sees all existing sizes under the write lock, so two publishers cannot
@@ -202,6 +202,8 @@ def capture_day(path, *, day, as_of, pool, select, policy=DEFAULT_POLICY, arm=DE
                 continue
             conn.execute("INSERT INTO daily_accumulator_receipts VALUES(?,?,?,?,?,?)",
                          (day, policy, arm, original["size"], captured.isoformat(), encoded))
+            if on_insert is not None:
+                on_insert(conn, day, encoded)
             taken.add(original["size"])
             if original["size"] == 3:
                 short = original

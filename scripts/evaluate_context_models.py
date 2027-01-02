@@ -17,7 +17,6 @@ if __package__ in (None, ""):
 
 from context_models.contracts import ContextContractError, require_digest
 from context_models.dataset import _reader
-from context_models.evaluator import evaluate_experiment
 from model_artifacts import canonical_bytes
 from runtime_paths import RUNTIME_STATE_DIR, _assert_no_symlink_components, atomic_write_bytes
 
@@ -46,6 +45,9 @@ def main(argv=None):
                 raise ContextContractError("offline research database exceeds 10000-case invocation bound")
         if output_dir.exists() and not output_dir.is_dir():
             raise ContextContractError("explicit report directory is not a directory")
+        # Defer NumPy/SciPy until there is a valid offline dataset to evaluate.
+        from context_models.evaluator import evaluate_experiment
+
         result = evaluate_experiment(model_db, args.experiment, evaluated_at=datetime.now(timezone.utc))
         target = output_dir/(result["digest"]+".json")
         raw = canonical_bytes(result)+b"\n"

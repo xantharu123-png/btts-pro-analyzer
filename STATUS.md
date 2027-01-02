@@ -4,7 +4,31 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 02.01.2027 – Quotenabrufe und NHL-Nachtfenster
+## Stand: 02.01.2027 – Kettenvergleich lokal geprüft
+
+Arbeitskopie `C:/Projekt/BetBoy/betboy-app/.worktrees/kettenvergleich-20270102`,
+Branch `codex/kettenvergleich-20270102` ab `fdf0705` (#264). Nur Simulation:
+erste gemeinsame vier Erst-Haupttipps mit echten frischen Buchmacherpreisen
+ab 1,20 im regulären Tages-/Quotenlauf. Top 3 nach Anpfiff gegen dieselben
+Einzelwetten, alle vier in Modellreihenfolge gegen Einzel und Viererkombi.
+Netto, Rendite, negative Serien und Totalverluste nur auf vollständig
+geklärten gemeinsamen Tagen. Belege separat in `chain_trial.db`, keine
+Rückfüllung. [Messvertrag und Betrieb](docs/audits/2027-01-02-kettenvergleich.md).
+
+Lokal: je 428 gezielte Tests unter gate und floor, Ruff, Diffcheck und 1.920
+Auszahlungsvergleiche mit einer separaten Saldenrechnung bestanden. Vollsuite
+auf `7f08791` + Nachtests inklusive CLI-Korrektur `823a97a`:
+19.867 bestanden, 115 Untertests bestanden, 99 übersprungen, keine ungeklärten Fehler. Lokale Prüfberichte:
+`C:/Projekt/BetBoy/output/kettenvergleich-20270102`. Die ursprünglichen
+Fehlerberichte bleiben getrennt erhalten. Zeitgrenzen unverändert.
+
+Freigabe: nach grüner PR-CI den geprüften Stand per Fast-Forward auf dem VPS
+ausrollen, nur die App neu starten. Nach dem ersten geeigneten regulären
+Lauf `lead_receipt.chain_trial` und `python -B -m chain_trial` lesen.
+Keine Rückfüllung, kein Extrascan oder Backup. Laufzeit des Berichts mit
+wachsender Zahl von Vergleichstagen beobachten.
+
+### Vorherige Veröffentlichung · 02.01.2027 – Quotenabrufe und NHL-Nachtfenster (#264)
 
 Branch `codex/regular-price-clock-20270102`, Basis `dd2490d` (#263).
 Die reguläre Preisauffrischung liest fällige Pakete auch für abgelaufene
@@ -16,7 +40,7 @@ kein Rückfüllen alter Preise und keine Änderung der Modellrechnung.
 
 Prüfung: unter beiden Preisregeln je 1.024 identische Tests und 26 Untertests
 grün. Details und Grenzen: [Quotentakt](docs/audits/2027-01-02-quotentakt.md).
-Offen für den Betrieb: nach Freigabe im nächsten regulären Lauf mit
+Offen für den Betrieb: im nächsten regulären Lauf mit
 Preisüberschneidung `shared_markets` und `shared_quotes` prüfen; nachts
 `lead_receipt.status` und `price_followup` mit den vorhandenen Belegen
 abgleichen. Keine Anbieterabfrage dazu auslösen.

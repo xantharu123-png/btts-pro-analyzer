@@ -20,6 +20,14 @@ def test_cli_exposes_only_the_one_source_resolved_interface():
     assert "--model-db" in result.stdout and "--experiment" in result.stdout
 
 
+def test_help_works_without_scientific_packages():
+    # Help must not initialise the numerical evaluator before argument parsing.
+    result = subprocess.run([sys.executable, "-B", "-S", "scripts/evaluate_context_models.py", "--help"],
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert "--model-db" in result.stdout and "--experiment" in result.stdout
+
+
 def test_cli_rejects_free_loss_files_and_force_flags(tmp_path):
     result = _run("--model-db", str(tmp_path/"absent.db"), "--experiment", "0"*64,
                   "--output-dir", str(tmp_path/"report"), "--force")
