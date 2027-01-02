@@ -5307,8 +5307,10 @@ def _render_editorial_rail(choices, tennis_cards, *, daily3_allowed, target_labe
             st.session_state['wettfinder_automatic_sport_v2'] = 'Tennis'
         st.button('Tennis-Auswahlen', key='editorial_tennis_open', on_click=_open_tennis, use_container_width=True)
     if daily3_allowed:
+        from chain_surface import render_chain_groups
         from daily_accumulator_surface import render_daily_accumulators
-        return render_daily_accumulators(st, as_of=as_of)
+        deadlines = (render_daily_accumulators(st, as_of=as_of), render_chain_groups(st, as_of=as_of))
+        return min((value for value in deadlines if value is not None), default=None)
 
 
 def _render_selected_finder(

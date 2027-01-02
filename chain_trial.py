@@ -17,6 +17,7 @@ DB_NAME = "chain_trial.db"
 POLICY = ledger.CHAIN_POLICY
 ARM = ledger.CHAIN_ARM
 ZURICH = ZoneInfo("Europe/Zurich")
+MAX_GROUPS = 4
 
 STRATEGIES = ("chain3_kickoff", "singles3", "chain4_model", "singles4", "accumulator4")
 ONE = Decimal(1)
@@ -173,36 +174,126 @@ def _seal(db, day, payload):
     db.execute("INSERT INTO chain_policy_seals VALUES(?,?,?)", (day, POLICY, sha256(payload.encode()).digest()))
 
 
-def _originals(path, cutoff):
+def _checked(payload, day, stamp, cutoff):
     from daily_accumulator_performance import _original
 
-    originals, rejected = [], 0
+    slip = json.loads(payload)
+    decision, captured = _original(slip, date.fromisoformat(day), cutoff, policy=POLICY, arm=ARM)
+    legs = slip["legs"]
+    if (stamp != slip["captured_at"] or len(legs) != 4 or not _independent(legs)
+            or decision.astimezone(ZURICH).date() != captured.astimezone(ZURICH).date()
+            or ledger._receipt(slip, ledger._source_index(legs), day=day, policy=POLICY,
+                               arm=ARM, decision=decision, captured=captured) != slip):
+        raise ValueError("invalid group receipt")
+    return slip, decision, captured
+
+
+def _digest(day, slot, payload):
+    return sha256(f"{POLICY}:{day}:{slot}:{payload}".encode()).digest()
+
+
+def _read_groups(db, cutoff, *, day=None):
+    """One snapshot. Only a contiguous, validated prefix of each day's groups counts."""
+    rows, rejected = [], 0
+    extra = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chain_additional_groups'").fetchone()
+    sql = ("SELECT day,size,captured_at,payload_json FROM daily_accumulator_receipts "
+           "WHERE policy=? AND arm=? AND captured_at<=?")
+    args = (POLICY, ARM, cutoff.isoformat())
+    if day is not None:
+        sql += " AND day=?"
+        args += (day.isoformat(),)
+    for key, size, stamp, payload in db.execute(sql + " ORDER BY day", args):
+        try:
+            seal = db.execute("SELECT digest FROM chain_policy_seals WHERE day=? AND policy=?",
+                              (key, POLICY)).fetchone()
+            if not seal or size != 4 or seal[0] != sha256(payload.encode()).digest():
+                raise ValueError("missing original seal")
+            first = _checked(payload, key, stamp, cutoff)
+            rows.append((1, first))
+            if not extra:
+                continue
+            used = list(first[0]["legs"])
+            previous = first[1]
+            for expected, (slot, at, data, digest) in enumerate(db.execute(
+                    "SELECT slot,captured_at,payload,digest FROM chain_additional_groups "
+                    "WHERE day=? AND policy=? AND captured_at<=? ORDER BY slot",
+                    (key, POLICY, cutoff.isoformat())), 2):
+                if slot != expected or slot > MAX_GROUPS or digest != _digest(key, slot, data):
+                    raise ValueError("invalid group sequence")
+                group = _checked(data, key, at, cutoff)
+                used.extend(group[0]["legs"])
+                if group[1] < previous or not _independent(used):
+                    raise ValueError("overlap or time regression")
+                previous = group[1]
+                rows.append((slot, group))
+        except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+            rejected += 1
+    return rows, rejected
+
+
+def _read(path, cutoff, *, day=None):
     if not path.is_file():
-        return originals, rejected
+        return [], 0
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=.5)) as db:
         db.execute("PRAGMA query_only=ON")
-        for day, size, stamp, payload in db.execute(
-                "SELECT day,size,captured_at,payload_json FROM daily_accumulator_receipts "
-                "WHERE policy=? AND arm=? AND captured_at<=? ORDER BY day", (POLICY, ARM, cutoff.isoformat())):
-            try:
-                digest = db.execute("SELECT digest FROM chain_policy_seals WHERE day=? AND policy=?",
-                                    (day, POLICY)).fetchone()
-                if not digest or digest[0] != sha256(payload.encode()).digest():
-                    rejected += 1
-                    continue
-                slip = json.loads(payload)
-                decision, captured = _original(slip, date.fromisoformat(day), cutoff, policy=POLICY, arm=ARM)
-                legs = slip["legs"]
-                if (stamp != slip["captured_at"] or size != 4 or len(legs) != 4 or not _independent(legs)
-                        or decision.astimezone(ZURICH).date() != captured.astimezone(ZURICH).date()
-                        or ledger._receipt(slip, ledger._source_index(legs), day=day, policy=POLICY,
-                                           arm=ARM, decision=decision, captured=captured) != slip):
-                    rejected += 1
-                    continue
-                originals.append((slip, decision, captured))
-            except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
-                rejected += 1
-    return originals, rejected
+        db.execute("BEGIN")
+        return _read_groups(db, cutoff, day=day)
+
+
+def _originals(path, cutoff):
+    groups, rejected = _read(path, cutoff)
+    return [row for slot, row in groups if slot == 1], rejected
+
+
+def groups_for_day(directory, *, as_of):
+    """Read only sealed groups. Keep still-open night groups until the new day publishes."""
+    cutoff = ledger._clock(as_of)
+    day = cutoff.astimezone(ZURICH).date()
+    path = Path(directory) / DB_NAME
+    rows, rejected = _read(path, cutoff, day=day)
+    if not rows and not rejected and cutoff.astimezone(ZURICH).hour < 6:
+        rows, _ = _read(path, cutoff, day=day - timedelta(days=1))
+        rows = [(i, row) for i, row in rows if all(ledger._clock(leg["starts_at"]) > cutoff
+                                                    for leg in row[0]["legs"])]
+    return [(slot, row[0]) for slot, row in rows]
+
+
+def _fill_groups(path, day, decision, pool):
+    """Append disjoint groups under a writer lock. Never rewrite or reinterpret v3 #1."""
+    with closing(sqlite3.connect(path, timeout=3)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS chain_additional_groups(
+            day TEXT NOT NULL, policy TEXT NOT NULL, slot INTEGER NOT NULL CHECK(slot BETWEEN 2 AND 4),
+            captured_at TEXT NOT NULL, payload TEXT NOT NULL, digest BLOB NOT NULL,
+            PRIMARY KEY(day,policy,slot)) WITHOUT ROWID""")
+        wall = ledger._now()
+        rows, rejected = _read_groups(db, wall, day=day)
+        if (rejected or not rows or not rows[-1][1][1] <= decision <= wall
+                or decision.astimezone(ZURICH).date() != wall.astimezone(ZURICH).date()):
+            return
+        stored = db.execute("SELECT count(*) FROM chain_additional_groups WHERE day=? AND policy=?",
+                            (day.isoformat(), POLICY)).fetchone()[0]
+        if stored != len(rows) - 1:
+            return
+        used = [leg for _, (slip, _, _) in rows for leg in slip["legs"]]
+        sources = ledger._source_index(pool)
+        for slot in range(len(rows) + 1, MAX_GROUPS + 1):
+            remaining = [leg for leg in pool if ledger._clock(leg["starts_at"]) > wall
+                         and _independent([*used, leg])]
+            selected = _select(remaining, frozen=[])
+            if not selected:
+                break
+            captured = ledger._now()
+            if captured.astimezone(ZURICH).date() != decision.astimezone(ZURICH).date():
+                break
+            receipt = ledger._receipt(selected[0], sources, day=day.isoformat(), policy=POLICY,
+                                      arm=ARM, decision=decision, captured=captured)
+            if not receipt:
+                break
+            data = json.dumps(receipt, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            db.execute("INSERT INTO chain_additional_groups VALUES(?,?,?,?,?,?)",
+                       (day.isoformat(), POLICY, slot, captured.isoformat(), data, _digest(day.isoformat(), slot, data)))
+            used.extend(receipt["legs"])
 
 
 def report(directory, *, as_of=None, evidence_path=None):
@@ -214,10 +305,11 @@ def report(directory, *, as_of=None, evidence_path=None):
 
     cutoff = ledger._clock(as_of or datetime.now(timezone.utc))
     directory = Path(directory)
-    originals, rejected = _originals(directory / DB_NAME, cutoff)
+    originals, rejected = _read(directory / DB_NAME, cutoff)
     evidence = Path(evidence_path or directory / "forecast_evidence.db")
     own = {"handball": chain_handball, "volleyball": chain_volleyball}
-    days, fresh, void, pending = [], [], 0, 0
+    days, fresh = defaultdict(list), defaultdict(list)
+    void, pending = Counter(), Counter()
     cache = {}
     reader = (closing(sqlite3.connect(evidence.resolve().as_uri() + "?mode=ro", uri=True, timeout=.5))
               if originals and evidence.is_file() else nullcontext(None))
@@ -226,7 +318,7 @@ def report(directory, *, as_of=None, evidence_path=None):
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
-        for slip, decision, captured in originals:
+        for slot, (slip, decision, captured) in originals:
             outcomes = []
             for leg in slip["legs"]:
                 feed = own.get(leg["sport"])
@@ -235,17 +327,23 @@ def report(directory, *, as_of=None, evidence_path=None):
                 else:
                     outcomes.append(_leg_result(db, leg, decision, captured, cutoff, cache, exact_start=True)["outcome"])
             if "VOID" in outcomes:
-                void += 1
+                void[slot] += 1
             elif not all(outcome in ("WIN", "LOSS") for outcome in outcomes):
-                pending += 1
+                pending[slot] += 1
             else:
-                days.append(returns_for_day(slip, outcomes))
+                days[slot].append(returns_for_day(slip, outcomes))
                 if slip["price_status"] == "confirmed":
-                    fresh.append(days[-1])
-    return dict(policy=POLICY, as_of=cutoff.isoformat(), settled=len(days), void=void,
-                pending=pending, rejected=rejected,
-                strategies={name: summarize([day[name] for day in days]) for name in STRATEGIES},
-                fresh_only={name: summarize([day[name] for day in fresh]) for name in STRATEGIES})
+                    fresh[slot].append(days[slot][-1])
+
+    def stats(slot):
+        return dict(settled=len(days[slot]), void=void[slot], pending=pending[slot],
+                    strategies={name: summarize([day[name] for day in days[slot]]) for name in STRATEGIES},
+                    fresh_only={name: summarize([day[name] for day in fresh[slot]]) for name in STRATEGIES})
+
+    # Top-level results always describe only the unchanged control, never pooled positions.
+    groups = {str(slot): stats(slot) for slot in sorted({slot for slot, _ in originals})}
+    return dict(policy=POLICY, as_of=cutoff.isoformat(), rejected=rejected, by_group=groups,
+                **stats(1))
 
 
 def _confirm_night_keys(path, day, decision, signals):
@@ -284,9 +382,9 @@ def record_trial(signals, *, as_of, history_path, evidence_path, overnight=False
     directory = Path(history_path).parent
     path = directory / DB_NAME
     day = as_of.astimezone(ZURICH).date() - timedelta(days=int(overnight))
-    saved = ledger.load_day(path, day=day, policy=POLICY, arm=ARM)
+    saved, rejected = _read(path, ledger._now(), day=day)
     counts = None
-    if not saved:
+    if not rejected and len(saved) < MAX_GROUPS:
         if overnight:
             confirmed = _confirmed_night_keys(path, day)
             if not confirmed and Path(history_path).is_file() and signals:
@@ -296,10 +394,14 @@ def record_trial(signals, *, as_of, history_path, evidence_path, overnight=False
             _confirm_night_keys(path, day, as_of, signals)
         pool, counts = _pool(signals, day, as_of, history_path, evidence_path, retain=True)
         if len(pool) >= 4:
-            saved = ledger.capture_day(path, day=day, as_of=as_of, pool=pool, select=_select,
-                                       policy=POLICY, arm=ARM, on_insert=_seal)
+            if not saved:
+                ledger.capture_day(path, day=day, as_of=as_of, pool=pool, select=_select,
+                                   policy=POLICY, arm=ARM, on_insert=_seal)
+            _fill_groups(path, day, ledger._clock(as_of), pool)
+            saved, rejected = _read(path, ledger._now(), day=day)
     data = report(directory, as_of=ledger._now(), evidence_path=evidence_path)
-    return dict(data, day=day.isoformat(), status="frozen" if saved else "waiting", candidates=counts)
+    status = "invalid" if rejected else ("frozen" if saved else "waiting")
+    return dict(data, day=day.isoformat(), status=status, candidates=counts, group_count=len(saved))
 
 
 if __name__ == "__main__":
