@@ -6512,6 +6512,46 @@ def _quotes_run_settlement(evidence_path, *, config, now, runner, production):
     return compact
 
 
+def _publication_digest(path):
+    from hashlib import file_digest
+    with Path(path).open('rb') as state:
+        return file_digest(state, 'sha256').digest()
+
+
+@contextmanager
+def _chain_after_side_sports(path, enabled):
+    """Yield a one-shot finisher. Enter and leave under the core publication lock."""
+    if not enabled:
+        yield None
+        return
+    from tip_publication import defer_chain_trial
+
+    def finish():
+        decision = pending.decision
+        if decision is None:
+            return {'status': pending.status} if pending.status else None
+        pending.decision = None
+        try:
+            # A different producer may have written during the independent jobs.
+            with _quote_publication_lock(path):
+                if digest is not None and _publication_digest(path) == digest:
+                    now = datetime.now(timezone.utc)
+                    if now >= decision.published and target_search_date(now) == target_search_date(decision.published):
+                        return decision.record(now)
+        except Exception as exc:
+            logging.getLogger(__name__).warning('Chain decision unavailable: %s', type(exc).__name__)
+        return {'status': 'unavailable'}
+
+    with defer_chain_trial() as pending:
+        yield finish
+    digest = None
+    if pending.decision is not None:
+        try:
+            digest = _publication_digest(path)
+        except OSError:
+            pass  # The pending comparison will be unavailable, never guessed.
+
+
 def _record_visible_default_leads(path, *, now=None):
     """Record the newly offered page after a durable write; never interrupt settlement."""
     try:
@@ -6539,7 +6579,11 @@ def refresh_prices_only(*, state_path=STATE_PATH, config=None, now=None, quote_l
         raise ValueError('unsupported quote sport')
     path = Path(state_path)
     canonical = _same_artifact_path(path, STATE_PATH)
-    with (_quote_publication_lock(path) if canonical or quote_sport == 'all' else nullcontext()):
+    retry_handball = (canonical and quote_sport == 'all' and os.getenv('BETBOY_HANDBALL_PILOT') == '1'
+                      and all(value is None for value in (config, now, quote_loader, evidence_db_path,
+                                                         evidence_settlement_runner)))
+    with (_quote_publication_lock(path) if canonical or quote_sport == 'all' else nullcontext()), \
+            _chain_after_side_sports(path, retry_handball) as finish_trial:
         if canonical:
             _require_price_worker_idle()
         original = path.read_bytes()
@@ -6605,8 +6649,7 @@ def refresh_prices_only(*, state_path=STATE_PATH, config=None, now=None, quote_l
                 summary['operational_errors'] = int(summary.get('operational_errors', summary.get('errors', 0))) + 1
     # Handball has its own publication lock. Only the real all-sport schedule
     # may retry its saved games, after the core publication is already durable.
-    if (canonical and quote_sport == 'all' and os.getenv('BETBOY_HANDBALL_PILOT') == '1'
-            and all(value is None for value in (config, now, quote_loader, evidence_db_path, evidence_settlement_runner))):
+    if retry_handball:
         if monotonic() - started > 10 * 60 + 45:  # 12-minute quote unit; bounded worker takes up to 55s.
             summary['handball_prices'] = {'status': 'skipped_service_deadline'}
         else:
@@ -6616,6 +6659,9 @@ def refresh_prices_only(*, state_path=STATE_PATH, config=None, now=None, quote_l
                 summary['handball_prices'] = scheduled_handball_price_refresh()
             except Exception as exc:
                 summary['handball_prices'] = {'status': 'unavailable', 'error_type': type(exc).__name__}
+        trial = finish_trial()
+        if trial is not None:
+            summary['lead_receipt']['chain_trial'] = trial
     return summary
 
 
@@ -6720,7 +6766,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         disk_low = _report_disk_headroom()
         return 0 if not summary.get('operational_errors', summary['errors']) and not disk_low else 1
     try:
-        with _quote_publication_lock(args.state_path):
+        regular = not args.force_football and _same_artifact_path(args.state_path, STATE_PATH)
+        with _quote_publication_lock(args.state_path), _chain_after_side_sports(args.state_path, regular) as finish_trial:
             document = run_wettfinder(
                 state_path=args.state_path,
                 force_football=args.force_football,
@@ -6752,8 +6799,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     volleyball = None
     market_research = None
     # Only the unmodified daily service command, after the existing jobs.
-    if (argv is None and os.getenv("INVOCATION_ID") and not args.force_football
-            and _same_artifact_path(args.state_path, ROOT / "runtime_state" / "wettfinder_latest.json")):
+    daily_service = (argv is None and os.getenv("INVOCATION_ID") and not args.force_football
+                     and _same_artifact_path(args.state_path, ROOT / "runtime_state" / "wettfinder_latest.json"))
+    if daily_service:
         if monotonic() - process_started > 55 * 60:
             volleyball = {"status": "skipped_service_deadline"}
         else:
@@ -6763,13 +6811,14 @@ def main(argv: Optional[list[str]] = None) -> int:
                 volleyball = scheduled_volleyball()
             except Exception as exc:
                 volleyball = {"status": "unavailable", "error_type": type(exc).__name__}
-        if len(sys.argv) == 1:
-            try:
-                from scripts.market_lab.daily import scheduled
+    trial = finish_trial() if finish_trial else None
+    if daily_service and len(sys.argv) == 1:
+        try:
+            from scripts.market_lab.daily import scheduled
 
-                market_research = scheduled(process_started + 58 * 60)
-            except Exception as exc:
-                market_research = {"status": "unavailable", "error_type": type(exc).__name__}
+            market_research = scheduled(process_started + 58 * 60)
+        except Exception as exc:
+            market_research = {"status": "unavailable", "error_type": type(exc).__name__}
     print(
         json.dumps(
             {
@@ -6790,6 +6839,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 **({"nhl_personnel": reports} if reports is not None else {}),
                 **({"handball_pilot": handball} if handball is not None else {}),
                 **({"volleyball": volleyball} if volleyball is not None else {}),
+                **({"lead_receipt": {"chain_trial": trial}} if trial is not None else {}),
                 **({"market_research": market_research} if market_research is not None else {}),
             },
             ensure_ascii=True,

@@ -275,11 +275,14 @@ def _selection(market):
     return market.kind, market.side, market.line
 
 
-def _market_prices(row, markets, observed):
-    """One exact, fresh packet for the existing floor and the separate history."""
+def _market_prices(row, markets, observed, *, chain_packet=None):
+    """One exact packet. Only the separate chain comparison may retain older prices."""
     updates = [_instant(row[key]) for key in ("update", "updated") if key in row]
     if (not updates or None in updates or len(set(updates)) != 1
-            or not observed - timedelta(hours=24) <= updates[0] <= observed):
+            or updates[0] > observed):
+        return None, {}
+    fresh = observed - timedelta(hours=24) <= updates[0]
+    if not fresh and chain_packet is None:
         return None, {}
     # League pages may carry just game_id. When details are present require both
     # the kickoff and sides, already checked against the unique season schedule.
@@ -290,7 +293,7 @@ def _market_prices(row, markets, observed):
         return None, {}
     labels = {_label(m): _selection(m) for m in markets}
     prices = defaultdict(dict)
-    ids, names = set(), set()
+    ids, names = {}, set()
     for book in row["bookmakers"]:
         if not isinstance(book, dict) or not isinstance(book.get("bets"), list):
             continue
@@ -299,7 +302,7 @@ def _market_prices(row, markets, observed):
             continue
         if identifier in ids or name.strip().casefold() in names:
             return None, {}
-        ids.add(identifier)
+        ids[identifier] = name
         names.add(name.strip().casefold())
         offers = defaultdict(list)
         for bet in book["bets"]:
@@ -317,7 +320,9 @@ def _market_prices(row, markets, observed):
                     prices[selection][identifier] = Decimal(str(validate_decimal_odds(odds[0])))
                 except (ValueError, OverflowError):
                     pass
-    return updates[0], prices
+    if chain_packet is not None:
+        chain_packet.update(fetched=observed, updated=updates[0], names=ids, prices=prices)
+    return (updates[0], prices) if fresh else (None, {})
 
 
 def publish(source: VolleyballSource, *, path: Path, history_path: Path | None = None) -> dict:
@@ -361,7 +366,7 @@ def publish(source: VolleyballSource, *, path: Path, history_path: Path | None =
                 if fit is not None:
                     predictions.setdefault(league, []).append((game, fit, observed))
 
-    cards, packets = [], {}
+    cards, packets, chain_packets = [], {}, {}
     for league, candidates in predictions.items():
         stages[league]["models"] = len(candidates)
         prices = []
@@ -379,7 +384,8 @@ def publish(source: VolleyballSource, *, path: Path, history_path: Path | None =
                 continue
             snapshot = _snapshot(game, fit, schedule, observed)
             if schedule[game] is not None:
-                updated, books = _market_prices(schedule[game], fit.markets, received)
+                packet = chain_packets.setdefault(game, {}) if history_path is not None else None
+                updated, books = _market_prices(schedule[game], fit.markets, received, chain_packet=packet)
                 snapshot["blocked"] = sorted(
                     key for key, values in books.items()
                     if values and median(values.values()) < Decimal(str(MINIMUM_RECOMMENDED_DECIMAL_ODDS))
@@ -403,10 +409,17 @@ def publish(source: VolleyballSource, *, path: Path, history_path: Path | None =
         from volleyball_history import capture, set_handicap_review
         try:
             observed = source.clock()
-            report["model_offers"] = capture(history_path, read_volleyball(now=observed, path=path),
-                                             finals, observed, price_packets=packets)
+            published = read_volleyball(now=observed, path=path)
+            report["model_offers"] = capture(history_path, published, finals, observed, price_packets=packets)
         except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError, AttributeError):
             report["model_offers"] = {"status": "unavailable"}
+        if report["model_offers"].get("new"):
+            try:
+                from chain_volleyball import capture_publication
+                report["chain_capture"] = capture_publication(history_path, published, observed, _SCHEMA, chain_packets)
+            except Exception as exc:
+                # An optional simulation receipt must not impede regular publication or reviews.
+                report["chain_capture"] = {"status": "unavailable", "error_type": type(exc).__name__}
         try:
             report["set_handicap_prices"] = set_handicap_review(history_path, date.min, day, source.clock())
         except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError, AttributeError):

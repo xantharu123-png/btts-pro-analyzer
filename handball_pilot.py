@@ -6,6 +6,7 @@ import argparse
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 import json
+import logging
 from math import isclose, isfinite
 import os
 from pathlib import Path
@@ -148,6 +149,16 @@ def _load(path):
 def _write(path, data):
     data['version'] = 3 if 'publication' in data else 2
     atomic_write_text(path, json.dumps(data, allow_nan=False, sort_keys=True))
+
+
+def _retain_chain_prices(path, league, data, markets, fetched):
+    if not markets or os.getenv('BETBOY_HANDBALL_PILOT') != '1' or not os.getenv('INVOCATION_ID'):
+        return
+    try:
+        from chain_handball import retain_prices
+        retain_prices(path.parent, league, data, markets, fetched)
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError, AttributeError) as exc:
+        logging.getLogger(__name__).warning("Handball chain prices unavailable: %s", type(exc).__name__)
 
 
 def _identity(game):
@@ -376,6 +387,7 @@ def run_pilot(client, *, path=None, clock=_utcnow, league=None, started=None):
         run.update(status=('partial_prices' if diagnostics else 'completed') if games else 'empty_schedule',
                    diagnostics=diagnostics)
         _write(path, data)
+        _retain_chain_prices(path, league, data, matches, fetched)
         return _report(data)
 
     diagnostics = Counter()
@@ -557,6 +569,7 @@ def refresh_europe_prices(client, *, directory=None, clock=_utcnow):
         _write(stored_path, data)
         summary['attempted'] += 1
         confirmed = False
+        retained = None
         try:
             game, reason = client.confirm_price_game(league, game_id=game_id, league_id=league_id,
                 season=season, home_id=home, away_id=away, starts_at=start, now=attempt)
@@ -580,6 +593,8 @@ def refresh_europe_prices(client, *, directory=None, clock=_utcnow):
                     current = build_handball_publication(league, games=[game], forecasts=data['forecasts'],
                                                         markets={game_id: market}, observed_at=received)
                     reason = _price_reason(key, data['forecasts'], {game_id: market}, current, {})
+                    if reason in {'matched', 'below_floor'}:
+                        retained = market
                     if reason in {'matched', 'below_floor', 'model_tie'} and market.bookmakers and not row.get('odds'):
                         row.update(odds=market.bookmakers, price_source_at=market.updated_at.isoformat(),
                                    price_observed_at=received.isoformat())
@@ -606,6 +621,8 @@ def refresh_europe_prices(client, *, directory=None, clock=_utcnow):
         if reason in {'fixture_identity_mismatch', 'fixture_not_scheduled'} and 'model_publication' in data:
             data['model_publication']['rows'].pop(key, None)
         _write(stored_path, data)
+        if retained is not None:
+            _retain_chain_prices(stored_path, league, data, {game_id: retained}, received)
         summary['cases'].append({'league': league.code, 'game_id': game_id, 'reason': reason})
         if reason in _PROVIDER_STOP:
             break

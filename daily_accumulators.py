@@ -131,8 +131,8 @@ def _eligible_leg(s, now, analysis, *, public, absences):
     return quoted_leg(s, now, public=public, reason=analysis.basis)
 
 
-def quoted_leg(s, now, *, public, reason):
-    """Identity, participant guards and exact offers for an already selected signal."""
+def leg_identity(s, *, reason):
+    """Participant guards for an already selected signal, before any price checks."""
     row = compact_signal_row(s, featured_role="catalogue")
     native, sport = row.get('event_key'), _SPORTS.get(_name(s.sport))
     if not native or not sport:
@@ -153,6 +153,19 @@ def quoted_leg(s, now, *, public, reason):
             for kind, token in (('roster', normalize_player_name(name)), ('words', _tennis_identity_name(name))):
                 if token:
                     name_keys.append(f"tennis:{kind}:{token}")
+    return dict(event_key=native, aliases=event_guard(s)['aliases'], sport=sport,
+                participants=participants, participant_names=name_keys, market_key=s.market_key,
+                evidence_selection=row.get("selection_key") or row.get("selected_competitor") or row["selection"],
+                selection=s.selection, event_label=s.event_label, probability=s.probability,
+                starts_at=_clock(s.scheduled_start).isoformat(), signal_key=s.key,
+                reason=reason, fixture_id=s.fixture_id, model_version=s.model_version)
+
+
+def quoted_leg(s, now, *, public, reason):
+    """Identity, participant guards and exact offers for an already selected signal."""
+    leg = leg_identity(s, reason=reason)
+    if not leg:
+        return None
     quote = _exact_quote(s)
     if quote_below_publication_floor(quote, candidate=s, now=now):
         return None
@@ -161,13 +174,7 @@ def quoted_leg(s, now, *, public, reason):
     # model-only arm can still be measured; no eligibility for the priced arm.
     if price_status.code == "BELOW_FLOOR" and (public or price_status.market_basis != FLOOR_BASIS_MODEL):
         return None
-    return dict(event_key=native, aliases=event_guard(s)['aliases'], sport=sport,
-                participants=participants, participant_names=name_keys, market_key=s.market_key,
-                evidence_selection=row.get("selection_key") or row.get("selected_competitor") or row["selection"],
-                selection=s.selection, event_label=s.event_label, probability=s.probability,
-                starts_at=_clock(s.scheduled_start).isoformat(), signal_key=s.key,
-                reason=reason, fixture_id=s.fixture_id, model_version=s.model_version,
-                offers=_offers(quote, now))
+    return dict(leg, offers=_offers(quote, now))
 
 
 def _rank(leg):

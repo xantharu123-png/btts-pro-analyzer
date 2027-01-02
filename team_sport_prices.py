@@ -399,6 +399,8 @@ def parse_game_quotes(entries, rows, game, *, fetched_at, names=None):
                     [(row['competitor_a'], pair['Home']), (row['competitor_b'], pair['Away'])])
                 if updated and row['fixture_source'] == 'NHL' and _sport(row) == 'ice_hockey':
                     part['provider_updated_at'] = updated
+                elif not updated and any(k in matching[0] for k in ("update", "updated")):
+                    part['invalid_update'] = True
                 if book_id in partitions and partitions[book_id] != part:
                     partition_conflicts.add(book_id)
                 partitions[book_id] = part

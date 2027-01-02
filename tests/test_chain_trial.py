@@ -159,15 +159,28 @@ def test_native_nhl_night_is_frozen_and_settled_on_its_original_day(nhl_worker, 
     assert data["strategies"]["singles4"]["roi"] == .2
 
 
-@pytest.mark.parametrize("last", [dict(age=None), dict(age=46), dict(age=-1), dict(book=2),
+@pytest.mark.parametrize("age,kind", [(None, "retrieval"), (46, "provider")])
+def test_paper_price_keeps_the_original_clock_even_if_old_or_fetch_only(nhl_worker, tmp_path, age, kind):
+    clock, _, _, run = nhl_worker
+    data = run(age=age)["chain_trial"]
+    assert data["status"] == "frozen" and data["pending"] == 1
+    group, = ledger.load_day(tmp_path/trial.DB_NAME, day=clock.date(), policy=trial.POLICY, arm=trial.ARM)
+    point = group["legs"][-1]["offers"][group["bookmaker_id"]]
+    assert point["clock"] == kind
+    assert point["observed_at"] == (clock - timedelta(minutes=age or 0)).isoformat()
+    assert data["fresh_only"]["singles4"]["n"] == 0
+    if age is None:
+        assert data["candidates"]["nhl_missing_provider_time"] == 1
+        assert data["candidates"]["nhl_night"] == 4
+
+
+@pytest.mark.parametrize("last", [dict(age=-1), dict(book=2),
                                   dict(price="1.19"), dict(book_name="Different sportsbook")])
 def test_overnight_never_substitutes_a_fetch_clock_another_book_or_low_price(nhl_worker, tmp_path, last):
     _, _, _, run = nhl_worker
     data = run(**last)["chain_trial"]
     assert data["status"] == "waiting"
-    if last == {"age": None}:
-        assert data["candidates"]["nhl_missing_provider_time"] == 1
-        assert data["candidates"]["nhl_night"] == 4
+    if last == {"age": -1}:
         assert data["candidates"]["eligible"] == 3
     if last == {"book": 2}:
         assert data["candidates"]["eligible"] == 4
@@ -178,8 +191,8 @@ def test_overnight_never_substitutes_a_fetch_clock_another_book_or_low_price(nhl
 def test_nhl_midnight_refresh_can_only_complete_the_previous_days_existing_leads(nhl_worker, tmp_path):
     clock, _, _, run = nhl_worker
     after = clock + timedelta(hours=10, minutes=15)  # 00:15 Zurich
-    assert run(age=None)["chain_trial"]["status"] == "waiting"
-    assert run(at=after, fetched=after-timedelta(minutes=36))["chain_trial"]["status"] == "waiting"
+    assert run(book=2)["chain_trial"]["status"] == "waiting"
+    assert run(at=after, price="1.19")["chain_trial"]["status"] == "waiting"
     receipt = run(at=after)
     assert receipt["status"] == "overnight"
     assert receipt["chain_trial"]["status"] == "frozen"
@@ -324,7 +337,79 @@ def test_worker_freezes_first_matching_quartet_not_the_highest_price(worker, tmp
     assert saved(tmp_path) == [first]
 
 
-@pytest.mark.parametrize("problem", ["low", "missing", "wrong_event", "split_books", "unbound", "old_fetch"])
+def test_old_prices_are_prospective_paper_only(worker, tmp_path):
+    *_, run = worker
+    assert run(when=NOW + timedelta(minutes=36))["chain_trial"]["status"] == "frozen"
+    group, = saved(tmp_path)
+    assert group["price_status"] == "historical"
+    assert group["legs"][0]["offers"][group["bookmaker_id"]]["fetched_at"] == NOW.isoformat()
+
+
+def test_deferred_lead_can_match_one_native_book_even_when_later_median_is_low(worker, tmp_path):
+    from market_consensus import parse_fixture_consensus
+    snap, _, _, run = worker
+    snap.forecasts.pop()
+    with publication.defer_chain_trial():
+        assert run()["chain_trial"]["status"] == "deferred"
+    signal = snap.forecasts[0]
+    books = [dict(id=n, name=f"Book {n}", bets=[dict(name="Match Winner", values=[
+        dict(value=value, odd=odd) for value, odd in [("Home", value), ("Draw","4.4"), ("Away","4.9")]])])
+        for n, value in enumerate(("1.25","1.10","1.15"), 1)]
+    when = NOW + timedelta(minutes=1)
+    packet = dict(fixture=dict(id=1, date=signal.scheduled_start), update=when.isoformat(), bookmakers=books)
+    q = parse_fixture_consensus(dict(response=[packet]), [signal], fetched_at=when)[signal.candidate_id]
+    snap.forecasts[0] = replace(signal, reference_quote=q.to_dict())
+    assert run(when=when, prices=True)["chain_trial"]["status"] == "frozen"
+    group, = saved(tmp_path)
+    assert group["legs"][0]["offers"][group["bookmaker_id"]]["odds"] == 1.25
+
+
+def test_mixed_report_waits_for_all_four_sports_results(worker, tmp_path, monkeypatch):
+    from test_chain_prices import leg
+    import chain_handball
+    import chain_volleyball
+    snap, db, rows, run = worker
+    snap.forecasts[2:] = []
+    for sig in snap.forecasts:
+        from market_consensus import parse_fixture_consensus
+        packet = dict(fixture=dict(id=sig.fixture_id, date=sig.scheduled_start), update=NOW.isoformat(),
+                      bookmakers=[dict(id=8, name="Bet365", bets=[dict(name="Match Winner", values=[
+                          dict(value=k, odd=v) for k,v in (("Home","1.6"), ("Draw","4.4"), ("Away","4.9"))])])])
+        q = parse_fixture_consensus(dict(response=[packet]), [sig], fetched_at=NOW)[sig.candidate_id]
+        snap.forecasts[snap.forecasts.index(sig)] = replace(sig, reference_quote=q.to_dict())
+    for module, pick in [(chain_handball, leg(7, "handball", "api-handball:Bet365", "Bet365")),
+                         (chain_volleyball, leg(8, "volleyball", "api-sports-volleyball:5", "Bet365"))]:
+        monkeypatch.setattr(module, "legs", lambda *a, pick=pick: [pick])
+        monkeypatch.setattr(module, "outcome", lambda *args: "UNRESOLVED")
+    assert run()["chain_trial"]["status"] == "frozen"
+    group, = saved(tmp_path)
+    assert [l["sport"] for l in group["legs"]] == ["football", "football", "handball", "volleyball"]
+    for row in rows[:2]:
+        result(db, monkeypatch, row, "WIN")
+    at = NOW + timedelta(days=1)
+    monkeypatch.setattr(chain_handball, "outcome", lambda *a: "LOSS")
+    assert trial.report(tmp_path, as_of=at)["pending"] == 1
+    monkeypatch.setattr(chain_volleyball, "outcome", lambda *a: "WIN")
+    report = trial.report(tmp_path, as_of=at)
+    assert report["settled"] == 1
+    assert report["fresh_only"]["singles4"]["roi"] == pytest.approx(.1)
+
+
+@pytest.mark.parametrize("disappears", [True, False])
+def test_keep_first_eligible_price_per_exact_original_across_refreshes(worker, tmp_path, disappears):
+    snap, _, _, run = worker
+    fourth = snap.forecasts[3]
+    snap.forecasts[3:] = [replace(fourth, reference_quote=None)]
+    assert run()["chain_trial"]["status"] == "waiting"
+    snap.forecasts[0] = (replace(snap.forecasts[0], reference_quote=None) if disappears else
+                         model(1, p=snap.forecasts[0].probability, odds=1.19))
+    snap.forecasts[3] = fourth
+    assert run(when=NOW + timedelta(minutes=36), prices=True)["chain_trial"]["status"] == "frozen"
+    group, = saved(tmp_path)
+    assert group["legs"][0]["offers"][group["bookmaker_id"]]["odds"] == 1.2
+
+
+@pytest.mark.parametrize("problem", ["low", "missing", "wrong_event", "split_books", "unbound"])
 def test_no_incomplete_or_unpriced_quartet(worker, tmp_path, problem):
     snap, _, _, run = worker
     snap.forecasts.pop()
@@ -342,8 +427,7 @@ def test_no_incomplete_or_unpriced_quartet(worker, tmp_path, problem):
             point["bookmaker_id"] += "-other"
         item.reference_quote.pop("executable_quote", None)
     snap.forecasts[-1] = item
-    when = NOW + timedelta(minutes=36 if problem == "old_fetch" else 0)
-    info = run(prices=True, when=when)["chain_trial"]
+    info = run(prices=True, when=NOW)["chain_trial"]
     assert info["status"] == "waiting" and info["settled"] == 0
     assert all(s["roi"] is None for s in info["strategies"].values())
     assert saved(tmp_path) == []

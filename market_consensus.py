@@ -446,6 +446,8 @@ def validated_native_partitions(raw, quote):
     nhl = (quote.source == TEAM_PRICE_SOURCES['ice_hockey'] and quote.origin_provider == 'NHL')
     if nhl:
         permitted = required | {'provider_updated_at'}
+    if quote.source in TEAM_PRICE_SOURCES.values():
+        permitted = permitted | {'invalid_update'}
     for part in raw:
         try:
             if not isinstance(part, Mapping) or not required <= set(part) <= permitted:
@@ -475,10 +477,14 @@ def validated_native_partitions(raw, quote):
                 updates = esports_provider_price_updates(part, names, observed_at=observed)
                 if updates:
                     canonical['provider_price_updates'] = updates
-            if nhl and isinstance(part.get('provider_updated_at'), str):
+            if 'invalid_update' in part:
+                canonical['invalid_update'] = True
+            if nhl and 'provider_updated_at' in part:
                 updated = _parse_utc(part['provider_updated_at'])
                 if updated is not None and updated <= observed:
                     canonical['provider_updated_at'] = updated.isoformat()
+                else:
+                    canonical['invalid_update'] = True
             if selected is not None and not any(
                     point.bookmaker_id == part['bookmaker_id'] and _parse_utc(point.observed_at) == observed
                     and next(item['odds'] for item in canonical['outcomes']

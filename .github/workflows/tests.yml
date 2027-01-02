@@ -285,6 +285,10 @@ jobs:
           tests/test_daily_accumulator_quality.py
           tests/test_daily_accumulator_workflow.py
           tests/test_chain_trial.py
+          tests/test_chain_prices.py
+          tests/test_chain_timing.py
+          tests/test_chain_handball.py
+          tests/test_chain_volleyball.py
           tests/test_tip_display_order.py
           tests/test_publication_odds_floor.py
           tests/test_shared_quote_observations.py
