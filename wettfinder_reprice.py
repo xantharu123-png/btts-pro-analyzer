@@ -8,7 +8,7 @@ import sqlite3
 from consumer_tip_history import (
     _utc, normalize_publication_tip, read_tip_publications, record_tip_publication,
 )
-from market_consensus import WETTFINDER_FETCH_MAX_AGE, WETTFINDER_QUOTE_MAX_AGE
+from market_consensus import SCHEDULED_PRICE_MIN_GAP, WETTFINDER_FETCH_MAX_AGE, WETTFINDER_QUOTE_MAX_AGE
 
 
 SURFACE = "wettfinder_regular_price_v1"
@@ -58,6 +58,37 @@ def capture(signals, now, history_path, evidence_path):
     if receipt["status"] == "recorded":
         info["stored"] = receipt["recorded_tips"]
     return dict(info, status=receipt["status"])
+
+
+def regular_price_window(history_path, cutoff):
+    """Report recent verified offers, without extending freshness or changing ROI."""
+    from consumer_tip_performance import _published_quote
+
+    cutoff = _utc(cutoff)
+    lower = cutoff - SCHEDULED_PRICE_MIN_GAP
+    latest = {}
+    for publication in read_tip_publications(
+        Path(history_path).with_name(DB), surface=SURFACE, since=lower, until=cutoff + timedelta(microseconds=1)
+    ):
+        captured = _utc(publication["first_observed_at"])
+        for tip in publication["tips"]:
+            fid = tip.get("forecast_id")
+            start = _utc(tip["starts_at"])
+            if not fid or start <= cutoff or not tip.get("modeled_at"):
+                continue
+            if _published_quote(tip, captured, start)[0] != "fresh":
+                continue
+            fetched = _utc(tip["quote"]["fetched_at"])
+            if fetched < max(lower, _utc(tip["modeled_at"])) or (fid in latest and latest[fid][0] >= fetched):
+                continue
+            current = _published_quote(tip, cutoff, start)[0] == "fresh"
+            latest[fid] = (fetched, tip["sport"], tip["market_key"], current)
+    counts = Counter((sport, market, current) for _, sport, market, current in latest.values())
+    fresh = sum(current for _, _, _, current in latest.values())
+    return dict(fresh_now=fresh, last_verified_only=len(latest)-fresh,
+                by_market=[dict(sport=s, market_key=m, clock=price_clock(s), fresh_now=counts[s, m, True],
+                                last_verified_only=counts[s, m, False])
+                           for s, m in sorted({key[:2] for key in counts})])
 
 
 def first_offers(history_path, lower, cutoff):

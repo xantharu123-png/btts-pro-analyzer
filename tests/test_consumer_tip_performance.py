@@ -65,6 +65,41 @@ def report(paths, **kwargs):
         through_day="2030-01-01", as_of=AS_OF, **kwargs)
 
 
+def test_regular_price_window_distinguishes_current_from_last_verified(paths):
+    import wettfinder_reprice as rp
+    db, evidence_db = paths
+    item = row()
+    freeze(evidence_db, item)
+    receipt = rp.capture([dict(item, reference_quote=quote(item, 1.40))], NOW, db, evidence_db)
+    assert receipt["stored"] == 1
+    for minutes, fresh, previous in [(35, 1, 0), (36, 0, 1), (180, 0, 1), (181, 0, 0)]:
+        result = rp.regular_price_window(db, NOW + timedelta(minutes=minutes))
+        assert (result["fresh_now"], result["last_verified_only"]) == (fresh, previous)
+
+
+def test_regular_window_uses_both_clocks_not_a_new_fetch_or_a_better_price(paths, monkeypatch):
+    import wettfinder_reprice as rp
+    db, evidence_db = paths
+    item = row()
+    fid = freeze(evidence_db, item)
+    receipt = dict(item, reference_quote=quote(item, 1.40))
+    assert rp.capture([receipt], NOW, db, evidence_db)["stored"] == 1
+    later = NOW + timedelta(minutes=40)
+    monkeypatch.setattr(history, "_now", lambda: later)
+    old_source = parse_fixture_consensus({"response": [{
+        "fixture": {"id": 1, "date": START.isoformat()}, "update": NOW.isoformat(),
+        "bookmakers": [{"id": 1, "name": "One", "bets": [{"name": "Both Teams Score",
+            "values": [{"value": "Yes", "odd": "1.60"}]}]}]}]}, [item], fetched_at=later)
+    again = dict(item, reference_quote=old_source[item["candidate_id"]].to_dict())
+    assert rp.capture([again], later, db, evidence_db)["stored"] == 1
+    assert rp.regular_price_window(db, later)["by_market"] == [
+        dict(sport="football", market_key="BTTS_YES", clock="provider", fresh_now=1, last_verified_only=0)]
+    cutoff = later + timedelta(minutes=6)
+    # Only six minutes since retrieval but the provider clock is already 46 minutes old.
+    assert rp.regular_price_window(db, cutoff)["last_verified_only"] == 1
+    assert rp.first_offers(db, NOW, cutoff)[fid][2] == 1.40
+
+
 def test_scheduled_reprice_does_not_rewrite_opening_or_shop_later_prices(paths, monkeypatch):
     from wettfinder_reprice import capture
 

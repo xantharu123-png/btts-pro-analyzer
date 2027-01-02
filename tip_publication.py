@@ -248,6 +248,18 @@ def record_default_lead_publication(state_path, *, as_of=None, db_path=None, for
     return _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, leads_only=True)
 
 
+def _regular_prices(signals, catalog, instant, db_path, forecast_db_path):
+    from wettfinder_reprice import capture
+    try:
+        return capture(
+            (signals[c.key] for c in (*catalog.featured, *catalog.additional)),
+            instant, db_path or DEFAULT_HISTORY_DB, forecast_db_path or DEFAULT_FORECAST_DB,
+        )
+    except (OSError, sqlite3.Error, TypeError, ValueError, KeyError, OverflowError):
+        _LOG.warning("Regular price receipt unavailable")
+        return {"status": "unavailable"}
+
+
 def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, *, leads_only):
     from consumer_tip_history import ALL_PAGES
     from ev_signal_sources import automated_wettfinder_snapshot, listed_next_day_signal
@@ -257,20 +269,26 @@ def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, 
     try:
         instant = _clock(as_of or datetime.now(timezone.utc))
         snapshot = automated_wettfinder_snapshot(state_path, now=instant)
-        if snapshot.status is None:
+        overnight = leads_only and snapshot.status is None and getattr(snapshot, 'overnight', False)
+        if snapshot.status is None and not overnight:
             return {'status': 'source_unavailable'}
         # A listed next-day game is archived on its own match day, so it is never counted twice.
-        forecasts = [signal for signal in snapshot.forecasts if not listed_next_day_signal(
+        forecasts = snapshot.forecasts if overnight else [signal for signal in snapshot.forecasts if not listed_next_day_signal(
             signal, now=instant, decided_at=snapshot.status.generated_at)]
         signals = {signal.key: signal for signal in forecasts}
+        cards = [build_wettfinder_card(signal, quote=signal.reference_quote, now=instant)
+                 for signal in snapshot.forecasts]
+        catalog = compose_wettfinder_catalog((card for card in cards if card.key in signals), sport_filter='Alle')
+        if overnight:
+            # The validated overnight view contains only pending native NHL games.
+            # No new matchday, page leads, previews or accumulator publication.
+            return dict(status="overnight", price_followup=_regular_prices(
+                signals, catalog, instant, db_path, forecast_db_path))
         # Reuse this already-loaded worker snapshot; a page view must never author a slip.
         from daily_accumulator_publication import record_worker_combos
         record_worker_combos(forecasts, as_of=instant,
             directory=Path(db_path).parent if db_path is not None else Path(state_path).parent,
             evidence_path=forecast_db_path)
-        cards = [build_wettfinder_card(signal, quote=signal.reference_quote, now=instant)
-                 for signal in snapshot.forecasts]
-        catalog = compose_wettfinder_catalog((card for card in cards if card.key in signals), sport_filter='Alle')
         view = wettfinder_overview(compose_wettfinder_catalog(cards, sport_filter='Alle'))
         games = ordered_wettfinder_games(view)
         default_leads = page_event_lead_keys(games[:WETTFINDER_GAMES_PER_PAGE])
@@ -297,15 +315,7 @@ def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, 
                 source_run_id=source, db_path=db_path, forecast_db_path=forecast_db_path, leads_only=True)
             if not complete_pages:
                 receipt['status'] = 'partial'
-            from wettfinder_reprice import capture
-            try:
-                prices = capture(
-                    (signals[c.key] for c in (*catalog.featured, *catalog.additional)),
-                    instant, db_path or DEFAULT_HISTORY_DB, forecast_db_path or DEFAULT_FORECAST_DB,
-                )
-            except (OSError, sqlite3.Error, TypeError, ValueError, KeyError, OverflowError):
-                _LOG.warning("Regular price receipt unavailable")
-                prices = {"status": "unavailable"}
+            prices = _regular_prices(signals, catalog, instant, db_path, forecast_db_path)
             return dict(receipt, new_all_page_leads=offered, price_followup=prices)
         automatic = record_signal_catalog('wettfinder_default_inventory',
             (signals[card.key] for card in (*catalog.featured, *catalog.additional)),

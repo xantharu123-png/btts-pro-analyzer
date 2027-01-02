@@ -31,6 +31,66 @@ def _football():
     return row, _quote(signal)
 
 
+@pytest.mark.parametrize("change,age,reuse", [
+    ({}, 152, True), ({}, 35, False), ({}, 36, True),
+    ({"fixture_id": 999}, 152, False), ({"home_team": "Other"}, 152, False),
+    ({"scheduled_start": (NOW + timedelta(hours=4)).isoformat()}, 152, False),
+])
+def test_due_risk_packet_reads_only_matching_old_models_without_moving_their_timer(
+        tmp_path, change, age, reuse):
+    row, quote = _football()
+    _, document = _state(tmp_path, [row])
+    previous = (NOW - timedelta(minutes=age)).isoformat()
+    document["price_check_attempts"] = {row["key"]: previous}
+    risk = {**row, "market_key": "BTTS_YES", "key": "risk-only",
+            "candidate_id": "risk-only", "status": "PRICE_REQUIRED", **change}
+    seen = []
+
+    def prices(selected):
+        seen.append([r["candidate_id"] for r in selected])
+        return ({quote.candidate_id: quote} if reuse else {}), []
+
+    result = automation._refresh_price_document(
+        document, quote_sport="football", config=None, now=NOW, scheduled=True,
+        quote_loader=prices, extra_rows=[risk])
+    assert seen == [["risk-only"] + ([quote.candidate_id] if reuse else [])]
+    assert result["quotes"] == int(reuse)
+    assert document["price_check_attempts"] == {row["key"]: previous, "risk-only": NOW.isoformat()}
+    final = document["model_candidates"][0]
+    assert bool(final.get("reference_quote")) is reuse
+    assert final["probability"] == row["probability"]
+
+
+@pytest.mark.parametrize("status", ["overnight", "source_unavailable"])
+def test_night_receipt_reason_reaches_worker_summary(tmp_path, monkeypatch, status):
+    receipt = {"status": status}
+    if status == "overnight":
+        receipt["price_followup"] = {"status": "no_eligible_offers", "stored": 0}
+    monkeypatch.setattr("tip_publication.record_default_lead_publication", lambda *a, **kw: receipt)
+    assert automation._record_visible_default_leads(tmp_path/"day.json", now=NOW) == receipt
+
+
+def test_shared_football_price_uses_only_native_pages_already_due(tmp_path, monkeypatch):
+    from tests.test_football_quote_pagination import entry, page, serve
+    row, _ = _football()
+    row.update(fixture_id=42, market_key="BTTS_YES", selection="Ja")
+    _, document = _state(tmp_path, [row])
+    document["price_check_attempts"] = {row["key"]: (NOW - timedelta(minutes=152)).isoformat()}
+    risk = {**row, "market_key": "TOTAL_RANGE_1_4", "key": "price:risk",
+            "candidate_id": "price:risk", "status": "PRICE_REQUIRED",
+            "event_identity": "riskobet:alternative-event-label"}
+    calls = serve(monkeypatch, {
+        1: page(1, 2, entry(start=row["scheduled_start"], updated=NOW)),
+        2: page(2, 2, entry(start=row["scheduled_start"], updated=NOW, market="btts")),
+    })
+    result = automation._refresh_price_document(document, quote_sport="football",
+        config=AppConfig(api_football_key="fixture"), now=NOW, scheduled=True, extra_rows=[risk])
+    assert calls == [{"fixture": 42}, {"fixture": 42, "page": 2}]
+    assert result["fixtures"] == 1
+    assert result["shared_markets"] == result["shared_quotes"] == 1
+    assert document["model_candidates"][0]["reference_quote"]["market_key"] == "BTTS_YES"
+
+
 @pytest.mark.parametrize("crashed", [False, True])
 def test_canonical_price_write_records_offered_leads_even_without_browser(tmp_path, monkeypatch, crashed):
     from contextlib import nullcontext
