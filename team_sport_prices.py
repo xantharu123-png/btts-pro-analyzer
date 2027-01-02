@@ -2,8 +2,8 @@
 
 Home/Away is the full-game two-way winner, including overtime/shootout.
 Neither a regulation 3-way market nor a half/period market can substitute it.
-The provider does not expose bookmaker update times here: these are retrieval
-observations only, never automatic execution evidence.
+The points are retrieval observations, never automatic execution evidence.
+A separate NHL packet update, when supplied, is retained for the paper trial.
 """
 from __future__ import annotations
 
@@ -350,12 +350,26 @@ def match_game(row, games, names):
     return found[0] if len(found) == 1 else None
 
 
+def _odds_update(packet, fetched):
+    """Update of the exact odds packet, never the game, response date or cache."""
+    try:
+        stamps = {_parse_utc(packet[k]) for k in ("update", "updated") if k in packet}
+    except OverflowError:
+        return None
+    if len(stamps) == 1 and None not in stamps:
+        stamp = stamps.pop()
+        if stamp <= fetched:
+            return stamp.isoformat()
+    return None
+
+
 def parse_game_quotes(entries, rows, game, *, fetched_at, names=None):
     """Exact game/side/market parsing of original API-Sports responses."""
     output = {}
     matching = [e for e in entries if isinstance(e, dict) and e.get('game') == game]
     if len(matching) != 1 or game.get('status', {}).get('short') != 'NS':
         return output
+    updated = _odds_update(matching[0], fetched_at)
     for row in rows:
         if _binding(row) is None or _parse_utc(row['scheduled_start']) <= fetched_at:
             continue
@@ -383,6 +397,8 @@ def parse_game_quotes(entries, rows, game, *, fetched_at, names=None):
                 part = native_partition('H2H', 'including_overtime' if _sport(row) == 'basketball'
                     else 'including_overtime_shootout', book_id, fetched_at.isoformat(), fetched_at.isoformat(),
                     [(row['competitor_a'], pair['Home']), (row['competitor_b'], pair['Away'])])
+                if updated and row['fixture_source'] == 'NHL' and _sport(row) == 'ice_hockey':
+                    part['provider_updated_at'] = updated
                 if book_id in partitions and partitions[book_id] != part:
                     partition_conflicts.add(book_id)
                 partitions[book_id] = part

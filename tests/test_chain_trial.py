@@ -88,6 +88,227 @@ def saved(directory):
     return ledger.load_day(directory/trial.DB_NAME, day=NOW.date(), policy=trial.POLICY, arm=trial.ARM)
 
 
+def nhl_offer(row, fetched, *, age=15, price="1.20", book=1, book_name=None):
+    from team_sport_prices import parse_game_quotes
+    from test_team_sport_prices import game, odds
+
+    native = dict(game("ice_hockey"), id=int(row["provider_event_id"]), date=row["scheduled_start"],
+                  teams={"home": {"name": row["competitor_a"]}, "away": {"name": row["competitor_b"]}})
+    packet = odds(native, home=price, away=price)
+    packet[0]["bookmakers"] = [b for b in packet[0]["bookmakers"] if b["id"] == book]
+    if book_name:
+        packet[0]["bookmakers"][0]["name"] = book_name
+    if age is not None:
+        packet[0]["update"] = (fetched - timedelta(minutes=age)).isoformat()
+    return parse_game_quotes(packet, [row], native, fetched_at=fetched)[row["candidate_id"]].to_dict()
+
+
+@pytest.fixture
+def nhl_worker(tmp_path, monkeypatch, request):
+    from riskobet_candidates import adapt_research_matchwinner
+    from team_sport_forecasts import team_sport_forecast_rows
+    from test_sports_prematch import NOW as clock, event, history as games
+
+    monkeypatch.setattr(evidence, "_now", lambda: clock)
+    snapshots = []
+    n_games = getattr(request, "param", 4)
+    for index in range(1, n_games + 1):
+        start = clock + timedelta(hours=12, minutes=30*index)
+        game = event("ice_hockey", provider_event_id=str(2030010000+index), starts_at=start.isoformat(),
+                     source_observed_at=clock.isoformat(), home_team_id=str(index), away_team_id=str(9-index),
+                     home_team=f"Team {index}", away_team=f"Team {9-index}")
+        snapshots.append(adapt_research_matchwinner("ice_hockey", game, games("ice_hockey"), modeled_at=clock).snapshot)
+    rows = team_sport_forecast_rows(SimpleNamespace(snapshots=snapshots), now=clock, target_date=clock.date())
+    db = tmp_path/"forecast_evidence.db"
+    entry = evidence.record_forecast_run(dict(generated_at=clock.isoformat(), selection_policy_version="test-v1",
+        model_candidates=rows), db, "test-model-v1")
+    assert entry["recorded"] == 2 * n_games
+    snap = SimpleNamespace(status=SimpleNamespace(generated_at=clock))
+    monkeypatch.setattr(ev_signal_sources, "automated_wettfinder_snapshot", lambda *a, **kw: snap)
+
+    def run(*, at=clock, fetched=None, **last):
+        monkeypatch.setattr(history, "_now", lambda: at)
+        monkeypatch.setattr(ledger, "_now", lambda: at)
+        snap.overnight = at.astimezone(trial.ZURICH).date() != clock.date()
+        if snap.overnight:
+            snap.status = None
+        snap.forecasts = []
+        for row in rows:
+            args = {k: v for k, v in row.items() if k in ev_signal_sources.ModelSignal.__dataclass_fields__}
+            quote = nhl_offer(row, fetched or at, **(last if row["provider_event_id"] == "2030010004" else {}))
+            snap.forecasts.append(ev_signal_sources.ModelSignal(**args, event_label=row["event"], reference_quote=quote))
+        return publication.record_default_lead_publication(tmp_path/"state.json", as_of=at,
+            db_path=tmp_path/"history.db", forecast_db_path=db)
+    return clock, db, rows, run
+
+
+def test_native_nhl_night_is_frozen_and_settled_on_its_original_day(nhl_worker, tmp_path, monkeypatch):
+    clock, db, rows, run = nhl_worker
+    receipt = run(age=45)
+    assert receipt["chain_trial"]["status"] == "frozen", receipt
+    group, = ledger.load_day(tmp_path/trial.DB_NAME, day=clock.date(), policy=trial.POLICY, arm=trial.ARM)
+    assert group["bookmaker_id"] == "api-sports-ice_hockey:1"
+    assert len(group["legs"]) == 4
+    last = next(leg for leg in group["legs"] if "ice_hockey:id:NHL:4" in leg["participants"])
+    assert last["offers"][group["bookmaker_id"]]["observed_at"] == (clock-timedelta(minutes=45)).isoformat()
+    for leg in group["legs"]:
+        row = next(row for row in rows if row["candidate_id"] == leg["signal_key"])
+        result(db, monkeypatch, dict(row, fixture_id=None), "WIN")
+    data = trial.report(tmp_path, as_of=clock+timedelta(days=1))
+    assert (data["settled"], data["rejected"]) == (1, 0)
+    assert data["strategies"]["singles4"]["roi"] == .2
+
+
+@pytest.mark.parametrize("last", [dict(age=None), dict(age=46), dict(age=-1), dict(book=2),
+                                  dict(price="1.19"), dict(book_name="Different sportsbook")])
+def test_overnight_never_substitutes_a_fetch_clock_another_book_or_low_price(nhl_worker, tmp_path, last):
+    _, _, _, run = nhl_worker
+    data = run(**last)["chain_trial"]
+    assert data["status"] == "waiting"
+    if last == {"age": None}:
+        assert data["candidates"]["nhl_missing_provider_time"] == 1
+        assert data["candidates"]["nhl_night"] == 4
+        assert data["candidates"]["eligible"] == 3
+    if last == {"book": 2}:
+        assert data["candidates"]["eligible"] == 4
+        assert data["candidates"]["max_at_one_book"] == 3
+    assert not (tmp_path / trial.DB_NAME).exists() or trial.report(tmp_path)["pending"] == 0
+
+
+def test_nhl_midnight_refresh_can_only_complete_the_previous_days_existing_leads(nhl_worker, tmp_path):
+    clock, _, _, run = nhl_worker
+    after = clock + timedelta(hours=10, minutes=15)  # 00:15 Zurich
+    assert run(age=None)["chain_trial"]["status"] == "waiting"
+    assert run(at=after, fetched=after-timedelta(minutes=36))["chain_trial"]["status"] == "waiting"
+    receipt = run(at=after)
+    assert receipt["status"] == "overnight"
+    assert receipt["chain_trial"]["status"] == "frozen"
+    assert receipt["chain_trial"]["pending"] == 1
+    assert receipt["chain_trial"]["day"] == "2026-09-05"
+    group, = ledger.load_day(tmp_path/trial.DB_NAME, day=clock.date(), policy=trial.POLICY, arm=trial.ARM)
+    assert group["captured_at"] == after.isoformat()
+    assert not ledger.load_day(tmp_path/trial.DB_NAME, day="2026-09-06", policy=trial.POLICY, arm=trial.ARM)
+    assert len(history.read_tip_publications(tmp_path/"history.db", surface=history.ALL_PAGE_LEADS)) == 4
+
+
+@pytest.mark.parametrize("nhl_worker", [5], indirect=True)
+def test_midnight_cannot_revive_a_partial_publication(nhl_worker, tmp_path, monkeypatch):
+    import wettfinder_surface
+
+    clock, _, _, run = nhl_worker
+    monkeypatch.setattr(wettfinder_surface, "WETTFINDER_GAMES_PER_PAGE", 4)
+    original = history.record_tip_publication
+
+    def fail_last_page(path, *, surface, rows, **kwargs):
+        if surface == history.ALL_PAGES and len(rows) == 1:
+            raise sqlite3.OperationalError("test: second page locked")
+        return original(path, surface=surface, rows=rows, **kwargs)
+
+    monkeypatch.setattr(history, "record_tip_publication", fail_last_page)
+    assert run()["chain_trial"]["status"] == "incomplete_leads"
+    assert len(history.read_tip_publications(tmp_path/"history.db", surface=history.ALL_PAGE_LEADS)) == 4
+    night = run(at=clock + timedelta(hours=10, minutes=15))["chain_trial"]
+    assert night["status"] == "incomplete_leads"
+    assert not ledger.load_day(tmp_path/trial.DB_NAME, day=clock.date(), policy=trial.POLICY, arm=trial.ARM)
+
+
+def test_incomplete_refresh_cannot_expand_a_previous_complete_night_cohort(nhl_worker, tmp_path, monkeypatch):
+    clock, _, rows, run = nhl_worker
+    fourth = [r for r in rows if r["provider_event_id"] == "2030010004"]
+    rows[:] = [r for r in rows if r not in fourth]
+    assert run()["chain_trial"]["candidates"]["leads"] == 3
+    rows.extend(fourth)
+    original = history.record_tip_publication
+
+    def fail_default(path, *, surface, rows, **kwargs):
+        if surface == "wettfinder_default_inventory":
+            raise sqlite3.OperationalError("test: default receipt unavailable")
+        return original(path, surface=surface, rows=rows, **kwargs)
+
+    monkeypatch.setattr(history, "record_tip_publication", fail_default)
+    assert run(at=clock+timedelta(minutes=1))["chain_trial"]["status"] == "incomplete_leads"
+    assert len(history.read_tip_publications(tmp_path/"history.db", surface=history.ALL_PAGE_LEADS)) == 4
+    night = run(at=clock+timedelta(hours=10, minutes=15))["chain_trial"]
+    assert night["status"] == "waiting"
+    assert night["candidates"]["eligible"] == 3
+
+
+def test_price_worker_keeps_diagnostic_when_a_page_was_not_captured(tmp_path, monkeypatch):
+    import wettfinder_automation
+
+    receipt = dict(status="partial", price_followup={"status": "stored"},
+                   chain_trial={"status": "incomplete_leads"})
+    monkeypatch.setattr(publication, "record_default_lead_publication", lambda *a, **kw: receipt)
+    assert wettfinder_automation._record_visible_default_leads(tmp_path/"day.json", now=NOW) == dict(
+        receipt, status="unavailable")
+
+
+def test_overnight_without_earlier_leads_cannot_start_a_comparison(nhl_worker, tmp_path):
+    clock, _, _, run = nhl_worker
+    assert run(at=clock+timedelta(hours=11))["chain_trial"]["status"] == "waiting"
+    assert not (tmp_path / "history.db").exists()
+    assert not (tmp_path / trial.DB_NAME).exists()
+
+
+def test_night_exception_does_not_extend_public_combos(nhl_worker, tmp_path):
+    from math import prod
+
+    clock, _, _, run = nhl_worker
+    run()
+    group, = ledger.load_day(tmp_path/trial.DB_NAME, day=clock.date(), policy=trial.POLICY, arm=trial.ARM)
+    def three(legs, *, frozen):
+        return [dict(size=3, legs=legs, bookmaker_id=group["bookmaker_id"], price_status="confirmed",
+                     reference_probability=prod(leg["probability"] for leg in legs))]
+
+    def public(legs):
+        return ledger.capture_day(tmp_path/"public.db", day=clock.date(), as_of=clock, pool=legs,
+                                  select=three, arm=ledger.PUBLIC_ARM)
+
+    assert not public(group["legs"][:3])
+    assert public([dict(leg, starts_at=(clock+timedelta(hours=2)).isoformat()) for leg in group["legs"][:3]])
+
+
+@pytest.mark.parametrize("prices", [False, True])
+def test_failed_later_page_cannot_freeze_a_partial_field(worker, tmp_path, monkeypatch, prices):
+    from test_daily3_selection import football
+    from test_publication_odds_floor import priced
+
+    snap, _, _, run = worker
+    snap.forecasts.extend(priced(football(i, start_hours=5), (1.6,)*3) for i in range(20, 40))
+    original = history.record_tip_publication
+
+    def fail_last_page(path, *, surface, rows, **kwargs):
+        if surface == history.ALL_PAGES and len(rows) == 5:
+            raise sqlite3.OperationalError("test: second page locked")
+        return original(path, surface=surface, rows=rows, **kwargs)
+
+    monkeypatch.setattr(history, "record_tip_publication", fail_last_page)
+    info = run(prices=prices)
+    assert info["status"] == "partial"
+    assert info["chain_trial"]["status"] == "incomplete_leads"
+    assert not saved(tmp_path)
+
+
+@pytest.mark.parametrize("prices", [False, True])
+def test_real_third_page_can_supply_quartet_without_changing_first_page_study(worker, tmp_path, prices):
+    from test_daily3_selection import football
+    from test_publication_odds_floor import priced
+
+    snap, _, _, run = worker
+    # Forty earlier, visible games without an evidence ID. The five eligible
+    # originals are on page three, not in the default first-page cohort.
+    snap.forecasts.extend(priced(football(i, start_hours=1), (1.6,)*3) for i in range(20, 60))
+    info = run(prices=prices)
+    first = history.read_tip_publications(tmp_path/"history.db", surface="wettfinder_default_event_leads")
+    assert len(first) == 20
+    assert all(tip["fixture_id"] >= 20 for pub in first for tip in pub["tips"])
+    assert info["chain_trial"]["status"] == "frozen"
+    assert info["chain_trial"]["candidates"]["leads"] == 45
+    assert info["chain_trial"]["candidates"]["eligible"] == 5
+    group, = saved(tmp_path)
+    assert [leg["fixture_id"] for leg in group["legs"]] == [1, 2, 3, 4]
+
+
 @pytest.mark.parametrize("prices", [True, False])
 def test_worker_freezes_first_matching_quartet_not_the_highest_price(worker, tmp_path, prices):
     snap, _, _, run = worker

@@ -589,6 +589,32 @@ def test_neutral_lines_use_regular_price_group_without_a_winner(rows, price_run,
     assert result["events"]["2026020001"] == ("native_mismatch" if different_team else "recorded")
 
 
+@pytest.mark.parametrize("clock", ["valid", "missing", "conflicting", "naive", "future"])
+def test_night_trial_preserves_only_an_explicit_odds_update_through_normal_cache(
+    tmp_path, rows, price_run, clock
+):
+    from team_sport_prices import load_cached_quote
+
+    run, calls, packets, _ = price_run
+    stamp = (NOW - timedelta(minutes=10)).isoformat()
+    if clock != "missing":
+        packets[0]["update"] = stamp
+    if clock == "conflicting":
+        packets[0]["updated"] = NOW.isoformat()
+    if clock == "naive":
+        packets[0]["update"] = "2026-10-16T01:25:00"
+    if clock == "future":
+        packets[0]["update"] = (NOW + timedelta(seconds=1)).isoformat()
+    assert run()["quotes"] == 2
+    assert calls == ["schedule", "games", "odds"]
+    for row in rows:
+        quote = load_cached_quote(row, path=tmp_path/"quotes.json", now=NOW)
+        assert not quote.is_fresh(NOW)  # Still not public execution proof.
+        assert quote.native_market_partitions
+        assert {part.get("provider_updated_at") for part in quote.native_market_partitions} == (
+            {stamp} if clock == "valid" else {None})
+
+
 def test_only_existing_nhl_calls_and_exact_native_id(tmp_path, price_run):
     from nhl_market_review import report
 

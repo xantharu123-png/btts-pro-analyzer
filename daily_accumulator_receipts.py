@@ -15,6 +15,8 @@ from zoneinfo import ZoneInfo
 DEFAULT_POLICY = "daily-accumulators-v1"
 DEFAULT_ARM = "reference"
 PUBLIC_ARM = "daily-picks"
+CHAIN_POLICY = "paired-all-pages-chains-v2"
+CHAIN_ARM = "joint-four"
 _ZURICH = ZoneInfo("Europe/Zurich")
 _SIZES = (3, 4, 5, 6)
 _LEG_FIELDS = ("forecast_id", "event_key", "sport", "market_key", "selection", "evidence_selection",
@@ -41,6 +43,34 @@ def _clock(value):
 
 def _day(value):
     return date.fromisoformat(str(value)).isoformat()
+
+
+def _capture_day_matches(day, policy, arm, decision, captured):
+    local = captured.astimezone(_ZURICH)
+    if local.date() == day:
+        return True
+    if (policy, arm) != (CHAIN_POLICY, CHAIN_ARM):
+        return False
+    from team_sport_forecasts import NHL_NIGHT_UNTIL
+    return (local.date() == day + timedelta(days=1) == decision.astimezone(_ZURICH).date()
+            and (local.hour, local.minute) < NHL_NIGHT_UNTIL)
+
+
+def _leg_day_matches(leg, day, policy, arm, decision, start, book):
+    local = start.astimezone(_ZURICH)
+    if local.date() == day:
+        return True
+    if ((policy, arm) != (CHAIN_POLICY, CHAIN_ARM) or local.date() != day + timedelta(days=1)
+            or leg.get("sport") != "ice_hockey" or leg.get("market_key") != "H2H"
+            or not str(book).startswith("api-sports-ice_hockey:")
+            or len(leg.get("participants", ())) != 2
+            or not all(p.startswith("ice_hockey:id:NHL:") for p in leg["participants"])):
+        return False
+    from team_sport_forecasts import NHL_NIGHT_UNTIL, automatic_team_sport_day
+    if decision.astimezone(_ZURICH).date() != day:
+        return (local.hour, local.minute, local.second, local.microsecond) <= (*NHL_NIGHT_UNTIL, 0, 0)
+    return automatic_team_sport_day(starts_at=start, now=decision, target_date=day,
+                                   sport="ice_hockey", provider="NHL")
 
 
 def _load(conn, day, policy, arm):
@@ -96,7 +126,8 @@ def _receipt(slip, sources, *, day, policy, arm, decision, captured):
     if (type(size) is not int or size not in _SIZES or not isinstance(legs, (list, tuple))
             or len(legs) != size or len({leg["event_key"] for leg in legs}) != size):
         return None
-    if decision > captured or captured.astimezone(_ZURICH).date().isoformat() != day:
+    target = date.fromisoformat(day)
+    if decision > captured or not _capture_day_matches(target, policy, arm, decision, captured):
         return None
     book = slip.get("bookmaker_id")
     status = slip.get("price_status")
@@ -110,7 +141,7 @@ def _receipt(slip, sources, *, day, policy, arm, decision, captured):
         if source is None or _bound_leg(leg) != _bound_leg(source):
             return None
         start, probability = _clock(source["starts_at"]), source["probability"]
-        if (not captured < start or start.astimezone(_ZURICH).date().isoformat() != day
+        if (not captured < start or not _leg_day_matches(source, target, policy, arm, decision, start, book)
                 or not _number(probability) or not 0 < probability < 1
                 or any(not source.get(key) for key in ("sport","event_key","market_key","selection","model_version"))):
             return None
@@ -161,8 +192,8 @@ def capture_day(path, *, day, as_of, pool, select, policy=DEFAULT_POLICY, arm=DE
     """
     day, decision = _day(day), _clock(as_of)
     wall = _now()
-    if (decision > wall or day != wall.astimezone(_ZURICH).date().isoformat()
-            or day != decision.astimezone(_ZURICH).date().isoformat()):
+    if (decision > wall or wall.astimezone(_ZURICH).date() != decision.astimezone(_ZURICH).date()
+            or not _capture_day_matches(date.fromisoformat(day), policy, arm, decision, wall)):
         raise ValueError("prospective capture requires today's actual Zurich decision")
     if not all(isinstance(key,str) and key.strip() for key in (policy,arm)):
         raise ValueError("missing policy/arm")

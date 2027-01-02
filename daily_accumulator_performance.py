@@ -8,7 +8,9 @@ from pathlib import Path
 import sqlite3
 from zoneinfo import ZoneInfo
 
-from daily_accumulator_receipts import PUBLIC_ARM, DEFAULT_POLICY, load_daily_picks
+from daily_accumulator_receipts import (
+    PUBLIC_ARM, DEFAULT_POLICY, load_daily_picks, _capture_day_matches, _leg_day_matches,
+)
 from selection_performance import _causal, _forecast, _payload, _result, _utc, _verified_actual_start
 
 _ZURICH = ZoneInfo("Europe/Zurich")
@@ -20,7 +22,7 @@ def _original(slip, day, cutoff, *, policy=DEFAULT_POLICY, arm=PUBLIC_ARM):
     legs, size = slip["legs"], slip["size"]
     if (slip["policy"] != policy or slip["arm"] != arm or slip["day"] != day.isoformat()
             or type(size) is not int or not 3 <= size <= 6 or not isinstance(legs, list) or len(legs) != size
-            or not decision <= captured <= cutoff or captured.astimezone(_ZURICH).date() != day):
+            or not decision <= captured <= cutoff or not _capture_day_matches(day, policy, arm, decision, captured)):
         raise ValueError("invalid public combo receipt")
     events, identifiers = set(), set()
     for leg in legs:
@@ -29,7 +31,7 @@ def _original(slip, day, cutoff, *, policy=DEFAULT_POLICY, arm=PUBLIC_ARM):
         if (not all(isinstance(v, str) and v for v in event + (leg["market_key"], leg["selection"], leg["model_version"]))
                 or not isinstance(identifier, str) or not re.fullmatch(r"[0-9a-f]{64}", identifier)
                 or event in events or identifier in identifiers or not captured < starts
-                or starts.astimezone(_ZURICH).date() != day
+                or not _leg_day_matches(leg, day, policy, arm, decision, starts, slip.get("bookmaker_id"))
                 or type(leg["probability"]) not in (int, float) or not 0 < leg["probability"] < 1):
             raise ValueError("invalid or repeated public combo leg")
         events.add(event)
