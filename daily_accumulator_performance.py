@@ -15,10 +15,10 @@ _ZURICH = ZoneInfo("Europe/Zurich")
 _RESULT_LIMIT = 1024
 
 
-def _original(slip, day, cutoff):
+def _original(slip, day, cutoff, *, policy=DEFAULT_POLICY, arm=PUBLIC_ARM):
     decision, captured = _utc(slip["decision_at"]), _utc(slip["captured_at"])
     legs, size = slip["legs"], slip["size"]
-    if (slip["policy"] != DEFAULT_POLICY or slip["arm"] != PUBLIC_ARM or slip["day"] != day.isoformat()
+    if (slip["policy"] != policy or slip["arm"] != arm or slip["day"] != day.isoformat()
             or type(size) is not int or not 3 <= size <= 6 or not isinstance(legs, list) or len(legs) != size
             or not decision <= captured <= cutoff or captured.astimezone(_ZURICH).date() != day):
         raise ValueError("invalid public combo receipt")
@@ -54,7 +54,7 @@ def _read_forecast(db, leg, decision, captured):
     return f
 
 
-def _terminal(rows, forecast, captured, cutoff):
+def _terminal(rows, forecast, captured, cutoff, *, exact_start=False):
     if len(rows) > _RESULT_LIMIT:
         return "UNRESOLVED", "result_limit"
     sport, provider, provider_id = forecast["native_event"]
@@ -88,10 +88,12 @@ def _terminal(rows, forecast, captured, cutoff):
         return "UNRESOLVED", "nonprospective_leg"
     if abs(effective - planned) > timedelta(hours=12):
         return "VOID", "rescheduled_over_12_hours"
+    if exact_start and effective != planned:
+        return "VOID", "rescheduled_chain_leg"
     return outcome, None
 
 
-def _leg_result(db, leg, decision, captured, cutoff, result_rows):
+def _leg_result(db, leg, decision, captured, cutoff, result_rows, *, exact_start=False):
     outcome, reason = "UNRESOLVED", "missing_forecast_database"
     if db is not None:
         try:
@@ -104,7 +106,7 @@ def _leg_result(db, leg, decision, captured, cutoff, result_rows):
                     result_rows[event] = [dict(row) for row in db.execute(
                         "SELECT * FROM forecast_results WHERE event_key=? AND observed_at<=? LIMIT ?",
                         (event, cutoff.isoformat(), _RESULT_LIMIT + 1))]
-                outcome, reason = _terminal(result_rows[event], forecast, captured, cutoff)
+                outcome, reason = _terminal(result_rows[event], forecast, captured, cutoff, exact_start=exact_start)
         except (KeyError, ValueError, TypeError, OverflowError, AttributeError):
             outcome, reason = "UNRESOLVED", "invalid_archived_evidence"
     return {name: leg.get(name) for name in (
@@ -113,10 +115,11 @@ def _leg_result(db, leg, decision, captured, cutoff, result_rows):
     )} | dict(outcome=outcome, reason=reason)
 
 
-def _evaluate(originals, db, cutoff):
+def _evaluate(originals, db, cutoff, *, exact_start=False):
     slips, events, totals, result_rows = [], defaultdict(set), Counter(), {}
     for slip, decision, captured in originals:
-        legs = [_leg_result(db, leg, decision, captured, cutoff, result_rows) for leg in slip["legs"]]
+        legs = [_leg_result(db, leg, decision, captured, cutoff, result_rows, exact_start=exact_start)
+                for leg in slip["legs"]]
         n = Counter(leg["outcome"] for leg in legs)
         if n["WIN"] + n["LOSS"] != len(legs):
             status = "INCOMPLETE_OR_VOID"

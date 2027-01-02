@@ -128,6 +128,11 @@ def _eligible_leg(s, now, analysis, *, public, absences):
         return None
     if daily_football and not daily_football_allowed(s, now, absences):
         return None
+    return quoted_leg(s, now, public=public, reason=analysis.basis)
+
+
+def quoted_leg(s, now, *, public, reason):
+    """Identity, participant guards and exact offers for an already selected signal."""
     row = compact_signal_row(s, featured_role="catalogue")
     native, sport = row.get('event_key'), _SPORTS.get(_name(s.sport))
     if not native or not sport:
@@ -161,7 +166,7 @@ def _eligible_leg(s, now, analysis, *, public, absences):
                 evidence_selection=row.get("selection_key") or row.get("selected_competitor") or row["selection"],
                 selection=s.selection, event_label=s.event_label, probability=s.probability,
                 starts_at=_clock(s.scheduled_start).isoformat(), signal_key=s.key,
-                reason=analysis.basis, fixture_id=s.fixture_id, model_version=s.model_version,
+                reason=reason, fixture_id=s.fixture_id, model_version=s.model_version,
                 offers=_offers(quote, now))
 
 

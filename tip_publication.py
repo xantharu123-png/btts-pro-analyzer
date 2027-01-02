@@ -260,6 +260,19 @@ def _regular_prices(signals, catalog, instant, db_path, forecast_db_path):
         return {"status": "unavailable"}
 
 
+def _chain_trial(signals, keys, receipt, instant, db_path, forecast_db_path):
+    if receipt.get("status") not in ("recorded", "unchanged") or receipt.get("skipped_tips"):
+        return {"status": "incomplete_leads"}
+    try:
+        from chain_trial import record_trial
+        return record_trial([signals[k] for k in keys if k in signals], as_of=instant,
+                            history_path=db_path or DEFAULT_HISTORY_DB,
+                            evidence_path=forecast_db_path or DEFAULT_FORECAST_DB)
+    except Exception as exc:
+        _LOG.warning("Independent chain trial unavailable: %s", type(exc).__name__)
+        return {"status": "unavailable"}
+
+
 def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, *, leads_only):
     from consumer_tip_history import ALL_PAGES
     from ev_signal_sources import automated_wettfinder_snapshot, listed_next_day_signal
@@ -316,7 +329,8 @@ def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, 
             if not complete_pages:
                 receipt['status'] = 'partial'
             prices = _regular_prices(signals, catalog, instant, db_path, forecast_db_path)
-            return dict(receipt, new_all_page_leads=offered, price_followup=prices)
+            return dict(receipt, new_all_page_leads=offered, price_followup=prices,
+                        chain_trial=_chain_trial(signals, default_leads, receipt, instant, db_path, forecast_db_path))
         automatic = record_signal_catalog('wettfinder_default_inventory',
             (signals[card.key] for card in (*catalog.featured, *catalog.additional)),
             as_of=instant, featured_keys=(card.key for card in catalog.featured),
@@ -329,7 +343,8 @@ def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, 
         complete = all(item.get('status') in {'recorded', 'unchanged'}
                        and not item.get('skipped_tips') for item in (automatic, daily))
         return {'status': 'completed' if complete and complete_pages else 'partial',
-                'automatic': automatic, 'daily3': daily, 'new_all_page_leads': offered}
+                'automatic': automatic, 'daily3': daily, 'new_all_page_leads': offered,
+                'chain_trial': _chain_trial(signals, default_leads, automatic, instant, db_path, forecast_db_path)}
     except (OSError, sqlite3.Error, TypeError, ValueError, KeyError):
         _LOG.warning('Default selection inventory could not be archived; model artifact unchanged')
         return {'status': 'unavailable'}

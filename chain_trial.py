@@ -1,7 +1,20 @@
 """Paired paper-only comparison of prospective default leads. No provider I/O."""
-from datetime import datetime
+from contextlib import closing
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from itertools import combinations
+import json
 from math import prod
+from pathlib import Path
+import sqlite3
+from zoneinfo import ZoneInfo
+
+import daily_accumulator_receipts as ledger
+
+DB_NAME = "chain_trial.db"
+POLICY = "paired-default-chains-v1"
+ARM = "joint-four"
+ZURICH = ZoneInfo("Europe/Zurich")
 
 STRATEGIES = ("chain3_kickoff", "singles3", "chain4_model", "singles4", "accumulator4")
 ONE = Decimal(1)
@@ -49,3 +62,133 @@ def summarize(days):
     return dict(n=n, roi=float(net / n) if n else None, net_units=float(net), loss_days=losses,
                 wipeouts=wipeouts, max_drawdown_units=float(drawdown),
                 current_loss_streak=streak, max_loss_streak=longest)
+
+
+def _independent(legs):
+    used = set()
+    for leg in legs:
+        keys = {leg["event_key"], *leg["aliases"], *leg["participants"], *leg["participant_names"]}
+        if keys & used:
+            return False
+        used.update(keys)
+    return True
+
+
+def _select(pool, *, frozen):
+    if frozen:
+        return []
+    # The worker supplies at most the default first page. Price magnitude
+    # cannot change the rank or resolve a tie between common books.
+    for legs in combinations(sorted(pool, key=_rank), 4):
+        books = set.intersection(*(set(leg["offers"]) for leg in legs))
+        if books and _independent(legs):
+            return [dict(size=4, legs=legs, bookmaker_id=min(books), price_status="confirmed",
+                         reference_probability=prod(leg["probability"] for leg in legs))]
+    return []
+
+
+def _pool(signals, day, now, history_path, evidence_path):
+    from consumer_tip_history import normalize_publication_tip, read_tip_publications
+    from daily_accumulators import quoted_leg
+    from tip_publication import compact_signal_row, bind_forecast_ids
+    from wettfinder_reprice import same_decision
+
+    if len(signals) < 4:
+        return []
+    first = {tip["event_key"]: tip for pub in read_tip_publications(
+        history_path, surface="wettfinder_default_event_leads",
+        since=datetime.combine(day, time.min, ZURICH), until=ledger._now() + timedelta(microseconds=1)
+    ) for tip in pub["tips"]}
+    rows = bind_forecast_ids([compact_signal_row(s) for s in signals], as_of=now, db_path=evidence_path)
+    pool = []
+    for signal, row in zip(signals, rows, strict=True):
+        original = first.get(row.get("event_key"))
+        if not original or not row.get("forecast_id") or row["forecast_id"] != original.get("forecast_id"):
+            continue
+        tip = normalize_publication_tip(row, as_of=now)
+        start = ledger._clock(tip["starts_at"])
+        if start.astimezone(ZURICH).date() != day or not same_decision(original, tip):
+            continue
+        leg = quoted_leg(signal, now, public=False, reason="default-event-lead")
+        if not leg or not leg["offers"] or ledger._clock(signal.reference_quote["scheduled_start"]) != start:
+            continue
+        offers = {book: offer for book, offer in leg["offers"].items()
+                  if ledger._clock(tip["modeled_at"]) <= ledger._clock(offer["fetched_at"])}
+        if offers:
+            pool.append(dict(leg, offers=offers, forecast_id=row["forecast_id"]))
+    return pool
+
+
+def _originals(path, cutoff):
+    from daily_accumulator_performance import _original
+
+    originals, rejected = [], 0
+    if not path.is_file():
+        return originals, rejected
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=.5)) as db:
+        db.execute("PRAGMA query_only=ON")
+        for day, size, stamp, payload in db.execute(
+                "SELECT day,size,captured_at,payload_json FROM daily_accumulator_receipts "
+                "WHERE policy=? AND arm=? AND captured_at<=? ORDER BY day", (POLICY, ARM, cutoff.isoformat())):
+            try:
+                slip = json.loads(payload)
+                decision, captured = _original(slip, date.fromisoformat(day), cutoff, policy=POLICY, arm=ARM)
+                legs = slip["legs"]
+                if (stamp != slip["captured_at"] or size != 4 or len(legs) != 4 or not _independent(legs)
+                        or decision.astimezone(ZURICH).date().isoformat() != day
+                        or ledger._receipt(slip, ledger._source_index(legs), day=day, policy=POLICY,
+                                           arm=ARM, decision=decision, captured=captured) != slip):
+                    rejected += 1
+                    continue
+                originals.append((slip, decision, captured))
+            except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+                rejected += 1
+    return originals, rejected
+
+
+def report(directory, *, as_of=None, evidence_path=None):
+    """Resolve the frozen originals against the same verified forecast/result rows as public combos."""
+    from daily_accumulator_performance import _evaluate
+
+    cutoff = ledger._clock(as_of or datetime.now(timezone.utc))
+    directory = Path(directory)
+    originals, rejected = _originals(directory / DB_NAME, cutoff)
+    evidence = Path(evidence_path or directory / "forecast_evidence.db")
+    if originals and evidence.is_file():
+        with closing(sqlite3.connect(evidence.resolve().as_uri() + "?mode=ro", uri=True, timeout=.5)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            results = _evaluate(originals, db, cutoff, exact_start=True)["slips"]
+    else:
+        results = _evaluate(originals, None, cutoff, exact_start=True)["slips"]
+    days, void, pending = [], 0, 0
+    for (slip, _, _), evaluated in zip(originals, results, strict=True):
+        if evaluated["voids"]:
+            void += 1
+        elif evaluated["unresolved"]:
+            pending += 1
+        else:
+            days.append(returns_for_day(slip, [leg["outcome"] for leg in evaluated["legs"]]))
+    return dict(policy=POLICY, as_of=cutoff.isoformat(), settled=len(days), void=void,
+                pending=pending, rejected=rejected,
+                strategies={name: summarize([day[name] for day in days]) for name in STRATEGIES})
+
+
+def record_trial(signals, *, as_of, history_path, evidence_path):
+    directory = Path(history_path).parent
+    path = directory / DB_NAME
+    day = as_of.astimezone(ZURICH).date()
+    saved = ledger.load_day(path, day=day, policy=POLICY, arm=ARM)
+    if not saved:
+        pool = _pool(signals, day, as_of, history_path, evidence_path)
+        if len(pool) >= 4:
+            saved = ledger.capture_day(path, day=day, as_of=as_of, pool=pool, select=_select,
+                                       policy=POLICY, arm=ARM)
+    data = report(directory, as_of=ledger._now(), evidence_path=evidence_path)
+    return dict(data, day=day.isoformat(), status="frozen" if saved else "waiting")
+
+
+if __name__ == "__main__":
+    from runtime_paths import RUNTIME_STATE_DIR
+    print(json.dumps(report(RUNTIME_STATE_DIR), indent=2, allow_nan=False))
