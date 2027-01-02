@@ -260,12 +260,12 @@ def _regular_prices(signals, catalog, instant, db_path, forecast_db_path):
         return {"status": "unavailable"}
 
 
-def _chain_trial(signals, keys, receipt, instant, db_path, forecast_db_path):
-    if receipt.get("status") not in ("recorded", "unchanged") or receipt.get("skipped_tips"):
+def _chain_trial(signals, keys, instant, db_path, forecast_db_path, *, complete, overnight=False):
+    if not complete:
         return {"status": "incomplete_leads"}
     try:
         from chain_trial import record_trial
-        return record_trial([signals[k] for k in keys if k in signals], as_of=instant,
+        return record_trial([signals[k] for k in keys if k in signals], as_of=instant, overnight=overnight,
                             history_path=db_path or DEFAULT_HISTORY_DB,
                             evidence_path=forecast_db_path or DEFAULT_FORECAST_DB)
     except Exception as exc:
@@ -296,7 +296,9 @@ def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, 
             # The validated overnight view contains only pending native NHL games.
             # No new matchday, page leads, previews or accumulator publication.
             return dict(status="overnight", price_followup=_regular_prices(
-                signals, catalog, instant, db_path, forecast_db_path))
+                signals, catalog, instant, db_path, forecast_db_path),
+                chain_trial=_chain_trial(signals, signals, instant, db_path, forecast_db_path,
+                                         complete=True, overnight=True))
         # Reuse this already-loaded worker snapshot; a page view must never author a slip.
         from daily_accumulator_publication import record_worker_combos
         record_worker_combos(forecasts, as_of=instant,
@@ -309,12 +311,14 @@ def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, 
         # Separate prospective cohort. Do not redefine the first-page study,
         # infer historical visibility or turn an unranked market into a lead.
         offered = 0
+        all_leads = []
         complete_pages = True
         for offset in range(0, len(games), WETTFINDER_GAMES_PER_PAGE):
             page = games[offset:offset + WETTFINDER_GAMES_PER_PAGE]
             keys = [key for key in page_event_lead_keys(page) if key in signals]
             if not keys:
                 continue
+            all_leads.extend(keys)
             captured = record_signal_catalog(ALL_PAGES, (signals[key] for key in keys),
                 as_of=instant, event_lead_keys=keys, source_run_id=source, db_path=db_path,
                 forecast_db_path=forecast_db_path, leads_only=True)
@@ -330,7 +334,8 @@ def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, 
                 receipt['status'] = 'partial'
             prices = _regular_prices(signals, catalog, instant, db_path, forecast_db_path)
             return dict(receipt, new_all_page_leads=offered, price_followup=prices,
-                        chain_trial=_chain_trial(signals, default_leads, receipt, instant, db_path, forecast_db_path))
+                        chain_trial=_chain_trial(signals, all_leads, instant, db_path, forecast_db_path,
+                            complete=receipt.get('status') in ('recorded', 'unchanged') and not receipt.get('skipped_tips')))
         automatic = record_signal_catalog('wettfinder_default_inventory',
             (signals[card.key] for card in (*catalog.featured, *catalog.additional)),
             as_of=instant, featured_keys=(card.key for card in catalog.featured),
@@ -344,7 +349,9 @@ def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, 
                        and not item.get('skipped_tips') for item in (automatic, daily))
         return {'status': 'completed' if complete and complete_pages else 'partial',
                 'automatic': automatic, 'daily3': daily, 'new_all_page_leads': offered,
-                'chain_trial': _chain_trial(signals, default_leads, automatic, instant, db_path, forecast_db_path)}
+                'chain_trial': _chain_trial(signals, all_leads, instant, db_path, forecast_db_path,
+                    complete=complete_pages and automatic.get('status') in ('recorded', 'unchanged')
+                    and not automatic.get('skipped_tips'))}
     except (OSError, sqlite3.Error, TypeError, ValueError, KeyError):
         _LOG.warning('Default selection inventory could not be archived; model artifact unchanged')
         return {'status': 'unavailable'}
