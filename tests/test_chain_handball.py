@@ -192,7 +192,8 @@ def test_bad_sidecar_cannot_override_model_or_lose_a_known_book(tmp_path, state,
     profile = next(p for p in HANDBALL_LEAGUES if p.code == "DE")
     original, = legs(tmp_path, DAY, NOW)
     retain_prices(tmp_path, profile, data, {92: HandballMarket(NOW, {"New": (4., 9., 1.25)})}, NOW)
-    path = tmp_path / "chain_handball_de.json"
+    assert set(tmp_path.glob("*.json")) == {tmp_path / "handball_pilot_2026.json"}
+    path = tmp_path / "chain_handball" / "de.json"
     cache = json.loads(path.read_text(encoding="utf-8"))
     key, = cache["packets"]
     packet, = cache["packets"][key]

@@ -62,10 +62,13 @@ def _offers(row, pick, now):
 
 
 def _extra_path(directory, profile):
-    return Path(directory) / f"chain_handball_{profile.code.lower()}.json"
+    # Legacy consumers enumerate season snapshots at the top level.
+    return Path(directory) / "chain_handball" / f"{profile.code.lower()}.json"
 
 
 def _read_extra(path):
+    if path.parent.is_symlink():
+        return {}
     data = _league_snapshot(path)
     if (not isinstance(data, dict) or set(data) != {"version", "packets", "digest"}
             or type(data["version"]) is not int or data["version"] != 1
