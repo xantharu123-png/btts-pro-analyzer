@@ -4,7 +4,26 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 02.01.2027 – Quotenabrufe und NHL-Nachtfenster
+## Stand: 02.01.2027 – Kettenvergleich lokal vorbereitet
+
+Arbeitskopie `C:/Projekt/BetBoy/betboy-app/.worktrees/kettenvergleich-20270102`,
+Branch `codex/kettenvergleich-20270102` ab `fdf0705` (#264). Nur Simulation:
+erste gemeinsame vier Erst-Haupttipps mit echten frischen Buchmacherpreisen
+ab 1,20 im regulären Tages-/Quotenlauf. Top 3 nach Anpfiff gegen dieselben
+Einzelwetten, alle vier in Modellreihenfolge gegen Einzel und Viererkombi.
+Netto, Rendite, negative Serien und Totalverluste nur auf vollständig
+geklärten gemeinsamen Tagen. Belege separat in `chain_trial.db`, keine
+Rückfüllung. [Messvertrag und Betrieb](docs/audits/2027-01-02-kettenvergleich.md).
+
+Lokal: 428 Tests je Preisregel grün, Ruff sauber. Reviewbefunde (CI-Einrückung,
+Preis-Prüfsumme) korrigiert. Die Vollsuite mit Stopp beim ersten Fehler wurde
+vor Abschluss der Reviewkorrekturen gestartet, kein vollständiger Nachweis
+für den finalen Stand. Testordner `C:/Projekt/BetBoy/output/kettenvergleich-20270102`.
+Bei Freigabe: PR/CI/Deployment, danach `lead_receipt.chain_trial` und
+`python -B -m chain_trial` nach regulärem Lauf prüfen. Langfristig Laufzeit
+der Auswertung im Publikationsfenster beobachten. Kein Extrascan oder Backup.
+
+### Vorherige Veröffentlichung · 02.01.2027 – Quotenabrufe und NHL-Nachtfenster (#264)
 
 Branch `codex/regular-price-clock-20270102`, Basis `dd2490d` (#263).
 Die reguläre Preisauffrischung liest fällige Pakete auch für abgelaufene
@@ -16,7 +35,7 @@ kein Rückfüllen alter Preise und keine Änderung der Modellrechnung.
 
 Prüfung: unter beiden Preisregeln je 1.024 identische Tests und 26 Untertests
 grün. Details und Grenzen: [Quotentakt](docs/audits/2027-01-02-quotentakt.md).
-Offen für den Betrieb: nach Freigabe im nächsten regulären Lauf mit
+Offen für den Betrieb: im nächsten regulären Lauf mit
 Preisüberschneidung `shared_markets` und `shared_quotes` prüfen; nachts
 `lead_receipt.status` und `price_followup` mit den vorhandenen Belegen
 abgleichen. Keine Anbieterabfrage dazu auslösen.

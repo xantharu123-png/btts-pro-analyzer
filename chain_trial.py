@@ -2,6 +2,7 @@
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from hashlib import sha256
 from itertools import combinations
 import json
 from math import prod
@@ -119,6 +120,12 @@ def _pool(signals, day, now, history_path, evidence_path):
     return pool
 
 
+def _seal(db, day, payload):
+    """A second record in the same transaction; never rewrite an older day's witness."""
+    db.execute("CREATE TABLE IF NOT EXISTS chain_seals(day TEXT PRIMARY KEY, digest BLOB NOT NULL)")
+    db.execute("INSERT INTO chain_seals(day,digest) VALUES(?,?)", (day, sha256(payload.encode()).digest()))
+
+
 def _originals(path, cutoff):
     from daily_accumulator_performance import _original
 
@@ -131,6 +138,10 @@ def _originals(path, cutoff):
                 "SELECT day,size,captured_at,payload_json FROM daily_accumulator_receipts "
                 "WHERE policy=? AND arm=? AND captured_at<=? ORDER BY day", (POLICY, ARM, cutoff.isoformat())):
             try:
+                digest = db.execute("SELECT digest FROM chain_seals WHERE day=?", (day,)).fetchone()
+                if not digest or digest[0] != sha256(payload.encode()).digest():
+                    rejected += 1
+                    continue
                 slip = json.loads(payload)
                 decision, captured = _original(slip, date.fromisoformat(day), cutoff, policy=POLICY, arm=ARM)
                 legs = slip["legs"]
@@ -184,7 +195,7 @@ def record_trial(signals, *, as_of, history_path, evidence_path):
         pool = _pool(signals, day, as_of, history_path, evidence_path)
         if len(pool) >= 4:
             saved = ledger.capture_day(path, day=day, as_of=as_of, pool=pool, select=_select,
-                                       policy=POLICY, arm=ARM)
+                                       policy=POLICY, arm=ARM, on_insert=_seal)
     data = report(directory, as_of=ledger._now(), evidence_path=evidence_path)
     return dict(data, day=day.isoformat(), status="frozen" if saved else "waiting")
 

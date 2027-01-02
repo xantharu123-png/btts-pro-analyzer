@@ -209,3 +209,30 @@ def test_same_participant_excluded_even_with_distinct_events(worker, tmp_path):
     first, second = item["legs"][:2]
     second["participants"][1] = first["participants"][0]
     assert trial._select(item["legs"], frozen=[]) == []
+
+
+def test_otherwise_plausible_price_edit_does_not_rewrite_returns(worker, tmp_path, monkeypatch):
+    _, db, rows, run = worker
+    run()
+    for row in rows[:4]:
+        result(db, monkeypatch, row, "WIN")
+    at = NOW + timedelta(days=1)
+    assert trial.report(tmp_path, as_of=at)["settled"] == 1
+    item, = saved(tmp_path)
+    item["legs"][0]["offers"][item["bookmaker_id"]]["odds"] = 1.8
+    with sqlite3.connect(tmp_path/trial.DB_NAME) as connection:
+        connection.execute("UPDATE daily_accumulator_receipts SET payload_json=?", (
+            json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":")),))
+    data = trial.report(tmp_path, as_of=at)
+    assert data["rejected"] == 1 and data["settled"] == 0
+    assert all(value["roi"] is None for value in data["strategies"].values())
+
+
+def test_ci_runs_chain_tests_in_one_folded_pytest_command():
+    from pathlib import Path
+    workflow = (Path(__file__).parents[1]/".github/workflows/tests.yml").read_text(encoding="utf8")
+    block = workflow.split("  price-policy:", 1)[1].split("  full-a:", 1)[0]
+    start = block.index("          python -m pytest")
+    tests = [line for line in block[start:].splitlines() if line.strip().startswith("tests/")]
+    assert "          tests/test_chain_trial.py" in tests
+    assert all(len(line) - len(line.lstrip()) == 10 for line in tests)
