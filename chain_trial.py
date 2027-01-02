@@ -102,44 +102,29 @@ def _select(pool, *, frozen):
                  reference_probability=prod(leg["probability"] for leg in legs))]
 
 
-def _nhl_offers(quote, now, counts):
-    """A native full-game quote needs an actual packet clock, not just retrieval."""
-    from daily_accumulators import offer_is_current
-    from market_consensus import TEAM_PRICE_SOURCES
+def first_leads(history_path, day):
+    from consumer_tip_history import ALL_PAGE_LEADS, read_tip_publications
 
-    if not quote or quote.source != TEAM_PRICE_SOURCES["ice_hockey"] or quote.origin_provider != "NHL":
-        return {}
-    if not any(part.get("provider_updated_at") for part in quote.native_market_partitions):
-        counts["nhl_missing_provider_time"] += 1
-        return {}
-    points = {point.bookmaker_id: point for point in quote.points}
-    offers = {}
-    for part in quote.native_market_partitions:
-        book = part["bookmaker_id"]
-        if (not book.startswith("api-sports-ice_hockey:") or not book.partition(":")[2].isdecimal()
-                or not part.get("provider_updated_at")):
-            continue
-        offer = dict(odds=points[book].odds, observed_at=part["provider_updated_at"], fetched_at=part["fetched_at"])
-        if offer_is_current(offer, as_of=now):
-            offers[book] = offer
-    return offers
+    return {tip["event_key"]: tip for pub in read_tip_publications(
+        history_path, surface=ALL_PAGE_LEADS, since=datetime.combine(day, time.min, ZURICH),
+        until=min(ledger._now() + timedelta(microseconds=1), datetime.combine(day+timedelta(days=1), time.min, ZURICH))
+    ) for tip in pub["tips"]}
 
 
-def _pool(signals, day, now, history_path, evidence_path):
-    from consumer_tip_history import ALL_PAGE_LEADS, normalize_publication_tip, read_tip_publications
-    from daily_accumulators import _exact_quote, quoted_leg
+def _pool(signals, day, now, history_path, evidence_path, *, retain=False):
+    import chain_prices
+    import chain_handball
+    import chain_volleyball
+    from consumer_tip_history import normalize_publication_tip
+    from daily_accumulators import _exact_quote, leg_identity
     from tip_publication import compact_signal_row, bind_forecast_ids
     from wettfinder_reprice import same_decision
 
     counts = dict(leads=0, nhl_night=0, nhl_missing_provider_time=0)
-    first = {tip["event_key"]: tip for pub in read_tip_publications(
-        history_path, surface=ALL_PAGE_LEADS,
-        since=datetime.combine(day, time.min, ZURICH),
-        until=min(ledger._now() + timedelta(microseconds=1), datetime.combine(day+timedelta(days=1), time.min, ZURICH))
-    ) for tip in pub["tips"]}
+    first = first_leads(history_path, day)
     rows = bind_forecast_ids([compact_signal_row(s) for s in signals], as_of=now, db_path=evidence_path)
+    directory = Path(history_path).parent
     pool = []
-    names = defaultdict(set)
     for signal, row in zip(signals, rows, strict=True):
         original = first.get(row.get("event_key"))
         if original and original["candidate_id"] == row.get("candidate_id", row.get("key")):
@@ -150,35 +135,42 @@ def _pool(signals, day, now, history_path, evidence_path):
         start = ledger._clock(tip["starts_at"])
         if start <= now or not same_decision(original, tip):
             continue
-        leg = quoted_leg(signal, now, public=False, reason="all-page-event-lead")
+        leg = leg_identity(signal, reason="all-page-event-lead")
         if not leg:
             continue
         quote = _exact_quote(signal)
+        if quote and ledger._clock(quote.scheduled_start) != start:
+            continue
         if tip["sport"] == "ice_hockey" and tip["fixture_source"] == "NHL":
             counts["nhl_night"] += start.astimezone(ZURICH).date() == day+timedelta(days=1)
-            leg["offers"] = _nhl_offers(quote, now, counts)
-        if not quote or not leg["offers"] or ledger._clock(quote.scheduled_start) != start:
-            continue
-        offers = {book: offer for book, offer in leg["offers"].items()
-                  if ledger._clock(tip["modeled_at"]) <= ledger._clock(offer["fetched_at"])
-                  and ledger._leg_day_matches(leg, day, POLICY, ARM, now, start, book)}
-        if offers:
-            for point in quote.points:
-                if point.bookmaker_id in offers:
-                    names[point.bookmaker_id].add(" ".join(point.bookmaker.casefold().split()))
-            pool.append(dict(leg, offers=offers, forecast_id=row["forecast_id"]))
-    # Names never merge providers. Conflicting labels invalidate that ID only.
+            if quote and not any(p.get("provider_updated_at") for p in quote.native_market_partitions):
+                counts["nhl_missing_provider_time"] += 1
+        pool.append(dict(leg, offers=chain_prices.exact_offers(quote, now),
+                         forecast_id=row["forecast_id"], modeled_at=tip["modeled_at"]))
+    if now.astimezone(ZURICH).date() == day:
+        for feed in (chain_handball, chain_volleyball):
+            extra = feed.legs(directory, day, now)
+            counts["leads"] += len(extra)
+            pool.extend(extra)
+    counts["bound_by_sport"] = dict(Counter(l["sport"] for l in pool))
+    if retain:
+        chain_prices.retain(directory / DB_NAME, day, now, pool)
+    pool = chain_prices.cluster(pool, now)
     for leg in pool:
-        leg["offers"] = {b: o for b, o in leg["offers"].items() if len(names[b]) == 1 and "" not in names[b]}
+        start = ledger._clock(leg["starts_at"])
+        leg["offers"] = {b: o for b, o in leg["offers"].items()
+                         if ledger._leg_day_matches(leg, day, POLICY, ARM, now, start, b)}
     pool = [leg for leg in pool if leg["offers"]]
     books = Counter(book for leg in pool for book in leg["offers"])
-    return pool, dict(counts, eligible=len(pool), max_at_one_book=max(books.values(), default=0))
+    return pool, dict(counts, eligible=len(pool), max_at_one_book=max(books.values(), default=0),
+                      eligible_by_sport=dict(Counter(l["sport"] for l in pool)))
 
 
 def _seal(db, day, payload):
     """A second record in the same transaction; never rewrite an older day's witness."""
-    db.execute("CREATE TABLE IF NOT EXISTS chain_seals(day TEXT PRIMARY KEY, digest BLOB NOT NULL)")
-    db.execute("INSERT INTO chain_seals(day,digest) VALUES(?,?)", (day, sha256(payload.encode()).digest()))
+    db.execute("CREATE TABLE IF NOT EXISTS chain_policy_seals(day TEXT, policy TEXT, digest BLOB NOT NULL, "
+               "PRIMARY KEY(day,policy))")
+    db.execute("INSERT INTO chain_policy_seals VALUES(?,?,?)", (day, POLICY, sha256(payload.encode()).digest()))
 
 
 def _originals(path, cutoff):
@@ -193,7 +185,8 @@ def _originals(path, cutoff):
                 "SELECT day,size,captured_at,payload_json FROM daily_accumulator_receipts "
                 "WHERE policy=? AND arm=? AND captured_at<=? ORDER BY day", (POLICY, ARM, cutoff.isoformat())):
             try:
-                digest = db.execute("SELECT digest FROM chain_seals WHERE day=?", (day,)).fetchone()
+                digest = db.execute("SELECT digest FROM chain_policy_seals WHERE day=? AND policy=?",
+                                    (day, POLICY)).fetchone()
                 if not digest or digest[0] != sha256(payload.encode()).digest():
                     rejected += 1
                     continue
@@ -214,31 +207,45 @@ def _originals(path, cutoff):
 
 def report(directory, *, as_of=None, evidence_path=None):
     """Resolve the frozen originals against the same verified forecast/result rows as public combos."""
-    from daily_accumulator_performance import _evaluate
+    import chain_handball
+    import chain_volleyball
+    from daily_accumulator_performance import _leg_result
+    from contextlib import nullcontext
 
     cutoff = ledger._clock(as_of or datetime.now(timezone.utc))
     directory = Path(directory)
     originals, rejected = _originals(directory / DB_NAME, cutoff)
     evidence = Path(evidence_path or directory / "forecast_evidence.db")
-    if originals and evidence.is_file():
-        with closing(sqlite3.connect(evidence.resolve().as_uri() + "?mode=ro", uri=True, timeout=.5)) as db:
+    own = {"handball": chain_handball, "volleyball": chain_volleyball}
+    days, fresh, void, pending = [], [], 0, 0
+    cache = {}
+    reader = (closing(sqlite3.connect(evidence.resolve().as_uri() + "?mode=ro", uri=True, timeout=.5))
+              if originals and evidence.is_file() else nullcontext(None))
+    with reader as db:
+        if db is not None:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
-            results = _evaluate(originals, db, cutoff, exact_start=True)["slips"]
-    else:
-        results = _evaluate(originals, None, cutoff, exact_start=True)["slips"]
-    days, void, pending = [], 0, 0
-    for (slip, _, _), evaluated in zip(originals, results, strict=True):
-        if evaluated["voids"]:
-            void += 1
-        elif evaluated["unresolved"]:
-            pending += 1
-        else:
-            days.append(returns_for_day(slip, [leg["outcome"] for leg in evaluated["legs"]]))
+        for slip, decision, captured in originals:
+            outcomes = []
+            for leg in slip["legs"]:
+                feed = own.get(leg["sport"])
+                if feed:
+                    outcomes.append(feed.outcome(directory, leg, captured, cutoff))
+                else:
+                    outcomes.append(_leg_result(db, leg, decision, captured, cutoff, cache, exact_start=True)["outcome"])
+            if "VOID" in outcomes:
+                void += 1
+            elif not all(outcome in ("WIN", "LOSS") for outcome in outcomes):
+                pending += 1
+            else:
+                days.append(returns_for_day(slip, outcomes))
+                if slip["price_status"] == "confirmed":
+                    fresh.append(days[-1])
     return dict(policy=POLICY, as_of=cutoff.isoformat(), settled=len(days), void=void,
                 pending=pending, rejected=rejected,
-                strategies={name: summarize([day[name] for day in days]) for name in STRATEGIES})
+                strategies={name: summarize([day[name] for day in days]) for name in STRATEGIES},
+                fresh_only={name: summarize([day[name] for day in fresh]) for name in STRATEGIES})
 
 
 def _confirm_night_keys(path, day, decision, signals):
@@ -287,7 +294,7 @@ def record_trial(signals, *, as_of, history_path, evidence_path, overnight=False
             signals = [s for s in signals if s.key in confirmed]
         else:
             _confirm_night_keys(path, day, as_of, signals)
-        pool, counts = _pool(signals, day, as_of, history_path, evidence_path)
+        pool, counts = _pool(signals, day, as_of, history_path, evidence_path, retain=True)
         if len(pool) >= 4:
             saved = ledger.capture_day(path, day=day, as_of=as_of, pool=pool, select=_select,
                                        policy=POLICY, arm=ARM, on_insert=_seal)

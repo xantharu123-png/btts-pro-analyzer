@@ -7,7 +7,9 @@ context, history lists or API responses are copied here.
 """
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import logging
@@ -260,20 +262,74 @@ def _regular_prices(signals, catalog, instant, db_path, forecast_db_path):
         return {"status": "unavailable"}
 
 
+@dataclass(frozen=True)
+class ChainDecision:
+    """Only the original lead signals, not the catalogue or a reloaded snapshot."""
+    leads: list
+    published: datetime
+    history: Path
+    evidence: Path
+    overnight: bool
+
+    def record(self, instant):
+        try:
+            from chain_trial import record_trial
+            return record_trial(self.leads, as_of=instant, overnight=self.overnight,
+                                history_path=self.history, evidence_path=self.evidence)
+        except Exception as exc:
+            _LOG.warning("Independent chain trial unavailable: %s", type(exc).__name__)
+            return {"status": "unavailable"}
+
+
+_DEFERRED = ContextVar("worker_chain", default=None)
+
+
+@dataclass
+class ChainWindow:
+    decision: ChainDecision | None = None
+    status: str | None = None
+
+
+@contextmanager
+def defer_chain_trial():
+    """Local to this worker invocation; ordinary receipt callers remain synchronous."""
+    pending = ChainWindow()
+    token = _DEFERRED.set(pending)
+    try:
+        yield pending
+    finally:
+        _DEFERRED.reset(token)
+
+
 def _chain_trial(signals, keys, instant, db_path, forecast_db_path, *, complete=False, overnight=False):
     if not complete and not overnight:
         return {"status": "incomplete_leads"}
-    try:
-        from chain_trial import record_trial
-        return record_trial([signals[k] for k in keys if k in signals], as_of=instant, overnight=overnight,
-                            history_path=db_path or DEFAULT_HISTORY_DB,
-                            evidence_path=forecast_db_path or DEFAULT_FORECAST_DB)
-    except Exception as exc:
-        _LOG.warning("Independent chain trial unavailable: %s", type(exc).__name__)
-        return {"status": "unavailable"}
+    if not overnight:
+        try:
+            from chain_trial import first_leads, ZURICH
+            # Public median filters may hide a previously offered lead. The
+            # comparison requires the same original, not a substitute market.
+            originals = first_leads(db_path or DEFAULT_HISTORY_DB, instant.astimezone(ZURICH).date())
+            prior = {t["candidate_id"] for t in originals.values() if t.get("forecast_id")}
+            keys = dict.fromkeys([*keys, *(k for k, s in signals.items() if (s.candidate_id or k) in prior)])
+        except (OSError, sqlite3.Error, ValueError):
+            return {"status": "unavailable"}
+    trial = ChainDecision([signals[k] for k in keys if k in signals], instant,
+                          db_path or DEFAULT_HISTORY_DB, forecast_db_path or DEFAULT_FORECAST_DB, overnight)
+    pending = _DEFERRED.get()
+    if pending is None:
+        return trial.record(instant)
+    pending.decision = trial
+    return {"status": "deferred"}
 
 
 def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, *, leads_only):
+    # Tomorrow can change today's page boundaries. A failed second publication
+    # must never allow a fallback to the leads of the first.
+    pending = _DEFERRED.get()
+    if pending is not None:
+        pending.decision = None
+        pending.status = "incomplete_leads"
     from consumer_tip_history import ALL_PAGES
     from ev_signal_sources import automated_wettfinder_snapshot, listed_next_day_signal
     from wettfinder_surface import (build_wettfinder_card, compose_wettfinder_catalog, ordered_wettfinder_games,

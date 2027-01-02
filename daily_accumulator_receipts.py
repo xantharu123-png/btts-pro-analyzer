@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 DEFAULT_POLICY = "daily-accumulators-v1"
 DEFAULT_ARM = "reference"
 PUBLIC_ARM = "daily-picks"
-CHAIN_POLICY = "paired-all-pages-chains-v2"
+CHAIN_POLICY = "paired-multisport-once-v3"
 CHAIN_ARM = "joint-four"
 _ZURICH = ZoneInfo("Europe/Zurich")
 _SIZES = (3, 4, 5, 6)
@@ -60,6 +60,7 @@ def _leg_day_matches(leg, day, policy, arm, decision, start, book):
     local = start.astimezone(_ZURICH)
     if local.date() == day:
         return True
+    book = leg.get("offers", {}).get(book, {}).get("bookmaker_id", book)
     if ((policy, arm) != (CHAIN_POLICY, CHAIN_ARM) or local.date() != day + timedelta(days=1)
             or leg.get("sport") != "ice_hockey" or leg.get("market_key") != "H2H"
             or not str(book).startswith("api-sports-ice_hockey:")
@@ -96,7 +97,7 @@ def load_daily_picks(path, *, day, policy=DEFAULT_POLICY):
 
 
 def _bound_leg(leg):
-    return {key: leg[key] for key in _LEG_FIELDS if key in leg}
+    return {key: leg[key] for key in (*_LEG_FIELDS, "modeled_at") if key in leg}
 
 
 def _source_index(pool):
@@ -131,8 +132,10 @@ def _receipt(slip, sources, *, day, policy, arm, decision, captured):
         return None
     book = slip.get("bookmaker_id")
     status = slip.get("price_status")
+    chain = (policy, arm) == (CHAIN_POLICY, CHAIN_ARM)
+    statuses = ("confirmed", "historical") if chain else ("confirmed",)
     if (book is None and (status != "unconfirmed" or arm not in ("model-observation", PUBLIC_ARM))
-            or book is not None and (status != "confirmed" or not isinstance(book,str) or not book.strip())):
+            or book is not None and (status not in statuses or not isinstance(book,str) or not book.strip())):
         return None
     kept = []
     price_expired = False
@@ -155,12 +158,21 @@ def _receipt(slip, sources, *, day, policy, arm, decision, captured):
             odds = point["odds"]
             if not _number(odds) or odds < 1.20 or not observed <= fetched <= decision:
                 return None
-            if captured - observed > timedelta(minutes=45) or captured - fetched > timedelta(minutes=35):
-                if arm != PUBLIC_ARM:
+            expired = captured - observed > timedelta(minutes=45) or captured - fetched > timedelta(minutes=35)
+            if chain:
+                from chain_prices import valid_price
+                if not valid_price(source, book, point, decision):
                     return None
-                price_expired = True
-            item["offers"][book] = {"odds": odds, "observed_at": observed.isoformat(),
-                                    "fetched_at": fetched.isoformat()}
+                if expired or point["clock"] == "retrieval":
+                    status = "historical"
+                item["offers"][book] = dict(point)
+            else:
+                if expired:
+                    if arm != PUBLIC_ARM:
+                        return None
+                    price_expired = True
+                item["offers"][book] = {"odds": odds, "observed_at": observed.isoformat(),
+                                        "fetched_at": fetched.isoformat()}
         kept.append(item)
     if price_expired:
         book, status = None, "unconfirmed"
