@@ -90,6 +90,7 @@ from ev_signal_sources import (
 from league_catalog import ALTERNATIVE_MARKET_LEAGUES
 from api_budget import APIBudgetError
 from market_consensus import (
+    SCHEDULED_PRICE_MIN_GAP,
     CompoundQuotes,
     MarketConsensus,
     derive_range_price_bound,
@@ -136,7 +137,6 @@ MAX_AUTOMATIC_RECOMMENDATIONS = MAX_AUTOMATED_RECOMMENDATIONS
 MAX_AUTOMATIC_PRICE_FIXTURES = 10
 MAX_AUTOMATIC_MARKETS_PER_FIXTURE = 8
 TENNIS_PRICE_MIN_GAP = timedelta(minutes=30)
-SCHEDULED_PRICE_MIN_GAP = timedelta(hours=3)
 # Owner decision 25.10.2026 (docs/audits/2026-10-25-quotenlauf-toleranz.md,
 # Gesamtaudit D2): the quotes timer fires every three hours and the attempt
 # stamp is written when the sport's refresh starts, some 30 seconds after the
@@ -6087,6 +6087,48 @@ def _republish_floor_candidates(document: dict[str, Any], *, now: Optional[datet
                 status["challenge_release_candidate_count"] = len(release_list)
 
 
+def _shared_football_markets(rows, selected, checks, current, next_day, per_fixture):
+    """Inspect expired model prices on already requested fixtures, never schedule a request."""
+    from market_consensus import WETTFINDER_FETCH_MAX_AGE
+
+    def identity(row):
+        return row.get('home_team'), row.get('away_team'), _parse_iso(row.get('scheduled_start'))
+
+    identities = {}
+    seen = {r['candidate_id'] for r in selected}
+    for row in selected:
+        fixture = row.get('fixture_id')
+        if type(fixture) is not int or fixture <= 0 or exact_market_target(row.get('market_key')) is None:
+            continue
+        match = identity(row)
+        if not all(match) or match[0] == match[1] or identities.setdefault(fixture, match) != match:
+            identities[fixture] = None
+    if not identities:
+        return []
+    stale = []
+    for row in rows:
+        fixture = row.get('fixture_id')
+        if (type(fixture) is not int or identities.get(fixture) != identity(row)
+                or row.get('status') not in {'MODEL_SELECTION', 'PRICE_REQUIRED'}
+                or not row.get('key') or not row.get('candidate_id')
+                or exact_market_target(row.get('market_key')) is None):
+            continue
+        checked = _parse_iso(checks.get(row['key']))
+        if checked and WETTFINDER_FETCH_MAX_AGE < current - checked < SCHEDULED_PRICE_DUE_GAP:
+            stale.append({**row, 'status': 'PRICE_REQUIRED'})
+    extra = []
+    for day in (target_search_date(current), next_day):
+        if day is None:
+            continue
+        for row in _ranked_candidates(stale, now=current, target_date=day, preserve_order=True):
+            fixture = row['fixture_id']
+            if row['candidate_id'] not in seen and per_fixture[fixture] < 100:
+                extra.append(row)
+                seen.add(row['candidate_id'])
+                per_fixture[fixture] += 1
+    return extra
+
+
 def _refresh_price_document(document, *, quote_sport, config, now, quote_loader=None,
                             scheduled=False, extra_rows=(), compound_packets=(), compound_quotes=None):
     """Mutate only price overlays in one unpublished snapshot."""
@@ -6100,6 +6142,7 @@ def _refresh_price_document(document, *, quote_sport, config, now, quote_loader=
     all_rows = [*rows, *extra_rows]
     checks = document.get('price_check_attempts') or {}
     due_rows = all_rows
+    shared_ids = set()
     if scheduled:
         due_rows = [r for r in all_rows if (checked := _parse_iso(checks.get(str(r.get('key') or '')))) is None
                     or current - checked >= SCHEDULED_PRICE_DUE_GAP]
@@ -6143,7 +6186,9 @@ def _refresh_price_document(document, *, quote_sport, config, now, quote_loader=
                 fixtures.add(fixture)
                 per_fixture[fixture] += 1
                 limited.append(row)
-            selected = limited
+            shared = _shared_football_markets(rows, limited, checks, current, next_day, per_fixture)
+            shared_ids = {r['candidate_id'] for r in shared}
+            selected = limited + shared
     quotes, errors = {}, []
     diagnostics = {}
     football_range_price_bounds = {} if quote_sport == 'football' and floor_only_pricing() else None
@@ -6221,11 +6266,19 @@ def _refresh_price_document(document, *, quote_sport, config, now, quote_loader=
         document['challenge_release_candidates'] = [r for r in document.get('challenge_release_candidates', [])
                                                     if r.get('source') != row_source]
     for row in attempted:
+        if row['candidate_id'] in shared_ids:
+            continue  # The scheduled request clock belongs to the original targets.
         document.setdefault('price_check_attempts', {})[row['key']] = current.isoformat()
-    summary = dict(updated_at=current.isoformat(), fixtures=len({r.get('event_identity') or r.get('fixture_id') or r['key'] for r in attempted}),
+    # RisikoBet uses a different event label for the same API-Football fixture.
+    fixture_keys = {(r.get('fixture_id') if quote_sport == 'football' else None)
+                    or r.get('event_identity') or r.get('fixture_id') or r['key'] for r in attempted}
+    summary = dict(updated_at=current.isoformat(), fixtures=len(fixture_keys),
                    checked=len(attempted), quotes=len(quotes), errors=len(errors), status_counts=counts)
     if len(attempted) != len(selected):
         summary['deferred'] = len(selected)-len(attempted)
+    if shared_ids:
+        summary['shared_markets'] = sum(r['candidate_id'] in shared_ids for r in attempted)
+        summary['shared_quotes'] = len(shared_ids.intersection(quotes))
     if scheduled:
         summary['operational_errors'] = len(_operational_quote_errors(errors))
     if quote_sport == 'tennis':
@@ -6464,13 +6517,17 @@ def _record_visible_default_leads(path, *, now=None):
     try:
         from tip_publication import record_default_lead_publication
         receipt = record_default_lead_publication(path, as_of=now)
-        if receipt.get('status') in {'recorded', 'unchanged'} and not receipt.get('skipped_tips'):
+        known = {'recorded', 'unchanged', 'overnight', 'source_unavailable'}
+        if receipt.get('status') in known and not receipt.get('skipped_tips'):
             return {key: receipt[key] for key in ('status', 'price_followup') if key in receipt}
     except Exception as exc:
         logging.getLogger(__name__).warning('Default lead receipt unavailable: %s', type(exc).__name__)
         return {'status': 'unavailable'}
     logging.getLogger(__name__).warning('Default lead receipt incomplete after publication')
-    return {'status': 'unavailable'}
+    result = {'status': 'unavailable'}
+    if 'price_followup' in receipt:
+        result['price_followup'] = receipt['price_followup']
+    return result
 
 
 def refresh_prices_only(*, state_path=STATE_PATH, config=None, now=None, quote_loader=None,

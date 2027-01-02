@@ -318,6 +318,7 @@ class AutomatedWettfinderSnapshot:
     signals: tuple[ModelSignal, ...]
     tennis_previews: tuple[ModelSignal, ...] = ()
     nhl_regulation: tuple = ()
+    overnight: bool = False
 
 
 def _valid_probability(value: object) -> bool:
@@ -1689,8 +1690,6 @@ def _load_automated_wettfinder_document(
         goals = tuple(m for m in regulation_models(document.get("nhl_regulation_v1", ()), current)
                       if m.modeled <= generated and automatic_team_sport_day(
                           starts_at=m.start, now=generated, target_date=target, sport="ice_hockey", provider="NHL"))
-        if not pending and not goals:
-            return None
         return {"target_search_date": target.isoformat(), "model_candidates": pending,
                 "nhl_overnight_goals": goals}, generated, []
     projected_candidates = [
@@ -2571,7 +2570,7 @@ def automated_wettfinder_snapshot(
     if loaded[0]["target_search_date"] != current.astimezone(ZURICH_TZ).date().isoformat():
         return AutomatedWettfinderSnapshot(None, tuple(automated_wettfinder_forecasts(
             path, now=current, max_age=max_age, _loaded=loaded)), (),
-            nhl_regulation=loaded[0].get("nhl_overnight_goals", ()))
+            nhl_regulation=loaded[0].get("nhl_overnight_goals", ()), overnight=True)
     from nhl_markets import regulation_models
     today = current.astimezone(ZURICH_TZ).date()
     goals = tuple(m for m in regulation_models(loaded[0].get("nhl_regulation_v1", ()), current)

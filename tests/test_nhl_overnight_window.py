@@ -111,6 +111,55 @@ def test_daytime_source_keeps_the_elapsed_24_hour_horizon(monkeypatch, offset, e
     assert len(batch.snapshots) == expected
 
 
+@pytest.mark.parametrize("starts", [[OVERNIGHT], [DAYTIME]])
+def test_valid_previous_day_distinguishes_night_from_missing_source(monkeypatch, tmp_path, starts):
+    from riskobet_automation import run_riskobet
+    import forecast_evidence
+    from tip_publication import record_default_lead_publication
+    from wettfinder_reprice import DB
+    batch, *_ = daily_batch(monkeypatch, starts)
+    run = run_riskobet(ice_hockey_source=lambda: batch, now=NOW,
+        db_path=tmp_path/'risk.db', latest_path=tmp_path/'risk.json')
+    monkeypatch.setattr(forecast_evidence, '_now', lambda: NOW)
+    state, evidence = tmp_path/'wettfinder.json', tmp_path/'evidence.db'
+    run_wettfinder(now=NOW, state_path=state, config=AppConfig(),
+        tennis_loader=lambda **_kw: [], esports_loader=lambda **_kw: [],
+        riskobet_runner=lambda **_kw: run, evidence_db_path=evidence)
+    history = tmp_path / 'night.db'
+    as_of = OVERNIGHT - timedelta(minutes=45)
+    result = record_default_lead_publication(state, as_of=as_of, db_path=history, forecast_db_path=evidence)
+    assert result["status"] == "overnight"
+    assert result["price_followup"]["status"] == "no_eligible_offers"
+    assert result["price_followup"]["stored"] == 0
+    assert not history.exists() and not (tmp_path / DB).exists()
+    assert record_default_lead_publication(tmp_path / "missing.json", as_of=as_of,
+        db_path=history, forecast_db_path=evidence)["status"] == "source_unavailable"
+    if starts == [DAYTIME]:
+        return
+    # A real offer after midnight must survive the cache, catalogue and
+    # exact binding to yesterday's still pending NHL model, never author tips.
+    from dataclasses import replace
+    import json
+    import consumer_tip_history
+    import team_sport_prices as prices
+    from test_team_sport_prices import game, odds
+    from wettfinder_reprice import regular_price_window
+    monkeypatch.setattr(consumer_tip_history, "_now", lambda: as_of)
+    chosen = json.loads(state.read_text(encoding="utf-8"))["model_candidates"][0]
+    native = dict(game("ice_hockey"), date=OVERNIGHT.isoformat(),
+                  teams={"home": {"name": chosen["competitor_a"]}, "away": {"name": chosen["competitor_b"]}})
+    q = prices.parse_game_quotes(odds(native), [chosen], native, fetched_at=as_of)[chosen["candidate_id"]]
+    key = prices._key(chosen)
+    cache = {"schema": 1, "attempts": {}, "quotes": {key: {
+        "binding": list(prices._binding(chosen)), "quote": replace(q, candidate_id=key).to_dict()}}}
+    (tmp_path / "team_sport_quotes.json").write_text(json.dumps(cache), encoding="utf-8")
+    result = record_default_lead_publication(state, as_of=as_of, db_path=history, forecast_db_path=evidence)
+    assert result["price_followup"]["stored"] == 1, result
+    assert not history.exists()
+    assert regular_price_window(history, as_of)["fresh_now"] == 1
+    assert regular_price_window(history, OVERNIGHT)["last_verified_only"] == 0
+
+
 def test_manual_calendar_window_and_isolated_default_remain_exact(monkeypatch):
     scanner, _, api_windows = source_fixture(monkeypatch, [OVERNIGHT])
     assert scanner.get_upcoming_games(TARGET, TARGET) == []

@@ -4,7 +4,40 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 01.01.2027 – Marktbelege · codex/market-evidence-20270101
+## Stand: 02.01.2027 – Quotenabrufe und NHL-Nachtfenster
+
+Branch `codex/regular-price-clock-20270102`, Basis `dd2490d` (#263).
+Die reguläre Preisauffrischung liest fällige Pakete auch für abgelaufene
+Modellpreise desselben Spiels und zählt die Spiel-ID nur einmal. Der
+Nachtpfad trennt fortbestehende NHL-Modelle vom fehlenden Tagesstatus.
+Die Auswertung trennt jetzt frische von früher bestätigten Preisen innerhalb
+der drei Stunden. Keine neuen Anfragen oder Timer, keine Preislockerung,
+kein Rückfüllen alter Preise und keine Änderung der Modellrechnung.
+
+Prüfung: unter beiden Preisregeln je 1.024 identische Tests und 26 Untertests
+grün. Details und Grenzen: [Quotentakt](docs/audits/2027-01-02-quotentakt.md).
+Offen für den Betrieb: nach Freigabe im nächsten regulären Lauf mit
+Preisüberschneidung `shared_markets` und `shared_quotes` prüfen; nachts
+`lead_receipt.status` und `price_followup` mit den vorhandenen Belegen
+abgleichen. Keine Anbieterabfrage dazu auslösen.
+
+### Vorherige Veröffentlichung · 01.01.2027 – Marktbelege · PR #263
+
+[PR #263](https://github.com/xantharu123-png/btts-pro-analyzer/pull/263):
+`codex/market-evidence-20270101` bei `19e7d02` nach sechs grünen regulären
+CI-Prüfungen auf `main` gemergt (`dd2490d`, identischer Git-Dateibaum).
+Lokal identische 808 Test-IDs unter `gate` und `floor` grün, Ruff und Diff-Prüfung bestanden.
+Keine vollständige Regression für #263 bestätigt: manuelle CI-Vollsuite nicht
+gestartet, lokale Vollsuite auf E: wegen Laufwerksfehlern abgebrochen
+(WinError 3 und 1392 im QA-Bereich `E:/Projekt/BetBoy/QA-quoten-20270101-1810`).
+Vor erneutem Volltest funktionierendes Laufwerk und freien Platz sicherstellen.
+
+VPS: `34eae4c` → `dd2490d` (Fast-Forward, 19:25 Uhr Zürich). Isolierte
+Quoten-/Statistikprüfung bestanden. Nur BetBoy-App neu gestartet; interner und
+öffentlicher Healthcheck erneut HTTP 200/ok. Keine Worker gestartet, kein Backup,
+keine geänderten Veröffentlichungen beim Deploy. Lesetest im Produktionsarchiv:
+16.453 Modelle / 15.879 entschieden (02.11.–31.12.2026), Bericht validiert;
+Handball 108 Heimfälle in fünf Ligen, Volleyball 28 Angebote / 19 angezeigte.
 
 [Analyse und Prüfanleitung](docs/audits/2027-01-01-marktbelege.md). Der Katalog bleibt preisblind:
 Die erste Veröffentlichung bleibt unverändert. Der reguläre Preisworker erfasst spätere
@@ -18,8 +51,8 @@ Letzte verifizierte Produktion vor dieser Freigabe: PR #262, GitHub und VPS `34e
 [Vorheriger NHL-Bericht](docs/audits/2027-01-01-nhl-teamtore.md). Lokaler Audit:
 [Marktbilanz](C:/Projekt/BetBoy/output/marktbilanz-20270101/BetBoy-Marktbilanz.html)
 mit 1.664 Titeln, 42.338 Auswahlen, 509 Titeln mit direktem Zeitvergleich.
-Nach Freigabe zuerst reguläre Preisprotokolle, dann neue Ergebnisse und getrennte
-Preisabdeckung prüfen. Keine rückwirkende Auffüllung, kein Extra-Scan, kein Backup.
+Das neue Register `wettfinder_regular_price.db` enthält aus den regulären
+Läufen bis 02.01. 06:16 Uhr drei erfasste Pakete mit 3 + 11 + 6 Belegen.
 
 ### Vorherige Veröffentlichung · codex/nhl-neutral-20270101 · NHL und NBA
 

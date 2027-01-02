@@ -108,6 +108,7 @@ def review(folder, first, last, cutoff):
     from nhl_market_review import UNDERDOG_LINES, report
     from volleyball_history import performance, set_handicap_review
     from handball_pilot import home_archive
+    from wettfinder_reprice import regular_price_window
 
     primary, available, prices = [], [], []
     for start, end in windows(first, last):
@@ -123,6 +124,7 @@ def review(folder, first, last, cutoff):
     return dict(first=str(first), last=str(last), as_of=cutoff.isoformat(),
                 football=football_comparison(primary, available),
                 price_followup=price_summary(prices),
+                regular_price_window=regular_price_window(folder/"consumer_tips.db", cutoff),
                 handball_home=home_archive(folder, cutoff),
                 volleyball_set_prices=set_handicap_review(folder/"volleyball_offers.json", first, last, cutoff),
                 volleyball=volleyball_summary(performance(folder/"volleyball_offers.json", first, last, cutoff)),

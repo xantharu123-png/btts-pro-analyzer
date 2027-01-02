@@ -73,6 +73,7 @@ TENNIS_PRICE_MAX_BYTES = 8 * 1024 * 1024
 REFERENCE_FETCH_MAX_AGE = timedelta(minutes=35)
 REFERENCE_QUOTE_MAX_AGE = timedelta(minutes=45)
 WETTFINDER_FETCH_MAX_AGE = timedelta(minutes=35)
+SCHEDULED_PRICE_MIN_GAP = timedelta(hours=3)
 WETTFINDER_QUOTE_MAX_AGE = timedelta(minutes=45)
 # Presentation only. API-Football updates pre-match odds about every 3 hours;
 # retaining the last observation must never extend the execution window above.
