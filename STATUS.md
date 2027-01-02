@@ -4,7 +4,7 @@ Knappe, fortlaufende Statusseite. Bei jeder Übergabe oder jedem Release den Abs
 „Stand“ ersetzen, nicht anhängen; Historie steht in `TODO_AKTUELL.md` und
 `PC_WECHSEL_UEBERGABE.md`. Regeln und Einstieg: `AGENTS.md`.
 
-## Stand: 02.01.2027 – Kettenvergleich lokal vorbereitet
+## Stand: 02.01.2027 – Kettenvergleich lokal geprüft
 
 Arbeitskopie `C:/Projekt/BetBoy/betboy-app/.worktrees/kettenvergleich-20270102`,
 Branch `codex/kettenvergleich-20270102` ab `fdf0705` (#264). Nur Simulation:
@@ -15,13 +15,18 @@ Netto, Rendite, negative Serien und Totalverluste nur auf vollständig
 geklärten gemeinsamen Tagen. Belege separat in `chain_trial.db`, keine
 Rückfüllung. [Messvertrag und Betrieb](docs/audits/2027-01-02-kettenvergleich.md).
 
-Lokal: 428 Tests je Preisregel grün, Ruff sauber. Reviewbefunde (CI-Einrückung,
-Preis-Prüfsumme) korrigiert. Die Vollsuite mit Stopp beim ersten Fehler wurde
-vor Abschluss der Reviewkorrekturen gestartet, kein vollständiger Nachweis
-für den finalen Stand. Testordner `C:/Projekt/BetBoy/output/kettenvergleich-20270102`.
-Bei Freigabe: PR/CI/Deployment, danach `lead_receipt.chain_trial` und
-`python -B -m chain_trial` nach regulärem Lauf prüfen. Langfristig Laufzeit
-der Auswertung im Publikationsfenster beobachten. Kein Extrascan oder Backup.
+Lokal: je 428 gezielte Tests unter gate und floor, Ruff, Diffcheck und 1.920
+Auszahlungsvergleiche mit einer separaten Saldenrechnung bestanden. Vollsuite
+auf `7f08791` + Nachtests inklusive CLI-Korrektur `823a97a`:
+19.867 bestanden, 115 Untertests bestanden, 99 übersprungen, keine ungeklärten Fehler. Lokale Prüfberichte:
+`C:/Projekt/BetBoy/output/kettenvergleich-20270102`. Die ursprünglichen
+Fehlerberichte bleiben getrennt erhalten. Zeitgrenzen unverändert.
+
+Freigabe: nach grüner PR-CI den geprüften Stand per Fast-Forward auf dem VPS
+ausrollen, nur die App neu starten. Nach dem ersten geeigneten regulären
+Lauf `lead_receipt.chain_trial` und `python -B -m chain_trial` lesen.
+Keine Rückfüllung, kein Extrascan oder Backup. Laufzeit des Berichts mit
+wachsender Zahl von Vergleichstagen beobachten.
 
 ### Vorherige Veröffentlichung · 02.01.2027 – Quotenabrufe und NHL-Nachtfenster (#264)
 

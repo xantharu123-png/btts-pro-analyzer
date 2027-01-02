@@ -61,3 +61,23 @@ Lesekontrolle des vorhandenen VPS-Bestands am 02.01.2027, 08:47:57 Zürich,
 vor Aktivierung: 20/20 Seiten-Haupttipps archivgebunden, 19 mit passender
 Preisinformation, 0 gemeinsam frisch und ab 1,20. Eine Bestandsaufnahme, kein
 Testergebnis zur Rendite. Kein Sport- oder Quotenabruf.
+
+## Technische Prüfung
+
+- Vollsuite Windows, Ausgangscode `7f08791`, alle 618 Testdateien in acht
+  getrennten Gruppen. Quervergleich über Testmodul und Testname, einschliesslich
+  der Nachtests, keine Doppelzählung. 19.867 bestanden, 115 Untertests bestanden, 99 übersprungen, keine ungeklärten Fehler.
+- Vier Zeitüberschreitungen in `test_context_evaluator_cli`: Der Import des
+  Rechenkerns lud NumPy und SciPy bereits vor der Argumentprüfung. Erst nach
+  Prüfung der Eingaben laden (`823a97a`); alle sieben CLI-Tests inklusive
+  Hilfe ohne wissenschaftliche Pakete bestanden. Zeitlimit unverändert.
+- 200 Streamlit-Fehler einschliesslich Setup: fehlendes temporäres
+  Skriptverzeichnis. Betroffene Module in frischen Testprozessen vollständig
+  nachgeprüft. Für lange parallele Läufe unter Windows ein eigenes temporäres
+  Verzeichnis je Testprozess verwenden.
+- `test_real_sample_calls_actual_corpus_once` erreichte unter Parallelbelastung
+  zweimal die 300-Sekunden-Grenze. Ohne konkurrierende Testprozesse 1.024
+  Belege in 166,45 Sekunden bestanden; keine Zeit- oder Speichergrenze gelockert.
+- Beide Preisregeln: je 428 gezielte Tests. Unabhängige Saldorechnung für
+  ein festes Beispiel mit allen 16 Ergebnisfolgen × 24 Eingabereihenfolgen
+  × 5 Varianten: 1.920 Übereinstimmungen. Kein Renditenachweis.
