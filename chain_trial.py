@@ -241,6 +241,38 @@ def report(directory, *, as_of=None, evidence_path=None):
                 strategies={name: summarize([day[name] for day in days]) for name in STRATEGIES})
 
 
+def _confirm_night_keys(path, day, decision, signals):
+    """Only called after every page succeeded. No prices, forecasts or new leads."""
+    keys = sorted(s.key for s in signals if getattr(s, "fixture_source", None) == "NHL"
+                  and ledger._clock(s.scheduled_start).astimezone(ZURICH).date() == day + timedelta(days=1))
+    if not keys and not path.is_file():
+        return
+    with closing(sqlite3.connect(path, timeout=.5)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(ledger._TABLE)
+        db.execute("CREATE TABLE IF NOT EXISTS chain_night_keys("
+                   "day TEXT, policy TEXT, decision TEXT NOT NULL, keys_json TEXT NOT NULL, PRIMARY KEY(day,policy))")
+        db.execute("INSERT INTO chain_night_keys VALUES(?,?,?,?) ON CONFLICT(day,policy) DO UPDATE SET "
+                   "decision=excluded.decision, keys_json=excluded.keys_json WHERE excluded.decision>=decision",
+                   (day.isoformat(), POLICY, ledger._clock(decision).isoformat(), json.dumps(keys)))
+
+
+def _confirmed_night_keys(path, day):
+    if not path.is_file():
+        return set()
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=.5)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chain_night_keys'").fetchone():
+            return set()
+        row = db.execute("SELECT decision,keys_json FROM chain_night_keys WHERE day=? AND policy=?",
+                         (day.isoformat(), POLICY)).fetchone()
+        if not row or ledger._clock(row[0]).astimezone(ZURICH).date() != day:
+            return set()
+        keys = json.loads(row[1])
+        if not isinstance(keys, list) or not all(isinstance(k, str) and k for k in keys):
+            raise ValueError("invalid night keys")
+        return set(keys)
+
+
 def record_trial(signals, *, as_of, history_path, evidence_path, overnight=False):
     directory = Path(history_path).parent
     path = directory / DB_NAME
@@ -248,6 +280,13 @@ def record_trial(signals, *, as_of, history_path, evidence_path, overnight=False
     saved = ledger.load_day(path, day=day, policy=POLICY, arm=ARM)
     counts = None
     if not saved:
+        if overnight:
+            confirmed = _confirmed_night_keys(path, day)
+            if not confirmed and Path(history_path).is_file() and signals:
+                return {"status": "incomplete_leads", "day": day.isoformat()}
+            signals = [s for s in signals if s.key in confirmed]
+        else:
+            _confirm_night_keys(path, day, as_of, signals)
         pool, counts = _pool(signals, day, as_of, history_path, evidence_path)
         if len(pool) >= 4:
             saved = ledger.capture_day(path, day=day, as_of=as_of, pool=pool, select=_select,

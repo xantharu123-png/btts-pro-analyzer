@@ -104,14 +104,15 @@ def nhl_offer(row, fetched, *, age=15, price="1.20", book=1, book_name=None):
 
 
 @pytest.fixture
-def nhl_worker(tmp_path, monkeypatch):
+def nhl_worker(tmp_path, monkeypatch, request):
     from riskobet_candidates import adapt_research_matchwinner
     from team_sport_forecasts import team_sport_forecast_rows
     from test_sports_prematch import NOW as clock, event, history as games
 
     monkeypatch.setattr(evidence, "_now", lambda: clock)
     snapshots = []
-    for index in range(1, 5):
+    n_games = getattr(request, "param", 4)
+    for index in range(1, n_games + 1):
         start = clock + timedelta(hours=12, minutes=30*index)
         game = event("ice_hockey", provider_event_id=str(2030010000+index), starts_at=start.isoformat(),
                      source_observed_at=clock.isoformat(), home_team_id=str(index), away_team_id=str(9-index),
@@ -121,7 +122,7 @@ def nhl_worker(tmp_path, monkeypatch):
     db = tmp_path/"forecast_evidence.db"
     entry = evidence.record_forecast_run(dict(generated_at=clock.isoformat(), selection_policy_version="test-v1",
         model_candidates=rows), db, "test-model-v1")
-    assert entry["recorded"] == 8
+    assert entry["recorded"] == 2 * n_games
     snap = SimpleNamespace(status=SimpleNamespace(generated_at=clock))
     monkeypatch.setattr(ev_signal_sources, "automated_wettfinder_snapshot", lambda *a, **kw: snap)
 
@@ -188,6 +189,58 @@ def test_nhl_midnight_refresh_can_only_complete_the_previous_days_existing_leads
     assert group["captured_at"] == after.isoformat()
     assert not ledger.load_day(tmp_path/trial.DB_NAME, day="2026-09-06", policy=trial.POLICY, arm=trial.ARM)
     assert len(history.read_tip_publications(tmp_path/"history.db", surface=history.ALL_PAGE_LEADS)) == 4
+
+
+@pytest.mark.parametrize("nhl_worker", [5], indirect=True)
+def test_midnight_cannot_revive_a_partial_publication(nhl_worker, tmp_path, monkeypatch):
+    import wettfinder_surface
+
+    clock, _, _, run = nhl_worker
+    monkeypatch.setattr(wettfinder_surface, "WETTFINDER_GAMES_PER_PAGE", 4)
+    original = history.record_tip_publication
+
+    def fail_last_page(path, *, surface, rows, **kwargs):
+        if surface == history.ALL_PAGES and len(rows) == 1:
+            raise sqlite3.OperationalError("test: second page locked")
+        return original(path, surface=surface, rows=rows, **kwargs)
+
+    monkeypatch.setattr(history, "record_tip_publication", fail_last_page)
+    assert run()["chain_trial"]["status"] == "incomplete_leads"
+    assert len(history.read_tip_publications(tmp_path/"history.db", surface=history.ALL_PAGE_LEADS)) == 4
+    night = run(at=clock + timedelta(hours=10, minutes=15))["chain_trial"]
+    assert night["status"] == "incomplete_leads"
+    assert not ledger.load_day(tmp_path/trial.DB_NAME, day=clock.date(), policy=trial.POLICY, arm=trial.ARM)
+
+
+def test_incomplete_refresh_cannot_expand_a_previous_complete_night_cohort(nhl_worker, tmp_path, monkeypatch):
+    clock, _, rows, run = nhl_worker
+    fourth = [r for r in rows if r["provider_event_id"] == "2030010004"]
+    rows[:] = [r for r in rows if r not in fourth]
+    assert run()["chain_trial"]["candidates"]["leads"] == 3
+    rows.extend(fourth)
+    original = history.record_tip_publication
+
+    def fail_default(path, *, surface, rows, **kwargs):
+        if surface == "wettfinder_default_inventory":
+            raise sqlite3.OperationalError("test: default receipt unavailable")
+        return original(path, surface=surface, rows=rows, **kwargs)
+
+    monkeypatch.setattr(history, "record_tip_publication", fail_default)
+    assert run(at=clock+timedelta(minutes=1))["chain_trial"]["status"] == "incomplete_leads"
+    assert len(history.read_tip_publications(tmp_path/"history.db", surface=history.ALL_PAGE_LEADS)) == 4
+    night = run(at=clock+timedelta(hours=10, minutes=15))["chain_trial"]
+    assert night["status"] == "waiting"
+    assert night["candidates"]["eligible"] == 3
+
+
+def test_price_worker_keeps_diagnostic_when_a_page_was_not_captured(tmp_path, monkeypatch):
+    import wettfinder_automation
+
+    receipt = dict(status="partial", price_followup={"status": "stored"},
+                   chain_trial={"status": "incomplete_leads"})
+    monkeypatch.setattr(publication, "record_default_lead_publication", lambda *a, **kw: receipt)
+    assert wettfinder_automation._record_visible_default_leads(tmp_path/"day.json", now=NOW) == dict(
+        receipt, status="unavailable")
 
 
 def test_overnight_without_earlier_leads_cannot_start_a_comparison(nhl_worker, tmp_path):

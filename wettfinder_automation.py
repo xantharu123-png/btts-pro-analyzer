@@ -6525,8 +6525,9 @@ def _record_visible_default_leads(path, *, now=None):
         return {'status': 'unavailable'}
     logging.getLogger(__name__).warning('Default lead receipt incomplete after publication')
     result = {'status': 'unavailable'}
-    if 'price_followup' in receipt:
-        result['price_followup'] = receipt['price_followup']
+    for key in ('price_followup', 'chain_trial'):
+        if key in receipt:
+            result[key] = receipt[key]
     return result
 
 

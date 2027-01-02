@@ -77,6 +77,11 @@ Testergebnis zur Rendite. Kein Sport- oder Quotenabruf.
   gilt. Nach Mitternacht bis vor 06:00 Zürich sind nur am Vortag belegte,
   noch ausstehende Nachtspiele bis 06:00 möglich. Der echte Zeitpunkt der
   Festschreibung bleibt erhalten. Keine zweite Gruppe zum selben Spieltag.
+- Die Nachtprüfung verwendet nur die NHL-Schlüssel der letzten vor Mitternacht
+  vollständig protokollierten Auswahl (`chain_night_keys`). Teilerfolge einzelner
+  Seiten können diese Menge nicht vergrössern. Die ursprünglichen Markt-,
+  Spiel- und Prognosebelege müssen zusätzlich übereinstimmen. Fehlende
+  Vollständigkeit wird im Quotenjournal als `incomplete_leads` ausgewiesen.
 - Ein gültiges `update` bzw. `updated` des exakt zugeordneten Quotenpakets
   wird als optionales `provider_updated_at` an der vollständigen Zweiwegquote
   erhalten. Widerspruch, Zukunft oder fehlende Zeitzone: keine Zeitfreigabe.
@@ -91,7 +96,7 @@ Testergebnis zur Rendite. Kein Sport- oder Quotenabruf.
   14 NHL-Spiele. Alle 28 gespeicherten NHL-Seitenpreise enthielten nur die
   Abrufzeit. Die tatsächlich gelieferte Zeit im nächsten Paket lässt sich
   daraus nicht ableiten. Keine rückwirkende Preisfreigabe.
-- 663 Tests je Preisregel, einschliesslich Nachtabrechnung, unvollständiger
+- 666 Tests je Preisregel, einschliesslich Nachtabrechnung, unvollständiger
   Seiten, Zeitgrenzen und Quoten-Cache. Unabhängige Vollsuche gegen das
   gruppierte Verfahren: 2.000/2.000 identisch (festes Seed 20270102,
   1.202 Vierer und 798 ohne Treffer). Technische Tests, keine Wettbilanz.

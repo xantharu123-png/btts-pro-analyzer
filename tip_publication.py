@@ -260,8 +260,8 @@ def _regular_prices(signals, catalog, instant, db_path, forecast_db_path):
         return {"status": "unavailable"}
 
 
-def _chain_trial(signals, keys, instant, db_path, forecast_db_path, *, complete, overnight=False):
-    if not complete:
+def _chain_trial(signals, keys, instant, db_path, forecast_db_path, *, complete=False, overnight=False):
+    if not complete and not overnight:
         return {"status": "incomplete_leads"}
     try:
         from chain_trial import record_trial
@@ -297,8 +297,7 @@ def _record_automatic_publication(state_path, as_of, db_path, forecast_db_path, 
             # No new matchday, page leads, previews or accumulator publication.
             return dict(status="overnight", price_followup=_regular_prices(
                 signals, catalog, instant, db_path, forecast_db_path),
-                chain_trial=_chain_trial(signals, signals, instant, db_path, forecast_db_path,
-                                         complete=True, overnight=True))
+                chain_trial=_chain_trial(signals, signals, instant, db_path, forecast_db_path, overnight=True))
         # Reuse this already-loaded worker snapshot; a page view must never author a slip.
         from daily_accumulator_publication import record_worker_combos
         record_worker_combos(forecasts, as_of=instant,
